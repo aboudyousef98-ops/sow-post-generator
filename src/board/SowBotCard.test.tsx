@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { newUpdate } from '../lib/updates';
 import SowBotCard from './SowBotCard';
 
@@ -51,7 +51,7 @@ describe('SowBotCard — status strip', () => {
     render(<SowBotCard update={bot(FULL_NOTE)} duplicate={false} />);
     expect(document.querySelector('.sowbot-chip-pending')?.textContent).toContain('Status');
     expect(document.querySelector('.sowbot-chip-blocked')?.textContent).toContain('Blockers');
-    expect(document.querySelectorAll('.sowbot-chip').length).toBe(11);
+    expect(document.querySelectorAll('.sowbot-chip').length).toBe(12);
   });
 
   it('a missing field renders as the grey unknown chip', () => {
@@ -147,6 +147,104 @@ describe('SowBotCard — SF check / Install date on Hold (idea #3)', () => {
     const text = ['*SOW Bot notes*', '• *Install date on Hold*: Nov 30, 2026 — review'].join('\n');
     render(<SowBotCard update={bot(text)} duplicate={false} />);
     expect(document.querySelector('.sowbot-chip-blocked')?.textContent).toContain('Install date on Hold');
+  });
+});
+
+describe('SowBotCard — copy note (2026-11-27)', () => {
+  it('copies the full raw note text and flips the button label', async () => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+    render(<SowBotCard update={bot(FULL_NOTE)} duplicate={false} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Copy note' }));
+    expect(writeText).toHaveBeenCalledWith(FULL_NOTE);
+    await screen.findByRole('button', { name: 'Copied ✓' });
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('SowBotCard — link buttons by destination (2026-11-27)', () => {
+  it('labels a Slack link "Slack ↗" and a Salesforce link "Salesforce ↗"', () => {
+    const text = [
+      '*SOW Bot notes*',
+      '• *Status*: Working on it',
+      'https://workspace.slack.com/archives/C1/p1',
+      '• *SF check*: Drifted — SF: Install Initiated (checked Fri, Nov 27, 2026)',
+      'https://dynamicsslr.lightning.force.com/lightning/r/a1/view',
+    ].join('\n');
+    render(<SowBotCard update={bot(text)} duplicate={false} />);
+    const links = screen.getAllByRole('link') as HTMLAnchorElement[];
+    expect(links.find((l) => l.href.includes('workspace.slack.com'))?.textContent).toContain('Slack ↗');
+    expect(links.find((l) => l.href.includes('lightning.force.com'))?.textContent).toContain('Salesforce ↗');
+  });
+
+  it('falls back to a generic "Open ↗" label for an unrecognized host', () => {
+    const text = ['*SOW Bot notes*', '• *Status*: Working on it', 'https://example.com/whatever'].join('\n');
+    render(<SowBotCard update={bot(text)} duplicate={false} />);
+    expect(screen.getByRole('link').textContent).toContain('Open ↗');
+  });
+});
+
+describe('SowBotCard — collapse empty fields (2026-11-27 dry run)', () => {
+  it('collapses "Not found"/"Not posted yet" fields into one muted summary line', () => {
+    const text = [
+      '*SOW Bot notes*',
+      '• *Status*: Working on it',
+      '• *Install date*: Not found',
+      '• *Pre-Design Analysis*: Not posted yet',
+    ].join('\n');
+    render(<SowBotCard update={bot(text)} duplicate={false} />);
+    const summary = document.querySelector('.sowbot-empty-summary');
+    expect(summary?.textContent).toContain('Install date');
+    expect(summary?.textContent).toContain('Pre-Design Analysis');
+    // The collapsed fields do not also get a full dl row. "Install date on
+    // Hold" still gets one showing "—": absence there means ok/known-clean
+    // (same reasoning as Blockers), not unknown, so it is never collapsed.
+    const dts = Array.from(document.querySelectorAll('.sowbot-field dt')).map((el) => el.textContent);
+    expect(dts).toEqual(['Status', 'Install date on Hold']);
+  });
+
+  it('a generic field reading "None found" (not Blockers) keeps its full row, not collapsed', () => {
+    const text = ['*SOW Bot notes*', '• *Status*: Working on it', '• *AHJ / utility*: None found'].join('\n');
+    render(<SowBotCard update={bot(text)} duplicate={false} />);
+    const dts = Array.from(document.querySelectorAll('.sowbot-field dt')).map((el) => el.textContent);
+    expect(dts).toContain('AHJ / utility');
+    // Other genuinely-absent fields may still summarize — AHJ specifically must not be among them.
+    expect(document.querySelector('.sowbot-empty-summary')?.textContent).not.toContain('AHJ');
+  });
+
+  it('no summary line at all when every field has a real value', () => {
+    const ALL_FILLED = [
+      '*SOW Bot notes*',
+      '• *Status*: Working on it',
+      '• *Install date*: 12/05/2026',
+      '• *Blockers*: None',
+      '• *Slack vs board*: Slack says install scheduled, board still shows Hold.',
+      '• *Production / shade*: x1 tree removal (-3% production)',
+      '• *Survey / SVT*: Completed',
+      '• *Pre-Design Analysis*: Done',
+      '• *Solrite verification*: Passed',
+      '• *AHJ / utility*: Harris County / CenterPoint',
+      '• *SF check*: Matches Hold (checked Fri, Nov 27, 2026)',
+      '• *Install date on Hold*: Nov 30, 2026 — review',
+      '• *Latest Slack activity*: Omar Rajab confirmed the trench depth.',
+    ].join('\n');
+    render(<SowBotCard update={bot(ALL_FILLED)} duplicate={false} />);
+    expect(document.querySelector('.sowbot-empty-summary')).toBeNull();
+  });
+});
+
+describe('SowBotCard — Production / shade (2026-11-27 dry run)', () => {
+  it('renders as an ordinary chip + field row, not a callout', () => {
+    const text = ['*SOW Bot notes*', '• *Production / shade*: x1 tree removal (-3% production)'].join('\n');
+    render(<SowBotCard update={bot(text)} duplicate={false} />);
+    const chip = Array.from(document.querySelectorAll('.sowbot-chip')).find((el) => el.textContent?.includes('Production / shade'));
+    expect(chip?.className).toContain('sowbot-chip-ok');
+    expect(screen.getByText(/tree removal/)).toBeTruthy();
+    // Blockers' own callout always renders (danger or "All clear") regardless
+    // of this field — the thing being checked is that Production/shade does
+    // NOT also get a callout of its own.
+    const callouts = Array.from(document.querySelectorAll('.sowbot-callout')).map((el) => el.textContent);
+    expect(callouts.some((t) => t?.includes('Production'))).toBe(false);
   });
 });
 

@@ -7619,6 +7619,20 @@ tr:hover .board-label-cell.empty {
   background: var(--dyn-warn-bg);
   color: var(--dyn-warn-ink);
 }
+.sowbot-copy-btn {
+  border: none;
+  background: none;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--dyn-navy);
+  padding: 0;
+  white-space: nowrap;
+}
+.sowbot-copy-btn:hover {
+  text-decoration: underline;
+}
 
 .sowbot-fallback {
   padding: 10px 14px 12px;
@@ -7680,6 +7694,31 @@ tr:hover .board-label-cell.empty {
 }
 .sowbot-field dd .rich {
   font-size: 13px;
+}
+/* Destination-labeled link button (2026-11-27) — replaces a raw, often very
+   long, URL string so a field with 2–3 trailing links reads as a short row
+   of buttons instead of a wall of text. Bordered pill, not a side-tab: the
+   border runs on all four sides, marking it as clickable, not as a section
+   accent. */
+.sowbot-link-btn {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  margin: 2px 4px 2px 0;
+  border: 1px solid var(--dyn-border);
+  border-radius: 999px;
+  color: var(--dyn-navy);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.sowbot-link-btn:hover {
+  background: var(--dyn-subtle);
+}
+
+.sowbot-empty-summary {
+  margin: 10px 14px 0;
 }
 
 .sowbot-callout {

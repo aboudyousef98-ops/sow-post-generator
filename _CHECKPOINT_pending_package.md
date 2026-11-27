@@ -1422,3 +1422,57 @@ moves the board by hand. Nothing in this round touches board data,
 Salesforce, or auto-moves anything off Hold.
 
 Still not deployed — holds for Aboud's "yalla deploy."
+
+---
+
+## 2026-11-27 (cont.) — round 2 built: copy-note, link buttons, collapsed-empty fields, Production/shade
+
+Aboud approved both of SOW Bot's yes/no questions (Production/shade bullet,
+notes-job channel/search changes) after I gave an explicit recommendation
+("yes to both") grounded in the dry-run data — the cancellations and 3 of
+4 real install dates it found came from channels it doesn't search today,
+so without that change the Slack-vs-board conflict feature would miss its
+own best cases. SOW Bot applies its own notes-job changes on its side;
+nothing there is code in this repo.
+
+**Built, all three "For Claude" asks plus Production/shade, with SOW Bot's
+tweaks applied:**
+- **Copy-note button** (`SowBotCard.tsx` header) — `navigator.clipboard
+  .writeText(update.text)` + local "Copied ✓" flip, same pattern as
+  `MessagePolisher`'s Copy button. No toast plumbing threaded through
+  `UpdatesPanel`/`BoardTab`.
+- **Link buttons by destination** — a trailing bare-URL line renders as a
+  small pill ("Slack ↗" / "Salesforce ↗" / "Open ↗" fallback) instead of
+  the raw URL string, keyed off the link's hostname. Scoped to
+  `SowBotCard` only via a new `FieldValue` helper — `RichText` itself is
+  untouched, it stays byte-faithful to Slack for ordinary human updates.
+- **Collapse empty fields** — fields in the `unknown` state (real "Not
+  found"/"Not posted yet"/absent) collapse out of the `<dl>` into one
+  muted "Not yet available: …" line; the chip strip is untouched (every
+  field, every color, same as before). A field reading "None found" never
+  lands here — no keyword match, classifies `ok` not `unknown` — so it
+  keeps its full row, confirmed against the classifier before building
+  rather than guessed.
+- **Production / shade** — new field, exact label `*Production / shade*`,
+  generic chip + detail-row treatment (not a binary flag like Blockers) —
+  split out of Blockers per the dry-run evidence (tree-trim %, panel-count
+  changes were reading as problem reports).
+- `src/lib/sowBotNotes.ts`: exported `BARE_URL_RE` so the card's link-button
+  renderer and the parser share one definition of "what counts as a link
+  line."
+
+Tests: +6 in `sowBotNotes.test.ts` (field order/count), +8 in
+`SowBotCard.test.tsx` (copy button, link labels ×2, collapse ×3,
+Production/shade). Full suite: 93 files / 1690 tests green, `tsc --noEmit`
+clean.
+
+**Visually verified** against 3 real/realistic cards (Robert Cook and
+Kenneth Eller from the actual 20-project dry run, plus a synthetic Hold
+note) in a throwaway Vite preview harness (`sowbot-preview.html` +
+`src/sowbot-preview.tsx`, both deleted after use, never committed) — link
+buttons, chip colors, the collapse line, and the conditional Slack-vs-board
+callout all render as designed.
+
+Still not deployed — this completes everything approved so far; holds for
+Aboud's "yalla deploy" and a `sowpost-test` preview with the real 20
+dry-run drafts before that.

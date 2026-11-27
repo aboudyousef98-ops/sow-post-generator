@@ -26,6 +26,7 @@ export type FieldKey =
   | 'installDate'
   | 'blockers'
   | 'slackBoardConflict'
+  | 'productionShade'
   | 'surveySvt'
   | 'preDesignAnalysis'
   | 'solriteVerification'
@@ -56,6 +57,11 @@ const FIELD_DEFS: { key: FieldKey; label: string }[] = [
   { key: 'installDate', label: 'Install date' },
   { key: 'blockers', label: 'Blockers' },
   { key: 'slackBoardConflict', label: 'Slack vs board' },
+  // Split out of Blockers (2026-11-27, 20-project dry run): production/shade
+  // data (tree-trim %, panel-count changes) was reading as a problem report
+  // when it is really descriptive design data, same category as Solrite
+  // verification or AHJ/utility.
+  { key: 'productionShade', label: 'Production / shade' },
   { key: 'surveySvt', label: 'Survey / SVT' },
   { key: 'preDesignAnalysis', label: 'Pre-Design Analysis' },
   { key: 'solriteVerification', label: 'Solrite verification' },
@@ -92,7 +98,11 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-const BARE_URL_RE = /^https?:\/\/\S+$/;
+// Exported so SowBotCard can tell a trailing link line from prose when it
+// renders it as a destination-labeled button (2026-11-27) instead of raw
+// RichText — same definition the parser uses to collect these lines, kept
+// in one place.
+export const BARE_URL_RE = /^https?:\/\/\S+$/;
 
 /** Exact-match "no data" tokens, for fields other than Blockers. */
 const BLANK_RE = /^(|-|—|n\/a|tbd|unknown)$/i;

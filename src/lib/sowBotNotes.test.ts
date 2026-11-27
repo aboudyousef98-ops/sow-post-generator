@@ -103,6 +103,7 @@ describe('parseSowBotNotes — field extraction', () => {
       'installDate',
       'blockers',
       'slackBoardConflict',
+      'productionShade',
       'surveySvt',
       'preDesignAnalysis',
       'solriteVerification',
