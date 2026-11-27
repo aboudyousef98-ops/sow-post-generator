@@ -176,11 +176,14 @@ describe('parseSowBotNotes — classification', () => {
     expect(blockers('None found in Slack.').state).toBe('ok');
   });
 
-  it('Blockers absent from the text entirely still reads ok, not unknown', () => {
+  it('Blockers absent from the text entirely reads unknown, not a false "ok" (2026-11-27 fix)', () => {
+    // Was 'ok' — Aboud: "the false all-clear again," the same bug the
+    // callout had, just in the chip. A note that never checked Blockers
+    // hasn't confirmed anything; only an explicit "None" does.
     const parsed = parseSowBotNotes('*SOW Bot notes*\n• *Status*: Done')!;
     const b = parsed.fields.find((f) => f.key === 'blockers')!;
     expect(b.present).toBe(false);
-    expect(b.state).toBe('ok');
+    expect(b.state).toBe('unknown');
   });
 });
 

@@ -126,8 +126,15 @@ const OK_RE = /\b(done|complete(d)?|approved|passed|verified|confirmed|resolved|
 function classifyField(key: FieldKey, value: string, present: boolean): FieldState {
   const v = value.trim();
   if (key === 'blockers') {
+    // A note that never wrote a Blockers bullet at all hasn't been checked
+    // for blockers — that's 'unknown' (the grey chip, same as any other
+    // absent field), not a confirmed "ok" (Aboud, 2026-11-27: "the false
+    // all-clear again" — the chip itself had the same bug the callout did).
+    // Only an explicitly blank/"None" value, which IS present, is a real
+    // all-clear.
+    if (!present) return 'unknown';
     const clear = v === '' || BLANK_RE.test(v) || /^(none\b|not found\b|no blockers\b|no issues\b)/i.test(v);
-    return !present || clear ? 'ok' : 'blocked';
+    return clear ? 'ok' : 'blocked';
   }
   // Same binary shape as Blockers: this bullet only exists when SOW Bot
   // found something to flag (2026-11-27, idea #2/#3 bundle) — its mere

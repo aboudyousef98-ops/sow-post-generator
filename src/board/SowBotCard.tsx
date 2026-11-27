@@ -157,7 +157,14 @@ export default function SowBotCard({ update, duplicate }: { update: ProjectUpdat
   // keyword match and classifies 'ok', not 'unknown' — so it keeps its full
   // row, per SOW Bot's correction.
   const detailFields = plainFields.filter((f) => f.state !== 'unknown');
-  const emptyFields = plainFields.filter((f) => f.state === 'unknown');
+  // "Install date" collapsing into the summary reads as a real gap even
+  // when "Install date on Hold" already shows the exact same fact under
+  // its own (flagged) label — suppress the redundant mention rather than
+  // say "missing" right next to the date itself (Aboud, 2026-11-27).
+  const installDateOnHold = byKey.installDateOnHold;
+  const emptyFields = plainFields.filter(
+    (f) => f.state === 'unknown' && !(f.key === 'installDate' && installDateOnHold?.present),
+  );
   const blockers = byKey.blockers;
   const slackBoardConflict = byKey.slackBoardConflict;
 

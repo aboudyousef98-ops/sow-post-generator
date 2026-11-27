@@ -107,6 +107,13 @@ describe('SowBotCard — Blockers callout (rule 3)', () => {
     expect(document.querySelector('.sowbot-callout.ok')).toBeNull();
     expect(document.querySelector('.sowbot-callout.danger')).toBeNull();
   });
+
+  it('the Blockers CHIP reads grey/unknown too when absent, not a false green "ok" (2026-11-27, round 2)', () => {
+    const text = ['*SOW Bot notes*', '• *Status*: On Hold'].join('\n');
+    render(<SowBotCard update={bot(text)} duplicate={false} />);
+    const chip = Array.from(document.querySelectorAll('.sowbot-chip')).find((el) => el.textContent?.includes('Blockers'));
+    expect(chip?.className).toContain('sowbot-chip-unknown');
+  });
 });
 
 describe('SowBotCard — conditional fields hidden entirely when absent (2026-11-27 fix)', () => {
@@ -269,6 +276,22 @@ describe('SowBotCard — collapse empty fields (2026-11-27 dry run)', () => {
     ].join('\n');
     render(<SowBotCard update={bot(ALL_FILLED)} duplicate={false} />);
     expect(document.querySelector('.sowbot-empty-summary')).toBeNull();
+  });
+
+  it('suppresses "Install date" from the summary when Install date on Hold already shows it (2026-11-27, round 2)', () => {
+    const text = [
+      '*SOW Bot notes*',
+      '• *Status*: On Hold',
+      '• *Install date on Hold*: Nov 30, 2026 — review',
+    ].join('\n');
+    render(<SowBotCard update={bot(text)} duplicate={false} />);
+    expect(document.querySelector('.sowbot-empty-summary')?.textContent).not.toContain('Install date');
+  });
+
+  it('still lists "Install date" as missing on a note with no Install date on Hold bullet at all', () => {
+    const text = ['*SOW Bot notes*', '• *Status*: Working on it'].join('\n');
+    render(<SowBotCard update={bot(text)} duplicate={false} />);
+    expect(document.querySelector('.sowbot-empty-summary')?.textContent).toContain('Install date');
   });
 });
 

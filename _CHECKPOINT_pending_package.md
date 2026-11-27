@@ -1580,3 +1580,36 @@ shadow) before this pass.
 Visually re-verified in the same throwaway Chrome preview. 93 files / 1693
 tests green (CSS-only, no test changes needed), `tsc --noEmit` clean.
 Still not deployed.
+
+---
+
+## 2026-11-27 (cont.) — 2 more fixes from Aboud's review of the polish screenshots
+
+1. **Blockers CHIP had the same false-all-clear bug the callout did.**
+   The callout got gated on `blockers.present` in the earlier round, but
+   `classifyField`'s blockers branch still returned `'ok'` for `!present`
+   — so the chip in the strip stayed green on a note that never wrote a
+   Blockers bullet at all (the synthetic Hold note). Fixed at the
+   classifier: absent now returns `'unknown'` (the same grey chip every
+   other field gets when absent), not `'ok'`. Only an explicit
+   blank/"None" value, which IS present, reads as a real "ok." This also
+   means `blockers.state === 'ok'` now implies `present === true` always
+   — the callout's existing `blockers.present` gate is now redundant but
+   still correct, left as-is.
+2. **"Install date" listed as missing right next to "Install date on
+   Hold: Nov 30, 2026"** — the same fact, stated twice, once as "gone"
+   right above where it's actually shown. `SowBotCard.tsx`'s
+   `emptyFields` computation now excludes the generic `installDate` field
+   from the "Not yet available" summary specifically when
+   `installDateOnHold` is present — on a normal note with no Install date
+   on Hold bullet at all, "Install date" still lists normally when
+   missing.
+
+Tests: +1 in `sowBotNotes.test.ts` (Blockers-absent now asserts
+`'unknown'`, flipped from the old `'ok'` assertion), +3 in
+`SowBotCard.test.tsx` (Blockers chip grey when absent, Install date
+suppressed when superseded, Install date still listed when not). Full
+suite: 93 files / 1696 tests green, `tsc --noEmit` clean. Re-verified
+visually against the same synthetic Hold note — both fixes confirmed.
+
+Still not deployed.
