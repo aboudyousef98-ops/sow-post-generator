@@ -414,3 +414,33 @@ export function activityQuery(
     ...context,
   });
 }
+
+function sowBotRunPath(): string {
+  return `/api/${TOKEN}/sowbotrun`;
+}
+
+/**
+ * Ask SOW Bot to write notes now (Aboud / SOW Bot, 2026-11-27) — specific
+ * project ids, or (an empty array) every in-scope project that doesn't have
+ * a note yet. Resolves once SOW Bot's webhook has ACKED the request, not
+ * once notes are actually written — that still takes a few minutes on its
+ * side, which is why the board shows "Queued," not "Done."
+ */
+export async function runSowBot(projectIds: string[], requestedBy: string): Promise<void> {
+  const res = await fetch(sowBotRunPath(), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ projectIds, requestedBy }),
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    let json: unknown;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = null;
+    }
+    const message = (json as { error?: string } | null)?.error || `HTTP ${res.status}`;
+    throw { status: res.status, message } satisfies ApiError;
+  }
+}

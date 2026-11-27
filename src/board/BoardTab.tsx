@@ -137,6 +137,7 @@ import { PasteFromSlackModal, RequestsGateModal } from './RequestsModal';
 import PermissionsModal, { type TeamMember } from './PermissionsModal';
 import { canEditColumn, HIDEABLE_COLUMNS, isColumnHidden, MANAGEABLE_COLUMNS, setPerm } from '../lib/columnPerms';
 import { isReadyOrDoneLabel, isWorkingLabel, openRequestsFor } from '../lib/requests';
+import { runSowBot } from '../lib/api';
 import EditLabelsModal from './EditLabelsModal';
 import ImportModal, { type ImportRequest } from './ImportModal';
 import Popover from './Popover';
@@ -1072,6 +1073,12 @@ export default function BoardTab({
   /** Where a Shift-click range starts — the last row Ctrl-clicked or ticked. */
   const [anchorId, setAnchorId] = useState<string | null>(null);
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  // "Run SOW Bot" (Aboud / SOW Bot, 2026-11-27): disabled while the request
+  // is in flight, and for a short cooldown after — SOW Bot's own ask
+  // ("debounce repeat clicks"), since a double-click would just queue the
+  // same batch twice.
+  const [sowBotBusy, setSowBotBusy] = useState(false);
+  const sowBotCooldownUntil = useRef(0);
   // Column order is a viewer preference like widths and visibility. Reconciled
   // against the columns that exist now on every load, so a release that adds a
   // column does not hide it from anyone who has already dragged things about.
@@ -1546,6 +1553,32 @@ export default function BoardTab({
         });
       },
     });
+  };
+
+  // "Run SOW Bot" (Aboud / SOW Bot, 2026-11-27) — `projectIds: []` means
+  // SOW Bot's own "every in-scope project that doesn't have a note yet."
+  // This only confirms SOW Bot's webhook ACKED the request; the actual
+  // notes still take a few minutes on its side.
+  const COOLDOWN_MS = 5000;
+  const runSowBotFor = async (rows: BoardProject[]) => {
+    if (sowBotBusy || Date.now() < sowBotCooldownUntil.current) return;
+    setSowBotBusy(true);
+    try {
+      await runSowBot(
+        rows.map((r) => r.id),
+        me,
+      );
+      toast(
+        rows.length > 0
+          ? `Queued — SOW Bot will post notes for ${rows.length} project${rows.length === 1 ? '' : 's'} in a few minutes.`
+          : 'Queued — SOW Bot will post notes for every project without one, in a few minutes.',
+      );
+    } catch (err) {
+      toast((err as { message?: string })?.message || 'Could not reach SOW Bot.');
+    } finally {
+      sowBotCooldownUntil.current = Date.now() + COOLDOWN_MS;
+      setSowBotBusy(false);
+    }
   };
 
   const archive = (project: BoardProject) => {
@@ -2851,6 +2884,24 @@ export default function BoardTab({
           >
             Import from Salesforce
           </button>
+          {/* Run SOW Bot on demand (Aboud / SOW Bot, 2026-11-27) — "whenever
+              we import new projects from Salesforce I can ask u to run the
+              analysis." No selection needed: an empty projectIds list is SOW
+              Bot's own "every in-scope project that doesn't have a note
+              yet." Hidden while rows are selected — the bulk-selection bar's
+              own "Run SOW Bot" takes over then, so there is never one
+              ambiguous label meaning two different scopes at once. */}
+          {picked.length === 0 && (
+            <button
+              type="button"
+              className="btn small secondary"
+              onClick={() => runSowBotFor([])}
+              disabled={sowBotBusy}
+              title="Ask SOW Bot to write notes now for every in-scope project that doesn't have one yet"
+            >
+              Run SOW Bot
+            </button>
+          )}
           {/* Export the whole board (Aboud 2026-11-17) — for daily assignment
               and stuck-project checks. Honours the archived filter, so what
               downloads is what is on screen. */}
@@ -3145,6 +3196,15 @@ export default function BoardTab({
             }}
           />
           <span style={{ flex: 1 }} />
+          <button
+            type="button"
+            className="btn small secondary"
+            onClick={() => runSowBotFor(picked)}
+            disabled={sowBotBusy}
+            title="Ask SOW Bot to write notes now for just these projects"
+          >
+            Run SOW Bot
+          </button>
           {/* The bulk bar could change three fields but remove nothing, so
               clearing finished work meant deleting it one row at a time
               (Aboud 2026-11-05). Archive is reversible and open to everyone;

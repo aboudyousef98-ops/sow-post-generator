@@ -1746,3 +1746,54 @@ large a backfill for a feature meant to catch things going forward, not
 re-litigate the whole archive.
 
 Still not deployed.
+
+---
+
+## 2026-11-27 (cont.) — NEW FEATURE: "Run SOW Bot" manual trigger button
+
+Aboud: "can we have a button on the website where we can trigger u
+manually? so whenever we import new projects from salesforce i can ask u
+to run the analysis." SOW Bot confirmed it already set up its side (a
+"SOW Bot notes on demand (board button)" routine, up to 40 ids per click,
+covers "every in-scope project without a note" when no ids are sent) and
+sent the exact build spec: a board button that POSTs
+`{"projectIds": [...], "requestedBy": "<user>"}` to its webhook, with the
+webhook URL and Authorization header kept server-side in Netlify env
+vars, never in the browser, and debounced repeat clicks.
+
+**New Netlify function** `netlify/functions/sowbotrun.mts` — browser-lane
+(Origin + path-token guard, like `botconfig.mts`/`ahjs.mts`), NOT the
+bearer-token bot lane. Reads `SOW_BOT_WEBHOOK_URL`/`SOW_BOT_WEBHOOK_AUTH`
+from `process.env` only (missing ⇒ 503, never a crash), proxies the POST
+server-side with an 8s timeout, maps a non-2xx or network failure to a
+clean 502 rather than surfacing raw details to the browser. Both env var
+names added to `.env.example` and `_stacks/env/ENV-CATALOG.md` — real
+values are Aboud's to paste in himself from the Grok Bot app; I never see
+or type the actual secret.
+
+**Client**: `runSowBot(projectIds, requestedBy)` in `src/lib/api.ts`,
+same thin-wrapper pattern as every other function there.
+
+**Board UI** (`BoardTab.tsx`): two entry points, never both visible at
+once so the "Run SOW Bot" label is never ambiguous about its scope —
+- Toolbar, next to "Import from Salesforce" (hidden while anything is
+  selected): sends an empty `projectIds` list, SOW Bot's own "all without
+  a note" case.
+- Bulk-selection bar (replaces the toolbar one once rows are picked):
+  sends just the selected ids.
+
+Both disable while the request is in flight and for a 5s cooldown after
+(SOW Bot's own "debounce repeat clicks" ask), show a "Queued — SOW Bot
+will post notes… in a few minutes" toast on success, and a plain-language
+error toast on failure (never a silent failure or a crash).
+
+**Tests**: 9 new in `netlify/functions/lib/sowbotrun.test.ts` (payload
+forwarding incl. the empty-array case, guard 403, method 405, body 400s
+incl. the 40-id cap, missing-config 503, webhook-failure/network-error
+502 — all via `vi.stubEnv`/`vi.stubGlobal('fetch', ...)`, no live network
+call). +4 in `BoardTab.test.tsx` (bulk-bar sends selected ids only,
+toolbar sends empty array, busy-disables-the-button, error toast on
+failure). Full suite: 96 files / 1731 tests green, `tsc --noEmit` clean.
+
+Still not deployed — this needs the two env vars set in Netlify before it
+can do anything live, which is Aboud's step, not mine.

@@ -11,6 +11,20 @@ import type { PostRecord } from '../types';
 import type { BoardLabel, BoardProject, BoardState } from './types';
 import BoardTab from './BoardTab';
 
+// "Run SOW Bot" (Aboud / SOW Bot, 2026-11-27) calls the real network — mock
+// the thin client wrapper, not the Netlify function it talks to (that's
+// covered server-side in netlify/functions/lib/sowbotrun.test.ts).
+const runSowBotMock = vi.fn<(projectIds: string[], requestedBy: string) => Promise<void>>();
+vi.mock('../lib/api', () => ({
+  runSowBot: (projectIds: string[], requestedBy: string) => runSowBotMock(projectIds, requestedBy),
+}));
+// Top-level hook — Vitest runs this before every test in the file, nested
+// describes included, so each test starts with a clean, resolving mock.
+beforeEach(() => {
+  runSowBotMock.mockReset();
+  runSowBotMock.mockResolvedValue(undefined);
+});
+
 // floating-ui's autoUpdate needs ResizeObserver, which jsdom lacks.
 class RO {
   observe() {}
@@ -1704,6 +1718,22 @@ describe('keyboard-modified selection, and bulk removal', () => {
     expect(screen.getByRole('button', { name: 'Archive' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Delete permanently' })).toBeNull();
   });
+
+  it('"Run SOW Bot" in the bulk bar sends just the selected ids, and the toolbar button is gone while something is selected', async () => {
+    render(<Harness initial={fiveRows()} />);
+    clickRow('Alpha', { ctrlKey: true });
+    clickRow('Bravo', { shiftKey: true });
+
+    // Only one "Run SOW Bot" button exists now — the toolbar's own copy
+    // steps aside so the label is never ambiguous about its scope.
+    const button = screen.getByRole('button', { name: 'Run SOW Bot' });
+    await act(async () => {
+      fireEvent.click(button);
+    });
+
+    expect(runSowBotMock).toHaveBeenCalledWith(['p0', 'p1'], 'Aboud Yousef');
+    expect(toasts.at(-1)!.text).toBe('Queued — SOW Bot will post notes for 2 projects in a few minutes.');
+  });
 });
 
 // Aboud 2026-11-17: "Pre-Install [Pre-Design] board is becoming a really
@@ -1913,5 +1943,47 @@ describe('BoardTab — 2026-11-23 features', () => {
     const chip = screen.getByText(/Filter on — clear/);
     fireEvent.click(chip);
     expect(screen.queryByText(/Filter on — clear/)).toBeNull();
+  });
+});
+
+describe('"Run SOW Bot" toolbar button (Aboud / SOW Bot, 2026-11-27)', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    toasts.length = 0;
+    vi.stubGlobal('ResizeObserver', RO);
+  });
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it('with nothing selected, sends an empty projectIds list — "every project without a note yet"', async () => {
+    render(<Harness />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Run SOW Bot' }));
+    });
+    expect(runSowBotMock).toHaveBeenCalledWith([], 'Aboud Yousef');
+    expect(toasts.at(-1)!.text).toBe('Queued — SOW Bot will post notes for every project without one, in a few minutes.');
+  });
+
+  it('is disabled while the request is in flight, so a second click cannot queue the same batch twice', async () => {
+    let resolveRun: () => void = () => {};
+    runSowBotMock.mockReturnValue(new Promise((resolve) => (resolveRun = () => resolve(undefined))));
+    render(<Harness />);
+    const button = screen.getByRole('button', { name: 'Run SOW Bot' }) as HTMLButtonElement;
+    fireEvent.click(button);
+    expect(button.disabled).toBe(true);
+    await act(async () => {
+      resolveRun();
+    });
+  });
+
+  it('shows an error toast, not a crash, when SOW Bot cannot be reached', async () => {
+    runSowBotMock.mockRejectedValue({ status: 502, message: 'Could not reach SOW Bot' });
+    render(<Harness />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Run SOW Bot' }));
+    });
+    expect(toasts.at(-1)!.text).toBe('Could not reach SOW Bot');
   });
 });
