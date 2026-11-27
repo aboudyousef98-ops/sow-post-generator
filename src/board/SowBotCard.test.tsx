@@ -51,7 +51,7 @@ describe('SowBotCard — status strip', () => {
     render(<SowBotCard update={bot(FULL_NOTE)} duplicate={false} />);
     expect(document.querySelector('.sowbot-chip-pending')?.textContent).toContain('Status');
     expect(document.querySelector('.sowbot-chip-blocked')?.textContent).toContain('Blockers');
-    expect(document.querySelectorAll('.sowbot-chip').length).toBe(8);
+    expect(document.querySelectorAll('.sowbot-chip').length).toBe(11);
   });
 
   it('a missing field renders as the grey unknown chip', () => {
@@ -108,6 +108,45 @@ describe('SowBotCard — Latest Slack activity (rule 4)', () => {
     expect(link.href).toBe('https://workspace.slack.com/archives/C1/p1');
     fireEvent.click(screen.getByRole('button', { name: /Hide/ }));
     expect(screen.queryByRole('link')).toBeNull();
+  });
+});
+
+describe('SowBotCard — Slack vs board (idea #2/#3 bundle, 2026-11-27)', () => {
+  it('no callout at all when there is no conflict — unlike Blockers, there is no green "clear" box', () => {
+    // FULL_NOTE never mentions "Slack vs board" at all, so the field reads
+    // absent → 'ok' — the chip still shows (every known field always gets
+    // one), only the callout is conditional.
+    render(<SowBotCard update={bot(FULL_NOTE)} duplicate={false} />);
+    const callouts = Array.from(document.querySelectorAll('.sowbot-callout')).map((el) => el.textContent);
+    expect(callouts.some((t) => t?.includes('Slack vs board'))).toBe(false);
+  });
+
+  it('a real conflict renders the red callout with its text', () => {
+    const text = [
+      '*SOW Bot notes*',
+      '• *Status*: Working on it',
+      '• *Slack vs board*: Slack says install scheduled, board still shows Hold.',
+    ].join('\n');
+    render(<SowBotCard update={bot(text)} duplicate={false} />);
+    const callout = Array.from(document.querySelectorAll('.sowbot-callout.danger')).find((el) =>
+      el.textContent?.includes('Slack vs board'),
+    );
+    expect(callout?.textContent).toContain('install scheduled');
+  });
+});
+
+describe('SowBotCard — SF check / Install date on Hold (idea #3)', () => {
+  it('SF check renders in the chip strip and field list like any other field', () => {
+    const text = ['*SOW Bot notes*', '• *SF check*: Drifted — SF: Install Initiated (checked Fri, Nov 27, 2026)'].join('\n');
+    render(<SowBotCard update={bot(text)} duplicate={false} />);
+    expect(document.querySelector('.sowbot-chip-blocked')?.textContent).toContain('SF check');
+    expect(screen.getByText(/Drifted — SF: Install Initiated/)).toBeTruthy();
+  });
+
+  it('Install date on Hold only shows up when SOW Bot actually flagged it', () => {
+    const text = ['*SOW Bot notes*', '• *Install date on Hold*: Nov 30, 2026 — review'].join('\n');
+    render(<SowBotCard update={bot(text)} duplicate={false} />);
+    expect(document.querySelector('.sowbot-chip-blocked')?.textContent).toContain('Install date on Hold');
   });
 });
 

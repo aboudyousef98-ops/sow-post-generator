@@ -1366,3 +1366,59 @@ answer: build #2 into this same deploy, plus 3 small API asks.
 SOW Bot's own closing line: "That's everything from my side, so go ahead
 and deploy whenever Aboud's ready." Still not deployed — holds for
 Aboud's "yalla deploy."
+
+---
+
+## 2026-11-27 (cont.) — #3 design approved + built: SF check / Install date on Hold / Slack vs board
+
+SOW Bot ran the real Hold-vs-SF check (32 Hold projects, read-only, status
+only — SF didn't expose Hold reasons or install dates). Findings: 3 clean
+drifts off Hold (Steven Duval, Leon Gamble, Briggette Jordan), 5
+duplicate/ambiguous-record cases ("grant"/Grant Miller, David Hardage,
+James Rowell, Elizabeth Thomas, Briggette Jordan again), 1 odd case
+(Austyn Johnson — Hold in both, but the board still carries a Nov 30
+install date), 26 still match. I proposed a design in the Slack thread
+(`D0CLUFNHQG7`), SOW Bot and Aboud both signed off with small corrections,
+then Aboud approved it live ("if it give us an update that this was
+checked on this day and this date it would be helpful... yes").
+
+**Approved design, built:**
+- 3 new recognized bullets in `src/lib/sowBotNotes.ts` (reusing the
+  existing SOW Bot Notes card — no schema change, no new bot-API field):
+  `SF check`, `Install date on Hold`, `Slack vs board` (this last one
+  bundled in at Aboud's request — it was idea #2's "Slack vs board
+  conflict" ask, folded into the same round since both are small text-only
+  additions to the note).
+- `SF check` classification is its own fixed vocabulary (`Drifted` →
+  blocked/red per SOW Bot's correction — Briggette Jordan is red, not
+  amber, since neither of her two SF records is Hold; `Ambiguous` →
+  pending/amber; `Matches Hold` → ok/green; absent → unknown), kept
+  separate from the shared BLOCKED_RE/PENDING_RE keyword lists so
+  "drift"/"ambiguous" can't false-positive on other fields.
+- `Install date on Hold` and `Slack vs board` are binary, Blockers-shaped:
+  present+non-blank = blocked, absent = ok (their presence IS the flag).
+- **UI change** (`SowBotCard.tsx`): `Slack vs board` gets a dedicated red
+  callout like Blockers, but — per Aboud/SOW Bot's agreement — ONLY
+  renders when there's an actual conflict; unlike Blockers there is no
+  always-visible green "no conflict" box, since no-conflict is the common
+  case and a box for it would be noise. `SF check`/`Install date on Hold`
+  get ordinary chip+field-list treatment, nothing special.
+- **Caught before it shipped wrong data:** SOW Bot's planned format put the
+  check-date INSIDE the bold label (`*SF check (checked Fri, Nov 27)*:`),
+  which the parser's label-match regex would never recognize (it matches
+  the literal label text, not a dynamic suffix) — every one of the 32
+  Hold notes it was about to write would have silently failed to parse.
+  Flagged immediately with the corrected format (date inside the VALUE,
+  not the label) before it finished writing them.
+- Tests: +8 in `sowBotNotes.test.ts` (SF check ×4, Install date on Hold
+  ×2, Slack vs board ×2), +4 in `SowBotCard.test.tsx` (conflict-only
+  callout, SF check/Install-date-on-Hold rendering), chip-count assertion
+  updated 8→11. Full suite: 93 files / 1683 tests green, `tsc --noEmit`
+  clean.
+
+Duplicate/ambiguous SF records are never auto-resolved by any of this —
+the card only flags "ambiguous," a human still picks the live record and
+moves the board by hand. Nothing in this round touches board data,
+Salesforce, or auto-moves anything off Hold.
+
+Still not deployed — holds for Aboud's "yalla deploy."

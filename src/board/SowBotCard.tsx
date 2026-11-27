@@ -15,9 +15,9 @@ const STATE_LABEL: Record<FieldState, string> = {
   unknown: 'unknown',
 };
 
-// These two fields get their own treatment (callout, collapsible) — they are
+// These fields get their own treatment (callout, collapsible) — they are
 // left out of the plain label/value list so nothing prints twice.
-const CALLOUT_FIELDS = new Set<FieldKey>(['blockers', 'latestSlackActivity']);
+const CALLOUT_FIELDS = new Set<FieldKey>(['blockers', 'slackBoardConflict', 'latestSlackActivity']);
 
 export default function SowBotCard({ update, duplicate }: { update: ProjectUpdate; duplicate: boolean }) {
   const [activityOpen, setActivityOpen] = useState(false);
@@ -65,6 +65,7 @@ export default function SowBotCard({ update, duplicate }: { update: ProjectUpdat
   >;
   const plainFields = parsed.fields.filter((f) => !CALLOUT_FIELDS.has(f.key));
   const blockers = byKey.blockers;
+  const slackBoardConflict = byKey.slackBoardConflict;
   const activity = byKey.latestSlackActivity;
   const hasActivity = activity.present && activity.value.trim().length > 0;
 
@@ -98,6 +99,16 @@ export default function SowBotCard({ update, duplicate }: { update: ProjectUpdat
       ) : (
         <div className="sowbot-callout ok">
           <strong>All clear</strong> — no blockers reported.
+        </div>
+      )}
+
+      {/* Slack vs board (2026-11-27, idea #2/#3 bundle): unlike Blockers,
+          "no conflict" is the common case and gets no callout at all — only
+          an actual conflict earns the red box, so the card stays calm. */}
+      {slackBoardConflict?.state === 'blocked' && (
+        <div className="sowbot-callout danger">
+          <strong>Slack vs board</strong>
+          <RichText text={slackBoardConflict.value} />
         </div>
       )}
 

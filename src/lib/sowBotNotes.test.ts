@@ -102,15 +102,18 @@ describe('parseSowBotNotes — field extraction', () => {
       'status',
       'installDate',
       'blockers',
+      'slackBoardConflict',
       'surveySvt',
       'preDesignAnalysis',
       'solriteVerification',
       'ahjUtility',
+      'sfCheck',
+      'installDateOnHold',
       'latestSlackActivity',
     ]);
   });
 
-  it('an ad-hoc extra bullet SOW Bot sometimes adds ("Design / install notes", "Layout decision") is not captured — no slot for it — but does not break the 8 known fields around it', () => {
+  it('an ad-hoc extra bullet SOW Bot sometimes adds ("Design / install notes", "Layout decision") is not captured — no slot for it — but does not break the known fields around it', () => {
     const text = [
       '*SOW Bot notes*',
       '• *Solrite verification*: Passed',
@@ -177,6 +180,68 @@ describe('parseSowBotNotes — classification', () => {
     const b = parsed.fields.find((f) => f.key === 'blockers')!;
     expect(b.present).toBe(false);
     expect(b.state).toBe('ok');
+  });
+});
+
+// SF check / Install date on Hold / Slack vs board (2026-11-27, idea #2/#3
+// bundle — SOW Bot's weekly Hold check now keeps one note per Hold project).
+describe('parseSowBotNotes — SF check (idea #3)', () => {
+  const sfCheck = (line: string) => parseSowBotNotes(`*SOW Bot notes*\n• *SF check*: ${line}`)!.fields.find((f) => f.key === 'sfCheck')!;
+
+  it('"Matches Hold" reads ok', () => {
+    expect(sfCheck('Matches Hold (checked Fri, Nov 27, 2026)').state).toBe('ok');
+  });
+  it('"Drifted" reads blocked, regardless of surrounding text', () => {
+    expect(sfCheck('Drifted — SF: Install Initiated (GoodLeap) (checked Fri, Nov 27, 2026)').state).toBe('blocked');
+  });
+  it('"Ambiguous" reads pending', () => {
+    expect(sfCheck('Ambiguous — 2 SF records, needs review (checked Fri, Nov 27, 2026)').state).toBe('pending');
+  });
+  it('absent reads unknown, not ok — unlike Blockers, "no data yet" is a real unknown here', () => {
+    const parsed = parseSowBotNotes('*SOW Bot notes*\n• *Status*: Working on it')!;
+    const f = parsed.fields.find((f) => f.key === 'sfCheck')!;
+    expect(f.present).toBe(false);
+    expect(f.state).toBe('unknown');
+  });
+  it('trailing SF record links collect onto the value, same as any other field', () => {
+    const text = [
+      '*SOW Bot notes*',
+      '• *SF check*: Ambiguous — 2 SF records, needs review (checked Fri, Nov 27, 2026)',
+      'https://dynamicsslr.lightning.force.com/lightning/r/a1/view',
+      'https://dynamicsslr.lightning.force.com/lightning/r/a2/view',
+    ].join('\n');
+    const f = parseSowBotNotes(text)!.fields.find((f) => f.key === 'sfCheck')!;
+    expect(f.value).toContain('https://dynamicsslr.lightning.force.com/lightning/r/a1/view');
+    expect(f.value).toContain('https://dynamicsslr.lightning.force.com/lightning/r/a2/view');
+  });
+});
+
+describe('parseSowBotNotes — Install date on Hold (idea #3, the Austyn Johnson case)', () => {
+  const field = (text: string) => parseSowBotNotes(text)!.fields.find((f) => f.key === 'installDateOnHold')!;
+
+  it('present and non-blank reads blocked — its presence IS the flag', () => {
+    const f = field('*SOW Bot notes*\n• *Install date on Hold*: Nov 30, 2026 — review');
+    expect(f.state).toBe('blocked');
+  });
+  it('absent reads ok, not unknown — no flagged conflict is a known-clean state', () => {
+    const f = field('*SOW Bot notes*\n• *Status*: Done');
+    expect(f.present).toBe(false);
+    expect(f.state).toBe('ok');
+  });
+});
+
+describe('parseSowBotNotes — Slack vs board conflict (idea #2)', () => {
+  const field = (text: string) => parseSowBotNotes(text)!.fields.find((f) => f.key === 'slackBoardConflict')!;
+
+  it('a real conflict reads blocked', () => {
+    const f = field('*SOW Bot notes*\n• *Slack vs board*: Slack says install scheduled, board still shows Hold.');
+    expect(f.state).toBe('blocked');
+  });
+  it('"None" and absence both read ok, same binary shape as Blockers', () => {
+    expect(field('*SOW Bot notes*\n• *Status*: Done\n• *Slack vs board*: None').state).toBe('ok');
+    const f = field('*SOW Bot notes*\n• *Status*: Done');
+    expect(f.present).toBe(false);
+    expect(f.state).toBe('ok');
   });
 });
 

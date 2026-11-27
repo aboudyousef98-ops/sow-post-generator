@@ -25,10 +25,13 @@ export type FieldKey =
   | 'status'
   | 'installDate'
   | 'blockers'
+  | 'slackBoardConflict'
   | 'surveySvt'
   | 'preDesignAnalysis'
   | 'solriteVerification'
   | 'ahjUtility'
+  | 'sfCheck'
+  | 'installDateOnHold'
   | 'latestSlackActivity';
 
 export type FieldState = 'ok' | 'pending' | 'blocked' | 'unknown';
@@ -52,10 +55,17 @@ const FIELD_DEFS: { key: FieldKey; label: string }[] = [
   { key: 'status', label: 'Status' },
   { key: 'installDate', label: 'Install date' },
   { key: 'blockers', label: 'Blockers' },
+  { key: 'slackBoardConflict', label: 'Slack vs board' },
   { key: 'surveySvt', label: 'Survey / SVT' },
   { key: 'preDesignAnalysis', label: 'Pre-Design Analysis' },
   { key: 'solriteVerification', label: 'Solrite verification' },
   { key: 'ahjUtility', label: 'AHJ / utility' },
+  // SF check / Install date on Hold (2026-11-27, idea #3): only present on
+  // Hold-project notes, which did not have a SOW Bot note at all before this
+  // — a note missing these two (every active/pre-design note) just reads as
+  // the grey 'unknown' chip, same as any other absent field.
+  { key: 'sfCheck', label: 'SF check' },
+  { key: 'installDateOnHold', label: 'Install date on Hold' },
   { key: 'latestSlackActivity', label: 'Latest Slack activity' },
 ];
 
@@ -108,6 +118,23 @@ function classifyField(key: FieldKey, value: string, present: boolean): FieldSta
   if (key === 'blockers') {
     const clear = v === '' || BLANK_RE.test(v) || /^(none\b|not found\b|no blockers\b|no issues\b)/i.test(v);
     return !present || clear ? 'ok' : 'blocked';
+  }
+  // Same binary shape as Blockers: this bullet only exists when SOW Bot
+  // found something to flag (2026-11-27, idea #2/#3 bundle) — its mere
+  // presence is the signal, there is no "it's here but fine" case.
+  if (key === 'slackBoardConflict' || key === 'installDateOnHold') {
+    const clear = v === '' || BLANK_RE.test(v) || /^(none\b|no conflict\b)/i.test(v);
+    return !present || clear ? 'ok' : 'blocked';
+  }
+  // SF check (2026-11-27, idea #3): fixed three-way vocabulary, not the
+  // shared keyword lists — "drift"/"ambiguous" are specific to this field
+  // and would be false-positive bait if folded into BLOCKED_RE/PENDING_RE
+  // for every other field.
+  if (key === 'sfCheck') {
+    if (!present || v === '' || BLANK_RE.test(v)) return 'unknown';
+    if (/\bdrift(ed)?\b/i.test(v)) return 'blocked';
+    if (/\bambiguous\b/i.test(v)) return 'pending';
+    return 'ok';
   }
   if (!present || v === '' || BLANK_RE.test(v) || /^not\s/i.test(v)) return 'unknown';
   if (BLOCKED_RE.test(v)) return 'blocked';
