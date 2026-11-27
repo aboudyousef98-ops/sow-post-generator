@@ -1526,3 +1526,57 @@ cards. Screenshots shared with SOW Bot in Slack both before and after.
 
 Still not deployed — SOW Bot said "everything else is good to go" after
 these three; this should be the last round before `sowpost-test`.
+
+---
+
+## 2026-11-27 (cont.) — UI polish pass via the `ui-ux-pro-max` skill
+
+Aboud asked specifically to use an installed design skill with Apple
+design sensibility (not the Anthropic one) to improve the card's
+presentation. Ran `ui-ux-pro-max`'s search tool rather than guessing:
+
+- A full `--design-system` query matched a generic "Real-Time/Operations
+  Landing" + dark-mode style — wrong fit (this isn't a new landing page,
+  isn't dark mode) and was discarded per the skill's own "verify fit
+  before applying" instruction.
+- A targeted `--domain style` query for "bento apple dense dashboard"
+  surfaced the right match: **Apple Native Experience** — content-first
+  hierarchy, restrained borders/shadows (not both), semantic/adaptive
+  color tokens, purposeful 150-300ms transitions, platform-appropriate
+  10-16px radii. Explicitly recommends against requiring Liquid Glass or
+  blur. Bento Grid and Liquid Glass (the two literal "Apple" styles) were
+  deliberately NOT applied — both are scoped to marketing/feature-showcase
+  surfaces and navigation chrome respectively, not a dense data card
+  someone reads dozens of times a day.
+- A `--domain ux` query on chips/badges confirmed the card was already
+  compliant (chips never wrap, state isn't color-only — a visually-hidden
+  SR label already existed).
+
+**Changes made** (`theme.css` only, zero behavior change):
+- `.sowbot-chip`, `.sowbot-link-btn`, `.sowbot-dup-badge`: hardcoded
+  `border-radius: 999px` → `var(--radius-pill)` (same value, now
+  token-sourced, matching "semantic tokens, not hardcoded" from the
+  matched style).
+- `.sowbot-callout`: hardcoded `8px` → `var(--radius-input)` (same value;
+  this token is already the established radius for this category of box
+  everywhere else in the app).
+- `.sowbot-copy-btn`: adopted the same soft-background-tint-on-hover
+  language `.sowbot-link-btn` already used (was underline-only before) —
+  one interaction pattern for both small actions in the card, with a
+  150ms ease-out transition instead of an instant snap.
+- `.sowbot-chip`: padding `3px 9px` → `4px 10px`, a touch more breathing
+  room in the pill.
+
+**Deliberately NOT changed:** the card's own 14px/10px spacing rhythm —
+checked the surrounding Updates panel (`.upd-panel-scroll`, `.upd-item`)
+and found it already uses a loose, non-strict-8pt scale (7px/10px/18px);
+snapping just this card to a stricter grid would have made it look
+foreign next to its siblings, not more polished. Also left typography
+alone — the app uses Figtree everywhere; swapping to an Apple system-font
+stack for one card would break consistency for a sensibility cue, not a
+real improvement. Elevation was already correct (border only, no
+shadow) before this pass.
+
+Visually re-verified in the same throwaway Chrome preview. 93 files / 1693
+tests green (CSS-only, no test changes needed), `tsc --noEmit` clean.
+Still not deployed.

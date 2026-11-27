@@ -7618,11 +7618,14 @@ tr:hover .board-label-cell.empty {
   font-size: 10.5px;
   font-weight: 700;
   padding: 2px 7px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   white-space: nowrap;
   background: var(--dyn-warn-bg);
   color: var(--dyn-warn-ink);
 }
+/* Same soft-tint-on-hover language as .sowbot-link-btn below — one small
+   action, one small link, one interaction pattern between them, rather than
+   an underline for one and a background tint for the other. */
 .sowbot-copy-btn {
   border: none;
   background: none;
@@ -7631,11 +7634,13 @@ tr:hover .board-label-cell.empty {
   font-size: 12px;
   font-weight: 600;
   color: var(--dyn-navy);
-  padding: 0;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
   white-space: nowrap;
+  transition: background-color 150ms ease-out;
 }
 .sowbot-copy-btn:hover {
-  text-decoration: underline;
+  background: var(--dyn-subtle);
 }
 
 .sowbot-fallback {
@@ -7655,8 +7660,8 @@ tr:hover .board-label-cell.empty {
 .sowbot-chip {
   font-size: 11px;
   font-weight: 600;
-  padding: 3px 9px;
-  border-radius: 999px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
   white-space: nowrap;
   cursor: default;
 }
@@ -7714,10 +7719,11 @@ tr:hover .board-label-cell.empty {
   padding: 2px 8px;
   margin: 2px 4px 2px 0;
   border: 1px solid var(--dyn-border);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   color: var(--dyn-navy);
   text-decoration: none;
   white-space: nowrap;
+  transition: background-color 150ms ease-out;
 }
 .sowbot-link-btn:hover {
   background: var(--dyn-subtle);
@@ -7730,7 +7736,7 @@ tr:hover .board-label-cell.empty {
 .sowbot-callout {
   margin: 10px 14px 0;
   padding: 8px 10px;
-  border-radius: 8px;
+  border-radius: var(--radius-input);
   font-size: 13px;
 }
 .sowbot-callout.danger {
