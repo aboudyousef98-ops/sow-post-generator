@@ -108,6 +108,33 @@ const html = `<!DOCTYPE html>
     a duplicate — handlers are idempotent, which matters because clients and webhooks retry.
   </p>
 
+  <h2 id="errors">Errors, rate limits &amp; versioning</h2>
+  <p>Every 4xx/5xx response has the same shape:</p>
+  <pre><code>{ "error": "human-readable detail", "code": "stable_machine_code" }</code></pre>
+  <p><code>code</code> is the one to branch on &mdash; <code>error</code>'s wording can change. Current codes:</p>
+  <table>
+    <tr><th>Status</th><th><code>code</code></th><th>Meaning</th></tr>
+    <tr><td>400</td><td><code>bad_request</code></td><td>Missing/invalid field in the request body</td></tr>
+    <tr><td>401</td><td><code>unauthorized</code></td><td>Token missing, unknown, or revoked &mdash; stop the run and report it, don't retry</td></tr>
+    <tr><td>403</td><td><code>forbidden</code></td><td>Not your update, or a column you don't have edit rights on</td></tr>
+    <tr><td>404</td><td><code>not_found</code></td><td>No such project/update/endpoint, or it's soft-deleted &mdash; skip that item and report it</td></tr>
+    <tr><td>409</td><td><code>conflict</code></td><td>Possible duplicate project name</td></tr>
+    <tr><td>413</td><td><code>payload_too_large</code></td><td>Request body over the size cap</td></tr>
+    <tr><td>500</td><td><code>internal_error</code></td><td>Unexpected server error</td></tr>
+    <tr><td>503</td><td><code>unavailable</code></td><td>Write conflict on the underlying store &mdash; safe to retry</td></tr>
+  </table>
+  <p>
+    <strong>Rate limits:</strong> none today. If limits are ever added, a throttled request gets
+    <code>429</code> with a <code>Retry-After</code> header &mdash; back off and retry after that many
+    seconds. This doc (and a heads-up to known bot operators) will say so before it ships.
+  </p>
+  <p>
+    <strong>Versioning:</strong> <code>v1</code>'s existing field names and meanings stay stable. A
+    breaking change to a field already documented here gets a new version
+    (<code>/api/bot/v2/...</code>) or a heads-up before it ships &mdash; never a silent change
+    underneath an existing integration.
+  </p>
+
   <h2 id="toc">Endpoints</h2>
   <div class="toc">
     <strong>Bot lane</strong> &mdash; <code>/api/bot/v1</code>, bearer token
@@ -152,6 +179,8 @@ const html = `<!DOCTYPE html>
       "stars": 3,
       "coordinator": "jsmith",
       "installDate": "2026-12-01",
+      "jurisdiction": "Harris County",
+      "utility": "CenterPoint",
       "daysInStatus": 4,
       "daysInStatusSource": "activity",
       "stale": "none",
@@ -165,8 +194,10 @@ const html = `<!DOCTYPE html>
   ]
 }</code></pre>
     <p class="muted">
-      <code>address</code> and <code>installDate</code> are joined read-only from the Compose
-      records and may be <code>null</code>.
+      <code>address</code>, <code>installDate</code>, <code>jurisdiction</code> and
+      <code>utility</code> are all joined read-only from the Compose records layer (posted record
+      beats draft) and may be <code>null</code> when nothing is stored there yet — the signal to
+      fall back to your own lookup rather than trusting an empty value.
     </p>
     <p class="muted">
       <code>stale</code> is one of <code>none</code> | <code>stale</code> | <code>overdue</code> —

@@ -145,10 +145,22 @@ interface RecordLike {
   status?: string;
   postedAt?: string;
   updatedAt?: string;
-  sf?: { installScheduledDate?: string; siteAddress?: string };
+  sf?: { installScheduledDate?: string; siteAddress?: string; jurisdiction?: string; utility?: string };
 }
 
-export function linkFromRecords(records: RecordLike[], projectId: string): { installDate: string | null; address: string | null } {
+export interface RecordLink {
+  installDate: string | null;
+  address: string | null;
+  /** The AHJ (city/county) SOW Bot's own note already surfaces as text — read
+   *  here instead of re-deriving it from its own AHJ Registry lookup (Slack
+   *  brainstorm 2026-11-26/27, idea #2). `null` when nothing is stored, the
+   *  signal to fall back to that lookup. */
+  jurisdiction: string | null;
+  /** Electric utility (CenterPoint, Oncor, TNMP…) from the same `sf` record. */
+  utility: string | null;
+}
+
+export function linkFromRecords(records: RecordLike[], projectId: string): RecordLink {
   let draft: RecordLike | undefined;
   let posted: RecordLike | undefined;
   for (const r of records) {
@@ -161,7 +173,9 @@ export function linkFromRecords(records: RecordLike[], projectId: string): { ins
   }
   const installDate = posted?.sf?.installScheduledDate || draft?.sf?.installScheduledDate || null;
   const address = posted?.sf?.siteAddress || draft?.sf?.siteAddress || null;
-  return { installDate, address };
+  const jurisdiction = posted?.sf?.jurisdiction || draft?.sf?.jurisdiction || null;
+  const utility = posted?.sf?.utility || draft?.sf?.utility || null;
+  return { installDate, address, jurisdiction, utility };
 }
 
 // ---- aging (server mirror of src/lib/boardViews.agingState) -----------------
@@ -240,6 +254,8 @@ export interface BoardRow {
   stars: number | null;
   coordinator: string;
   installDate: string | null;
+  jurisdiction: string | null;
+  utility: string | null;
   daysInStatus: number | null;
   daysInStatusSource: 'activity' | 'created' | null;
   stale: AgingState;
@@ -255,7 +271,7 @@ export function serializeRow(
   p: Project,
   labels: Label[],
   activity: Activity[],
-  link: { installDate: string | null; address: string | null },
+  link: Partial<RecordLink> & { installDate: string | null; address: string | null },
   nowIso: string,
   load?: CoordinatorLoad,
 ): BoardRow {
@@ -278,6 +294,8 @@ export function serializeRow(
     stars: (p.rating as number | null | undefined) ?? null,
     coordinator: p.coordinator ?? '',
     installDate: link.installDate,
+    jurisdiction: link.jurisdiction ?? null,
+    utility: link.utility ?? null,
     daysInStatus: dis.days,
     daysInStatusSource: dis.source,
     stale: staleEligible ? agingState(p, link.installDate, nowIso) : 'none',

@@ -75,6 +75,29 @@ describe('botBoard — serializeRow & records join', () => {
     expect(row.section).toBe('active');
   });
 
+  it('joins jurisdiction + utility from records (SOW Bot, idea #2), null when not stored', () => {
+    const p: Project = { id: 'p1', name: 'Row', statusId: 'status-working' };
+    const records = [
+      { projectId: 'p1', status: 'draft', updatedAt: '2026-11-10', sf: { jurisdiction: 'Harris County', utility: 'CenterPoint' } },
+    ];
+    const row = serializeRow(p, labels, [], linkFromRecords(records, 'p1'), '2026-11-23');
+    expect(row.jurisdiction).toBe('Harris County');
+    expect(row.utility).toBe('CenterPoint');
+
+    const row2 = serializeRow(p, labels, [], linkFromRecords([], 'p1'), '2026-11-23');
+    expect(row2.jurisdiction).toBeNull();
+    expect(row2.utility).toBeNull();
+  });
+
+  it('posted beats draft for jurisdiction/utility, same precedence as install date/address', () => {
+    const records = [
+      { projectId: 'p1', status: 'draft', updatedAt: '2026-11-10', sf: { jurisdiction: 'Draft County' } },
+      { projectId: 'p1', status: 'posted', postedAt: '2026-11-15', sf: { jurisdiction: 'Posted County' } },
+    ];
+    const link = linkFromRecords(records, 'p1');
+    expect(link.jurisdiction).toBe('Posted County');
+  });
+
   it('carries stale/overdue and the coordinator load, null when unassigned', () => {
     const p: Project = { id: 'p1', name: 'Row', coordinator: 'Anas', statusId: 'status-working' };
     const load = { load: 2, cap: 3 };

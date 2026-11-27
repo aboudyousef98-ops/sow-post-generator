@@ -35,7 +35,23 @@ import type { BotConfig } from './botconfig.mts';
 type Store = ReturnType<typeof getSowpostStore>;
 
 const uuid = () => crypto.randomUUID();
-const err = (status: number, error: string) => jsonResponse(status, { error });
+
+// One consistent JSON error shape on every 4xx/5xx (SOW Bot, Slack
+// 2026-11-27): `code` is stable and branch-on-able, `error` is the
+// human-readable detail (status/message text may still change; `code`
+// should not, without a version bump or a heads-up — see botdocs.mts).
+const STATUS_CODE: Record<number, string> = {
+  400: 'bad_request',
+  401: 'unauthorized',
+  403: 'forbidden',
+  404: 'not_found',
+  409: 'conflict',
+  413: 'payload_too_large',
+  500: 'internal_error',
+  503: 'unavailable',
+};
+const err = (status: number, error: string, code?: string) =>
+  jsonResponse(status, { error, code: code ?? STATUS_CODE[status] ?? 'error' });
 
 // ---- board read / write (CAS merge, mirrors board.mts) ----------------------
 
@@ -337,7 +353,7 @@ async function createProject(store: Store, req: Request, who: BotIdentity): Prom
 
   if (body.force !== true) {
     const dups = findSimilar(projects, name);
-    if (dups.length) return jsonResponse(409, { error: 'possible duplicate', duplicates: dups }, undefined);
+    if (dups.length) return jsonResponse(409, { error: 'possible duplicate', code: 'conflict', duplicates: dups }, undefined);
   }
 
   // coordinator: null means "skip auto-assign" (unassigned); a string sets it;

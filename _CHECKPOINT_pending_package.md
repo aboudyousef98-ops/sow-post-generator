@@ -1331,3 +1331,38 @@ Bot has no real examples yet, waiting on its first weekly check (Monday
 
 14 tests now (was 13), full suite 93 files / 1663 tests green, `tsc`
 clean. Still not deployed.
+
+**2026-11-27 (cont.) — #2 (AHJ field) built + API error shape standardized + final Slack sweep**
+
+Ran a last "anything else?" round in the Slack thread before deploying
+(Aboud: "make sure we did our best integration with him"). SOW Bot's
+answer: build #2 into this same deploy, plus 3 small API asks.
+
+- **#2 — `jurisdiction`/`utility` fields.** `linkFromRecords` in
+  `botBoard.ts` now also joins `sf.jurisdiction`/`sf.utility` from the
+  records layer (posted beats draft, same precedence as `installDate`/
+  `address` already used) — new `RecordLink` interface replaces the old
+  inline link type. Both land as `jurisdiction`/`utility` on every
+  `BoardRow`, `null` when nothing's stored (the fallback-to-its-own-registry
+  signal SOW Bot asked for). No schema change — Compose/records already
+  carried this, it just wasn't exposed on the bot API.
+- **Error shape.** Every `err()` response (and the one direct 409 duplicate
+  response) now carries `{ error, code }` — `code` is a stable, status-keyed
+  machine string (`bad_request` / `unauthorized` / `forbidden` / `not_found`
+  / `conflict` / `payload_too_large` / `internal_error` / `unavailable`) so
+  SOW Bot can branch on it instead of parsing `error`'s wording.
+- **Rate limits / versioning** — no code change (no limits exist today);
+  documented in `botdocs.mts` what SOW Bot should expect if that ever
+  changes (429 + `Retry-After`, advance notice) and the `v1`-stays-stable
+  promise.
+- Docs (`botdocs.mts`): new "Errors, rate limits & versioning" section
+  with the full code table; `GET /board` example and field notes updated
+  for `jurisdiction`/`utility`.
+- Tests: +3 in `botBoard.test.ts` (jurisdiction/utility join, null
+  fallback, posted-beats-draft precedence), +5 in `bot.test.ts` (error
+  shape across 401/404/403/400). Full suite: 93 files / 1670 tests green,
+  `tsc --noEmit` clean.
+
+SOW Bot's own closing line: "That's everything from my side, so go ahead
+and deploy whenever Aboud's ready." Still not deployed — holds for
+Aboud's "yalla deploy."

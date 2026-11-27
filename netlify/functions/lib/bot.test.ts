@@ -87,6 +87,10 @@ function patch(path: string, body: unknown, token = BOT_TOKEN) {
   );
 }
 
+function get(path: string, token = BOT_TOKEN) {
+  return handler(new Request(`${SITE}/api/bot/v1${path}`, { headers: { Authorization: `Bearer ${token}` } }));
+}
+
 beforeEach(() => seed());
 
 describe('PATCH /projects/:id/updates/:updateId', () => {
@@ -170,5 +174,36 @@ describe('PATCH /projects/:id/updates/:updateId', () => {
   it('the human member\'s own token CAN edit the human\'s own update', async () => {
     const res = await patch('/projects/p1/updates/u-human', { text: 'self-edit is fine' }, HUMAN_TOKEN);
     expect(res.status).toBe(200);
+  });
+});
+
+// One consistent {error, code} shape on every 4xx (SOW Bot, Slack 2026-11-27)
+// — it branches on `code`, so this is load-bearing, not cosmetic.
+describe('error shape — every 4xx carries {error, code}', () => {
+  it('401 unauthorized', async () => {
+    const res = await get('/board', 'sow_live_not-a-real-token');
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ error: 'invalid or revoked token', code: 'unauthorized' });
+  });
+
+  it('404 not_found — unknown endpoint', async () => {
+    const res = await get('/nope');
+    expect(res.status).toBe(404);
+    expect((await res.json()).code).toBe('not_found');
+  });
+
+  it('404 not_found — missing update', async () => {
+    const res = await patch('/projects/p1/updates/does-not-exist', { text: 'x' });
+    expect((await res.json()).code).toBe('not_found');
+  });
+
+  it('403 forbidden — editing someone else\'s update', async () => {
+    const res = await patch('/projects/p1/updates/u-human', { text: 'hijacked' });
+    expect((await res.json()).code).toBe('forbidden');
+  });
+
+  it('400 bad_request — empty text', async () => {
+    const res = await patch('/projects/p1/updates/u-bot', { text: '' });
+    expect((await res.json()).code).toBe('bad_request');
   });
 });
