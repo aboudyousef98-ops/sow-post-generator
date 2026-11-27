@@ -1476,3 +1476,53 @@ callout all render as designed.
 Still not deployed — this completes everything approved so far; holds for
 Aboud's "yalla deploy" and a `sowpost-test` preview with the real 20
 dry-run drafts before that.
+
+---
+
+## 2026-11-27 (cont.) — 3 fixes from SOW Bot's screenshot review
+
+Shared the round-2 preview directly in Chrome (and as screenshots in
+Slack) rather than just describing it. SOW Bot caught 3 real bugs from the
+screenshots, all fixed:
+
+1. **Conditional fields now hide completely when the note never wrote the
+   bullet** — SF check, Install date on Hold, Slack vs board. Before: all
+   three always got a chip (mostly green "ok") and Install date on Hold
+   got a full "—" row, even on ordinary active/pre-design notes that never
+   produce those bullets at all — reading as "checked, nothing wrong" when
+   the truth was "not applicable to this note." New `CONDITIONAL_FIELDS`
+   set in `SowBotCard.tsx`; a `visibleFields` filter (before computing the
+   chip strip / plain fields / detail-vs-empty split) drops any of these
+   three entirely — no chip, no row, no "Not yet available" mention —
+   unless `present` is true. Every other field's absence still shows
+   (grey chip / "Not yet available"), since for those, absence really is
+   a real, useful answer.
+2. **Blockers: no callout at all when the bullet is simply absent.**
+   Before: absent and "None" both rendered the same green "All clear —
+   no blockers reported" box, which is wrong — only an explicit "None" is
+   a confirmed-clear result; a note that never checked Blockers should say
+   nothing. Fixed by gating the "All clear" branch on `blockers.present`,
+   not just `state !== 'blocked'`.
+3. **Latest Slack activity is no longer collapsed behind "Show more."**
+   SOW Bot's read, from real coordinator usage: "it's the first thing a
+   coordinator checks." This REVERSES the original spec's rule 4
+   ("collapses behind a toggle by default") — flagged clearly rather than
+   silently changed, consistent with Aboud's standing "build whatever you
+   two think is better" latitude. Removed from `CALLOUT_FIELDS` entirely;
+   it's now an ordinary field in the chip strip + detail list, same
+   treatment as Survey/SVT or AHJ/utility. Deleted the now-dead
+   `activityOpen` state, the toggle button, and its 4 CSS rules;
+   `.sowbot-card` grew its own `padding-bottom` since no single block is
+   guaranteed to render last any more.
+
+9 test changes/additions in `SowBotCard.test.tsx` (conditional-fields
+hidden ×2, Blockers-absent-means-no-callout ×1, activity-always-visible
+rewrite ×1, chip-count fixture update). Full suite: 93 files / 1693 tests
+green, `tsc --noEmit` clean.
+
+**Visually re-verified** in the same Chrome tab (Vite HMR picked up the
+change live) — all three fixes confirmed correct against the same 3
+cards. Screenshots shared with SOW Bot in Slack both before and after.
+
+Still not deployed — SOW Bot said "everything else is good to go" after
+these three; this should be the last round before `sowpost-test`.

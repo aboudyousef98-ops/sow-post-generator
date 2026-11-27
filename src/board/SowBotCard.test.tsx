@@ -51,7 +51,10 @@ describe('SowBotCard — status strip', () => {
     render(<SowBotCard update={bot(FULL_NOTE)} duplicate={false} />);
     expect(document.querySelector('.sowbot-chip-pending')?.textContent).toContain('Status');
     expect(document.querySelector('.sowbot-chip-blocked')?.textContent).toContain('Blockers');
-    expect(document.querySelectorAll('.sowbot-chip').length).toBe(12);
+    // 12 known fields, minus the 3 conditional ones (SF check, Install date
+    // on Hold, Slack vs board) that FULL_NOTE never writes a bullet for —
+    // those get no chip at all when absent (2026-11-27 fix).
+    expect(document.querySelectorAll('.sowbot-chip').length).toBe(9);
   });
 
   it('a missing field renders as the grey unknown chip', () => {
@@ -97,17 +100,53 @@ describe('SowBotCard — Blockers callout (rule 3)', () => {
     expect(document.querySelector('.sowbot-callout.ok')).toBeTruthy();
     expect(document.querySelector('.sowbot-callout.danger')).toBeNull();
   });
+
+  it('no callout at all when the note never wrote a Blockers bullet (2026-11-27 fix — no bullet ≠ confirmed clear)', () => {
+    const text = ['*SOW Bot notes*', '• *Status*: On Hold'].join('\n');
+    render(<SowBotCard update={bot(text)} duplicate={false} />);
+    expect(document.querySelector('.sowbot-callout.ok')).toBeNull();
+    expect(document.querySelector('.sowbot-callout.danger')).toBeNull();
+  });
 });
 
-describe('SowBotCard — Latest Slack activity (rule 4)', () => {
-  it('is collapsed by default, with a clickable link once expanded', () => {
+describe('SowBotCard — conditional fields hidden entirely when absent (2026-11-27 fix)', () => {
+  it('SF check, Install date on Hold and Slack vs board get no chip, no row, and no "Not yet available" mention on a regular note', () => {
+    const text = ['*SOW Bot notes*', '• *Status*: Working on it', '• *Install date*: Not found'].join('\n');
+    render(<SowBotCard update={bot(text)} duplicate={false} />);
+    const chipText = Array.from(document.querySelectorAll('.sowbot-chip')).map((el) => el.textContent);
+    expect(chipText.some((t) => t?.includes('SF check'))).toBe(false);
+    expect(chipText.some((t) => t?.includes('Install date on Hold'))).toBe(false);
+    expect(chipText.some((t) => t?.includes('Slack vs board'))).toBe(false);
+    const summary = document.querySelector('.sowbot-empty-summary')?.textContent ?? '';
+    expect(summary).not.toContain('SF check');
+    expect(summary).not.toContain('Install date on Hold');
+    expect(summary).not.toContain('Slack vs board');
+  });
+
+  it('a Hold note that DOES write SF check / Install date on Hold still shows their chips', () => {
+    const text = [
+      '*SOW Bot notes*',
+      '• *Status*: On Hold',
+      '• *SF check*: Ambiguous — 2 SF records, needs review (checked Fri, Nov 27, 2026)',
+      '• *Install date on Hold*: Nov 30, 2026 — review',
+    ].join('\n');
+    render(<SowBotCard update={bot(text)} duplicate={false} />);
+    const chipText = Array.from(document.querySelectorAll('.sowbot-chip')).map((el) => el.textContent);
+    expect(chipText.some((t) => t?.includes('SF check'))).toBe(true);
+    expect(chipText.some((t) => t?.includes('Install date on Hold'))).toBe(true);
+  });
+});
+
+describe('SowBotCard — Latest Slack activity (2026-11-27: always visible, not collapsed)', () => {
+  it('shows its value and links directly, with no "Show more" toggle at all', () => {
+    // SOW Bot (screenshot review): "it's the first thing a coordinator
+    // checks" — reversing the original "collapse behind Show more" rule.
     render(<SowBotCard update={bot(FULL_NOTE)} duplicate={false} />);
-    expect(screen.queryByRole('link')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: /Show more/ }));
-    const link = screen.getByRole('link') as HTMLAnchorElement;
-    expect(link.href).toBe('https://workspace.slack.com/archives/C1/p1');
-    fireEvent.click(screen.getByRole('button', { name: /Hide/ }));
-    expect(screen.queryByRole('link')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Show more/ })).toBeNull();
+    const dt = Array.from(document.querySelectorAll('.sowbot-field dt')).find((el) => el.textContent === 'Latest Slack activity');
+    expect(dt).toBeTruthy();
+    const link = screen.getAllByRole('link').find((l) => (l as HTMLAnchorElement).href.includes('workspace.slack.com/archives/C1'));
+    expect((link as HTMLAnchorElement)?.href).toBe('https://workspace.slack.com/archives/C1/p1');
   });
 });
 
@@ -197,10 +236,10 @@ describe('SowBotCard — collapse empty fields (2026-11-27 dry run)', () => {
     expect(summary?.textContent).toContain('Install date');
     expect(summary?.textContent).toContain('Pre-Design Analysis');
     // The collapsed fields do not also get a full dl row. "Install date on
-    // Hold" still gets one showing "—": absence there means ok/known-clean
-    // (same reasoning as Blockers), not unknown, so it is never collapsed.
+    // Hold" gets no row at all — it's a conditional field and FULL_NOTE
+    // never writes its bullet (2026-11-27 fix).
     const dts = Array.from(document.querySelectorAll('.sowbot-field dt')).map((el) => el.textContent);
-    expect(dts).toEqual(['Status', 'Install date on Hold']);
+    expect(dts).toEqual(['Status']);
   });
 
   it('a generic field reading "None found" (not Blockers) keeps its full row, not collapsed', () => {

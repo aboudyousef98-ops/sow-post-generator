@@ -15,9 +15,20 @@ const STATE_LABEL: Record<FieldState, string> = {
   unknown: 'unknown',
 };
 
-// These fields get their own treatment (callout, collapsible) — they are
-// left out of the plain label/value list so nothing prints twice.
-const CALLOUT_FIELDS = new Set<FieldKey>(['blockers', 'slackBoardConflict', 'latestSlackActivity']);
+// These fields get their own callout treatment — left out of the plain
+// label/value list so nothing prints twice.
+const CALLOUT_FIELDS = new Set<FieldKey>(['blockers', 'slackBoardConflict']);
+
+// These only exist in the note AT ALL for some projects — SF check and
+// Install date on Hold are Hold-note-only, Slack vs board only gets
+// written when there's a real conflict. A chip (even a muted or green one)
+// for a field that was never asked about reads as "checked, nothing wrong"
+// when the truth is "not applicable here" — so when absent, these get NO
+// chip, NO row, and NO mention in the empty-fields summary at all (SOW Bot,
+// screenshot review 2026-11-27). Every other field still shows its
+// grey/unknown treatment when absent, because for those, absence really
+// does mean "not found yet," a real answer worth showing.
+const CONDITIONAL_FIELDS = new Set<FieldKey>(['slackBoardConflict', 'sfCheck', 'installDateOnHold']);
 
 /** Which service a trailing link line opens, by host — SOW Bot's own
  *  request (2026-11-27): "Slack ↗" / "Salesforce ↗", not one generic
@@ -72,7 +83,6 @@ function FieldValue({ value }: { value: string }) {
 }
 
 export default function SowBotCard({ update, duplicate }: { update: ProjectUpdate; duplicate: boolean }) {
-  const [activityOpen, setActivityOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const parsed = parseSowBotNotes(update.text);
   const when = formatAmmanTime(update.at);
@@ -134,7 +144,12 @@ export default function SowBotCard({ update, duplicate }: { update: ProjectUpdat
     FieldKey,
     (typeof parsed.fields)[number]
   >;
-  const plainFields = parsed.fields.filter((f) => !CALLOUT_FIELDS.has(f.key));
+  // Conditional fields (SF check, Install date on Hold, Slack vs board) drop
+  // out entirely — no chip, no row, no "Not yet available" mention — when
+  // this note never wrote the bullet at all (2026-11-27, screenshot
+  // review). Every other field still shows a chip/row either way.
+  const visibleFields = parsed.fields.filter((f) => !CONDITIONAL_FIELDS.has(f.key) || f.present);
+  const plainFields = visibleFields.filter((f) => !CALLOUT_FIELDS.has(f.key));
   // Collapse real unknowns ("Not found", "Not posted yet", absent) into one
   // muted line so filled fields stand out (2026-11-27 dry run — Pre-Design
   // Analysis was empty on 17/20 real projects, Install date on 16). A field
@@ -145,15 +160,13 @@ export default function SowBotCard({ update, duplicate }: { update: ProjectUpdat
   const emptyFields = plainFields.filter((f) => f.state === 'unknown');
   const blockers = byKey.blockers;
   const slackBoardConflict = byKey.slackBoardConflict;
-  const activity = byKey.latestSlackActivity;
-  const hasActivity = activity.present && activity.value.trim().length > 0;
 
   return (
     <article className="sowbot-card" aria-label="SOW Bot notes">
       {head}
 
       <ul className="sowbot-strip" aria-label="Field status">
-        {parsed.fields.map((f) => (
+        {visibleFields.map((f) => (
           <li key={f.key} className={`sowbot-chip sowbot-chip-${f.state}`} title={f.value || 'No data'}>
             {f.label}
             <span className="visually-hidden"> — {STATE_LABEL[f.state]}</span>
@@ -174,15 +187,21 @@ export default function SowBotCard({ update, duplicate }: { update: ProjectUpdat
         <p className="sowbot-empty-summary muted">Not yet available: {emptyFields.map((f) => f.label).join(', ')}</p>
       )}
 
+      {/* "None"/blank is a real, reported "All clear" — but a note that never
+          wrote a Blockers bullet at all gets no callout, same reasoning as
+          the conditional fields above (SOW Bot, screenshot review
+          2026-11-27): no bullet means nothing to say, not "confirmed clear." */}
       {blockers.state === 'blocked' ? (
         <div className="sowbot-callout danger">
           <strong>Blockers</strong>
           <FieldValue value={blockers.value} />
         </div>
       ) : (
-        <div className="sowbot-callout ok">
-          <strong>All clear</strong> — no blockers reported.
-        </div>
+        blockers.present && (
+          <div className="sowbot-callout ok">
+            <strong>All clear</strong> — no blockers reported.
+          </div>
+        )
       )}
 
       {/* Slack vs board (2026-11-27, idea #2/#3 bundle): unlike Blockers,
@@ -194,25 +213,6 @@ export default function SowBotCard({ update, duplicate }: { update: ProjectUpdat
           <FieldValue value={slackBoardConflict.value} />
         </div>
       )}
-
-      <div className="sowbot-activity">
-        <button
-          type="button"
-          className="sowbot-activity-toggle"
-          aria-expanded={activityOpen}
-          onClick={() => setActivityOpen((v) => !v)}
-        >
-          {activityOpen ? 'Hide' : 'Show more'} — Latest Slack activity
-        </button>
-        {activityOpen &&
-          (hasActivity ? (
-            <div className="sowbot-activity-body">
-              <FieldValue value={activity.value} />
-            </div>
-          ) : (
-            <p className="muted sowbot-activity-body">No recent activity reported.</p>
-          ))}
-      </div>
     </article>
   );
 }

@@ -7574,6 +7574,10 @@ tr:hover .board-label-cell.empty {
   border-radius: var(--radius-card);
   overflow: hidden;
   margin-bottom: 4px;
+  /* Whichever block renders last (fields, a callout, or neither) ends
+     flush — this is the card's own bottom breathing room, not any one
+     block's margin. */
+  padding-bottom: 12px;
 }
 .sowbot-head {
   display: flex;
@@ -7635,7 +7639,9 @@ tr:hover .board-label-cell.empty {
 }
 
 .sowbot-fallback {
-  padding: 10px 14px 12px;
+  /* No bottom padding here — `.sowbot-card` now owns it (below), since the
+     parsed path has no one fixed "last block" any more. */
+  padding: 10px 14px 0;
 }
 
 .sowbot-strip {
@@ -7738,27 +7744,6 @@ tr:hover .board-label-cell.empty {
 .sowbot-callout.ok {
   background: #e7f1e0;
   color: #4b772b;
-}
-
-.sowbot-activity {
-  margin: 10px 14px 12px;
-}
-.sowbot-activity-toggle {
-  border: none;
-  background: none;
-  cursor: pointer;
-  font: inherit;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--dyn-navy);
-  padding: 0;
-}
-.sowbot-activity-toggle:hover {
-  text-decoration: underline;
-}
-.sowbot-activity-body {
-  margin-top: 6px;
-  font-size: 13px;
 }
 
 .upd-modal .modal-actions {
