@@ -164,6 +164,70 @@ export function linkFromRecords(records: RecordLike[], projectId: string): { ins
   return { installDate, address };
 }
 
+// ---- aging (server mirror of src/lib/boardViews.agingState) -----------------
+//
+// SOW Bot asked for this on the row itself (brainstorm 2026-11-26, idea #4) so
+// it can filter `GET /board` directly instead of inferring staleness from
+// daysInStatus, which answers a different question (time in THIS status, not
+// time since any touch).
+
+export type AgingState = 'none' | 'stale' | 'overdue';
+
+export const STALE_DAYS = 14;
+
+/** `overdue` wins over `stale` — a missed install is the louder problem. */
+export function agingState(project: Project, installIso: string | null, nowIso: string, staleDays = STALE_DAYS): AgingState {
+  if (installIso && daysSince(installIso, nowIso) > 0) return 'overdue';
+  if (project.updatedAt && daysSince(project.updatedAt, nowIso) >= staleDays) return 'stale';
+  return 'none';
+}
+
+// ---- coordinator load (server mirror of src/lib/boardViews.coordinatorLoads) -
+//
+// SOW Bot asked for this on the row itself too (idea #1) rather than a
+// separate endpoint, since it already pulls `GET /board` once per run.
+
+export interface CoordinatorLoad {
+  load: number;
+  cap: number;
+}
+
+export const COORDINATOR_DAILY_CAP = 3;
+
+function predesignDoneIds(labels: Label[]): Set<string> {
+  return new Set(
+    labels
+      .filter((l) => l.columnKey === 'predesign' && (l.id === 'predesign-done' || l.name.trim().toLowerCase() === 'done'))
+      .map((l) => l.id),
+  );
+}
+
+/**
+ * Per-coordinator workload across the WHOLE board — active rows plus
+ * Pre-Design rows not yet Done — same rule the browser board uses for its
+ * "Anas 2/3" chip. Always computed from the full project list, never the
+ * filtered/paginated subset `GET /board` may be returning, so a `?status=`
+ * or `?coordinator=` query never skews another coordinator's number.
+ */
+export function coordinatorLoads(projects: Project[], labels: Label[], cap: number = COORDINATOR_DAILY_CAP): Map<string, CoordinatorLoad> {
+  const live = projects.filter((p) => !p.deletedAt && !p.archivedAt);
+  const doneIds = predesignDoneIds(labels);
+  const counts = new Map<string, number>();
+  const bump = (name: string | undefined) => {
+    const n = (name ?? '').trim();
+    if (!n) return;
+    counts.set(n, (counts.get(n) ?? 0) + 1);
+  };
+  for (const p of live) {
+    const section = sectionOf(labels, p.statusId);
+    if (section === 'active') bump(p.coordinator);
+    else if (section === 'predesign' && !(p.preDesignStatusId && doneIds.has(p.preDesignStatusId))) bump(p.coordinator);
+  }
+  const out = new Map<string, CoordinatorLoad>();
+  for (const [name, load] of counts) out.set(name, { load, cap });
+  return out;
+}
+
 // ---- row serialization (the shape the bot reads) ----------------------------
 
 export interface BoardRow {
@@ -178,6 +242,9 @@ export interface BoardRow {
   installDate: string | null;
   daysInStatus: number | null;
   daysInStatusSource: 'activity' | 'created' | null;
+  stale: AgingState;
+  coordinatorLoad: number | null;
+  coordinatorCap: number | null;
   sourceUrl: string | null;
   requestedBy: string | null;
   lastUpdatedBy: string | null;
@@ -190,6 +257,7 @@ export function serializeRow(
   activity: Activity[],
   link: { installDate: string | null; address: string | null },
   nowIso: string,
+  load?: CoordinatorLoad,
 ): BoardRow {
   const dis = daysInStatus(activity, p, nowIso);
   return {
@@ -204,6 +272,9 @@ export function serializeRow(
     installDate: link.installDate,
     daysInStatus: dis.days,
     daysInStatusSource: dis.source,
+    stale: agingState(p, link.installDate, nowIso),
+    coordinatorLoad: load?.load ?? null,
+    coordinatorCap: load?.cap ?? null,
     sourceUrl: p.sourceUrl ?? null,
     requestedBy: p.requestedBy ?? null,
     lastUpdatedBy: p.updatedBy ?? null,

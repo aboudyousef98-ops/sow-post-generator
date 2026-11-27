@@ -3,6 +3,8 @@ import {
   type Activity,
   type Label,
   type Project,
+  agingState,
+  coordinatorLoads,
   daysInStatus,
   findSimilar,
   linkFromRecords,
@@ -71,6 +73,58 @@ describe('botBoard — serializeRow & records join', () => {
     expect(row.address).toBe('1 Main St');
     expect(row.stars).toBe(4);
     expect(row.section).toBe('active');
+  });
+
+  it('carries stale/overdue and the coordinator load, null when unassigned', () => {
+    const p: Project = { id: 'p1', name: 'Row', coordinator: 'Anas', statusId: 'status-working' };
+    const load = { load: 2, cap: 3 };
+    const row = serializeRow(p, labels, [], { installDate: null, address: null }, '2026-11-23', load);
+    expect(row.coordinatorLoad).toBe(2);
+    expect(row.coordinatorCap).toBe(3);
+
+    const unassigned: Project = { id: 'p2', name: 'Row 2', coordinator: '', statusId: 'status-working' };
+    const row2 = serializeRow(unassigned, labels, [], { installDate: null, address: null }, '2026-11-23');
+    expect(row2.coordinatorLoad).toBeNull();
+    expect(row2.coordinatorCap).toBeNull();
+  });
+});
+
+describe('botBoard — agingState (mirror of src/lib/boardViews.agingState)', () => {
+  it('overdue wins when the install date has passed, even if also stale', () => {
+    const p: Project = { id: 'p1', name: 'X', updatedAt: '2026-10-01T00:00:00.000Z' };
+    expect(agingState(p, '2026-11-01', '2026-11-23')).toBe('overdue');
+  });
+  it('stale after 14+ untouched days with no overdue install', () => {
+    const p: Project = { id: 'p1', name: 'X', updatedAt: '2026-11-01T00:00:00.000Z' };
+    expect(agingState(p, null, '2026-11-23')).toBe('stale');
+  });
+  it('none when recently touched and install is in the future', () => {
+    const p: Project = { id: 'p1', name: 'X', updatedAt: '2026-11-20T00:00:00.000Z' };
+    expect(agingState(p, '2026-12-01', '2026-11-23')).toBe('none');
+  });
+});
+
+describe('botBoard — coordinatorLoads (mirror of src/lib/boardViews.coordinatorLoads)', () => {
+  it('counts active rows, and Pre-Design rows that are not Done, per coordinator', () => {
+    const projects: Project[] = [
+      { id: 'p1', name: 'A', coordinator: 'Anas', statusId: 'status-working' },
+      { id: 'p2', name: 'B', coordinator: 'Anas', statusId: 'status-predesign', preDesignStatusId: 'predesign-working' },
+      { id: 'p3', name: 'C', coordinator: 'Anas', statusId: 'status-predesign', preDesignStatusId: 'predesign-done' },
+      { id: 'p4', name: 'D', coordinator: 'Khaled', statusId: 'status-done' },
+      { id: 'p5', name: 'E', coordinator: '', statusId: 'status-working' },
+    ];
+    const loads = coordinatorLoads(projects, labels);
+    expect(loads.get('Anas')).toEqual({ load: 2, cap: 3 });
+    expect(loads.has('Khaled')).toBe(false);
+    expect(loads.has('')).toBe(false);
+  });
+
+  it('excludes deleted and archived rows', () => {
+    const projects: Project[] = [
+      { id: 'p1', name: 'A', coordinator: 'Anas', statusId: 'status-working', deletedAt: '2026-11-01' },
+      { id: 'p2', name: 'B', coordinator: 'Anas', statusId: 'status-working', archivedAt: '2026-11-01' },
+    ];
+    expect(coordinatorLoads(projects, labels).has('Anas')).toBe(false);
   });
 });
 

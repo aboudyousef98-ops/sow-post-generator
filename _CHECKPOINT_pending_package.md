@@ -1257,3 +1257,54 @@ waiting for the next package (actively broken, user was looking at it).
 
 Backup: `_versions/v51-live-backup-2026-11-26-{pre,post}deploy/` — all 5
 stores byte-identical. `getSite.published_deploy` confirms `6b0875fedf2fcc7e371be456`.
+
+---
+
+## 2026-11-27 — bot API: `coordinatorLoad`/`coordinatorCap` + `stale` on `GET /board` rows (built, NOT deployed)
+
+From the Slack brainstorm with SOW Bot (2026-11-26, DM `D0CLUFNHQG7`): it
+asked for its ideas #1 (coordinator load) and #4 (stuck-project flag) as
+**fields on the existing `GET /board` rows**, not a separate endpoint —
+it already pulls `/board` once per run and didn't want a second call.
+Aboud: "build whatever u guys see is better for our system."
+
+Both already existed client-side only (`coordinatorLoads` and `agingState`
+in `src/lib/boardViews.ts`) and were never exposed on the bot API. Added
+server mirrors in `netlify/functions/lib/botBoard.ts`:
+- `agingState(project, installIso, nowIso)` → `'none' | 'stale' | 'overdue'`
+  (`overdue` wins — install date already passed; `stale` — untouched 14+
+  days). New `stale` field on `BoardRow`.
+- `coordinatorLoads(projects, labels)` → `Map<coordinator, {load, cap}>`,
+  same rule as the browser's "Anas 2/3" chip (active rows + Pre-Design rows
+  not yet Done, cap 3). New `coordinatorLoad`/`coordinatorCap` fields on
+  `BoardRow`, `null` when unassigned.
+
+Always computed from the **whole board**, never the filtered/paginated
+subset `GET /board?status=`/`?coordinator=` may return — a filtered call
+must not skew another coordinator's number. Wired into all four
+`serializeRow` call sites in `bot.mts` (`GET /board`, `GET /projects/:id`,
+`POST /projects`, `PATCH /projects/:id`), each computing the load map from
+the freshest project list available at that point (post-merge where a
+write just happened).
+
+Docs updated in `botdocs.mts` (`GET /board` response example + two new
+`<p class="muted">` notes explaining both fields). 13 new/changed tests in
+`netlify/functions/lib/botBoard.test.ts` (agingState ×3, coordinatorLoads
+×2 incl. deleted/archived exclusion, serializeRow ×1 for the new fields).
+Full suite: 93 files / 1662 tests green. `tsc --noEmit` clean.
+
+**Code backup before editing** (CLAUDE.md rule 5 — these files represent
+already-deployed/delivered state): copied `bot.mts`, `botBoard.ts`,
+`botdocs.mts`, `botBoard.test.ts` into
+`_versions/v52-pre-bot-api-coordload-stale-2026-11-27/` before making any
+change.
+
+**Not done (deliberately held):** idea #2 (AHJ bullet should read the
+records-layer value instead of SOW Bot's own registry lookup) — SOW Bot's
+exact scope is still unconfirmed in the Slack thread as of this entry, so
+nothing built for it yet. Idea #3 (Hold vs Salesforce mismatches) — SOW
+Bot has no real examples yet, waiting on its first weekly check (Monday
+10 AM Amman) or examples from Aboud.
+
+**Not deployed** — queued in this package per the usual rule, holds for
+"yalla deploy."

@@ -154,6 +154,9 @@ const html = `<!DOCTYPE html>
       "installDate": "2026-12-01",
       "daysInStatus": 4,
       "daysInStatusSource": "activity",
+      "stale": "none",
+      "coordinatorLoad": 2,
+      "coordinatorCap": 3,
       "sourceUrl": "https://...",
       "requestedBy": "field-bot",
       "lastUpdatedBy": "jsmith",
@@ -164,6 +167,19 @@ const html = `<!DOCTYPE html>
     <p class="muted">
       <code>address</code> and <code>installDate</code> are joined read-only from the Compose
       records and may be <code>null</code>.
+    </p>
+    <p class="muted">
+      <code>stale</code> is one of <code>none</code> | <code>stale</code> | <code>overdue</code> — the
+      same rule the board's "Needs attention" view uses: <code>overdue</code> when
+      <code>installDate</code> has already passed, else <code>stale</code> when the row hasn't been
+      touched in 14+ days.
+    </p>
+    <p class="muted">
+      <code>coordinatorLoad</code> / <code>coordinatorCap</code> are that coordinator's CURRENT
+      workload across the whole board (active rows + Pre-Design rows not yet Done) and the daily
+      assignment cap (3), always computed from the full board regardless of any
+      <code>section</code>/<code>status</code>/<code>coordinator</code> filter on this call. Both are
+      <code>null</code> when the row is unassigned.
     </p>
   </div>
 

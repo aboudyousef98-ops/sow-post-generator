@@ -20,6 +20,7 @@ import {
   type Activity,
   type Label,
   type Project,
+  coordinatorLoads,
   findSimilar,
   labelName,
   linkFromRecords,
@@ -256,9 +257,13 @@ async function getBoard(store: Store, url: URL): Promise<Response> {
   const status = url.searchParams.get('status');
   const coordinator = url.searchParams.get('coordinator');
 
+  // Always computed from the WHOLE board (never the filtered rows below), so
+  // a `?status=`/`?coordinator=` query never skews someone else's load number.
+  const loads = coordinatorLoads(board.projects as unknown as Project[], labels);
+
   const rows = (board.projects as unknown as Project[])
     .filter((p) => !p.deletedAt && !p.archivedAt)
-    .map((p) => serializeRow(p, labels, activity, linkFromRecords(records, p.id), now))
+    .map((p) => serializeRow(p, labels, activity, linkFromRecords(records, p.id), now, loads.get((p.coordinator ?? '').trim())))
     .filter((r) => (section ? r.section === section : true))
     .filter((r) => (status ? (r.status ?? '').toLowerCase() === status.toLowerCase() : true))
     .filter((r) => (coordinator ? r.coordinator.toLowerCase() === coordinator.toLowerCase() : true));
@@ -278,9 +283,14 @@ async function getProject(store: Store, id: string): Promise<Response> {
   const now = new Date().toISOString();
   const updates = (board.updates ?? []).filter((u) => (u as { projectId?: string }).projectId === id);
   const acts = activity.filter((a) => a.projectId === id);
+  const loads = coordinatorLoads(board.projects as unknown as Project[], labels);
   return jsonResponse(
     200,
-    { project: serializeRow(p, labels, activity, linkFromRecords(records, id), now), updates, activity: acts },
+    {
+      project: serializeRow(p, labels, activity, linkFromRecords(records, id), now, loads.get((p.coordinator ?? '').trim())),
+      updates,
+      activity: acts,
+    },
     undefined,
   );
 }
@@ -382,7 +392,8 @@ async function createProject(store: Store, req: Request, who: BotIdentity): Prom
   const merged = await applyToBoard(store, { projects: [project as never], activity: [activity as never] });
   if (!merged) return err(503, 'conflict, retry');
   await recordIdempotency(store, idemKey, batchId, Date.parse(now));
-  const row = serializeRow(project, labels, [activity], { installDate: null, address: null }, now);
+  const loads = coordinatorLoads(merged.projects as unknown as Project[], labels);
+  const row = serializeRow(project, labels, [activity], { installDate: null, address: null }, now, loads.get((project.coordinator ?? '').trim()));
   await fireWebhook(store, 'project.created', row);
   console.log(JSON.stringify({ at: now, endpoint: 'bot', op: 'create', by: who.username, batchId: batchId.slice(0, 8) }));
   return jsonResponse(201, { project: row, batchId }, undefined);
@@ -439,7 +450,18 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
   const now = new Date().toISOString();
   const batchId = uuid();
   const changes = changesFor(before, patch, labels);
-  if (Object.keys(changes).length === 0) return jsonResponse(200, { project: serializeRow(before, labels, board.activity as unknown as Activity[], { installDate: null, address: null }, now), batchId, noop: true }, undefined);
+  if (Object.keys(changes).length === 0) {
+    const noopLoads = coordinatorLoads(board.projects as unknown as Project[], labels);
+    const noopRow = serializeRow(
+      before,
+      labels,
+      board.activity as unknown as Activity[],
+      { installDate: null, address: null },
+      now,
+      noopLoads.get((before.coordinator ?? '').trim()),
+    );
+    return jsonResponse(200, { project: noopRow, batchId, noop: true }, undefined);
+  }
 
   const after: Project = { ...before, ...patch, updatedAt: now, updatedBy: who.displayName };
   const activity: Activity = { id: uuid(), projectId: id, actor: who.displayName, action: 'update', changes, batchId, source: 'api', at: now };
@@ -448,7 +470,8 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
   if (!merged) return err(503, 'conflict, retry');
   await recordIdempotency(store, idemKey, batchId, Date.parse(now));
   const records = ((await store.get('records', { type: 'json' })) as Parameters<typeof linkFromRecords>[0] | null) ?? [];
-  const row = serializeRow(after, labels, merged.activity as unknown as Activity[], linkFromRecords(records, id), now);
+  const loads = coordinatorLoads(merged.projects as unknown as Project[], labels);
+  const row = serializeRow(after, labels, merged.activity as unknown as Activity[], linkFromRecords(records, id), now, loads.get((after.coordinator ?? '').trim()));
   if ('statusId' in patch) await fireWebhook(store, 'project.status_changed', { project: row, from: labelName(labels, before.statusId), to: row.status });
   console.log(JSON.stringify({ at: now, endpoint: 'bot', op: 'patch', id: id.slice(0, 8), by: who.username, batchId: batchId.slice(0, 8) }));
   return jsonResponse(200, { project: row, batchId }, undefined);
