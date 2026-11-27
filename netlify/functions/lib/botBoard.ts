@@ -139,6 +139,15 @@ export function daysInStatus(activity: Activity[], project: Project, nowIso: str
 
 // ---- Compose records join (install date + address are NOT on board rows) ----
 
+interface RecordInstallFeedback {
+  outcome?: string;
+  whatChanged?: string[];
+  notes?: string;
+  link?: string;
+  editedBy?: string;
+  editedAt?: string;
+}
+
 interface RecordLike {
   projectId?: string | null;
   deletedAt?: string;
@@ -146,6 +155,28 @@ interface RecordLike {
   postedAt?: string;
   updatedAt?: string;
   sf?: { installScheduledDate?: string; siteAddress?: string; jurisdiction?: string; utility?: string };
+  /** Install feedback (Aboud / SOW Bot, 2026-11-27) — human-authored in
+   *  Compose only. Read-only everywhere in the bot API; there is no PATCH
+   *  surface for it anywhere in bot.mts, and it must never be added to one —
+   *  SOW Bot's own request, enforced here by omission rather than a
+   *  bypassable permission check. */
+  installFeedback?: RecordInstallFeedback;
+}
+
+/** Same draft/posted resolution `linkFromRecords` and `installFeedbackOf`
+ *  both need — written once so the precedence rule can't drift between them. */
+function resolveRecord(records: RecordLike[], projectId: string): { draft?: RecordLike; posted?: RecordLike } {
+  let draft: RecordLike | undefined;
+  let posted: RecordLike | undefined;
+  for (const r of records) {
+    if (r.projectId !== projectId || r.deletedAt) continue;
+    if (r.status === 'draft') {
+      if (!draft || (r.updatedAt ?? '') > (draft.updatedAt ?? '')) draft = r;
+    } else if (!posted || (r.postedAt ?? '') > (posted.postedAt ?? '')) {
+      posted = r;
+    }
+  }
+  return { draft, posted };
 }
 
 export interface RecordLink {
@@ -158,24 +189,49 @@ export interface RecordLink {
   jurisdiction: string | null;
   /** Electric utility (CenterPoint, Oncor, TNMP…) from the same `sf` record. */
   utility: string | null;
+  /** Outcome only — the light field for every `GET /board` row. The full
+   *  object (whatChanged/notes/link/editedBy/editedAt) is only ever returned
+   *  one project at a time, via `installFeedbackOf` on `GET /projects/:id`. */
+  installFeedbackOutcome: string | null;
 }
 
 export function linkFromRecords(records: RecordLike[], projectId: string): RecordLink {
-  let draft: RecordLike | undefined;
-  let posted: RecordLike | undefined;
-  for (const r of records) {
-    if (r.projectId !== projectId || r.deletedAt) continue;
-    if (r.status === 'draft') {
-      if (!draft || (r.updatedAt ?? '') > (draft.updatedAt ?? '')) draft = r;
-    } else if (!posted || (r.postedAt ?? '') > (posted.postedAt ?? '')) {
-      posted = r;
-    }
-  }
+  const { draft, posted } = resolveRecord(records, projectId);
   const installDate = posted?.sf?.installScheduledDate || draft?.sf?.installScheduledDate || null;
   const address = posted?.sf?.siteAddress || draft?.sf?.siteAddress || null;
   const jurisdiction = posted?.sf?.jurisdiction || draft?.sf?.jurisdiction || null;
   const utility = posted?.sf?.utility || draft?.sf?.utility || null;
-  return { installDate, address, jurisdiction, utility };
+  const installFeedbackOutcome = posted?.installFeedback?.outcome || draft?.installFeedback?.outcome || null;
+  return { installDate, address, jurisdiction, utility, installFeedbackOutcome };
+}
+
+export interface InstallFeedbackApi {
+  outcome: string;
+  whatChanged: string[];
+  notes: string | null;
+  link: string | null;
+  editedBy: string | null;
+  editedAt: string | null;
+}
+
+/** The full install-feedback object for one project, `GET /projects/:id`
+ *  only — `null` when nobody has picked an outcome yet, same "hidden until
+ *  filled in" rule the card itself uses. */
+export function installFeedbackOf(records: RecordLike[], projectId: string): InstallFeedbackApi | null {
+  const { draft, posted } = resolveRecord(records, projectId);
+  // Atomic, not per-field like linkFromRecords' install date/AHJ fallback —
+  // outcome/whatChanged/notes/link describe ONE feedback entry, so posted
+  // wins whole, never mixed field-by-field with draft's separate entry.
+  const fb = posted?.installFeedback?.outcome ? posted.installFeedback : draft?.installFeedback;
+  if (!fb?.outcome) return null;
+  return {
+    outcome: fb.outcome,
+    whatChanged: fb.whatChanged ?? [],
+    notes: fb.notes ?? null,
+    link: fb.link ?? null,
+    editedBy: fb.editedBy ?? null,
+    editedAt: fb.editedAt ?? null,
+  };
 }
 
 // ---- aging (server mirror of src/lib/boardViews.agingState) -----------------
@@ -256,6 +312,10 @@ export interface BoardRow {
   installDate: string | null;
   jurisdiction: string | null;
   utility: string | null;
+  /** Light field only — outcome string or null. The full object is
+   *  `GET /projects/:id`-only (see `installFeedbackOf`). Read-only
+   *  everywhere; never patchable via this API. */
+  installFeedbackOutcome: string | null;
   daysInStatus: number | null;
   daysInStatusSource: 'activity' | 'created' | null;
   stale: AgingState;
@@ -296,6 +356,7 @@ export function serializeRow(
     installDate: link.installDate,
     jurisdiction: link.jurisdiction ?? null,
     utility: link.utility ?? null,
+    installFeedbackOutcome: link.installFeedbackOutcome ?? null,
     daysInStatus: dis.days,
     daysInStatusSource: dis.source,
     stale: staleEligible ? agingState(p, link.installDate, nowIso) : 'none',

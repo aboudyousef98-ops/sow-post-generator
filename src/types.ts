@@ -464,6 +464,43 @@ export interface DesignQa {
 }
 
 /**
+ * Install feedback (Aboud / SOW Bot, 2026-11-27) — closes the loop between
+ * what was designed and what the crew actually built. Filled in by a human in
+ * Compose, AFTER install, on whichever record (draft or posted) the board
+ * project is currently linked to; same no-migration contract as `wire` and
+ * `designQa` — records without this key simply have never had feedback
+ * entered. Human-authored only: the bot API never writes this (see
+ * `netlify/functions/bot.mts` — there is deliberately no PATCH surface for
+ * it), though SOW Bot reads it read-only to cross-check against Slack and
+ * can post its own disagreement as a separate note bullet.
+ */
+export type InstallFeedbackOutcome = 'as-designed' | 'minor-changes' | 'rework';
+
+/** "What changed" options — a fixed list, not free text, so the board/bot API
+ *  can render/compare them as discrete chips. */
+export const INSTALL_FEEDBACK_CHANGED_ITEMS = [
+  'Panel layout',
+  'Conduit run',
+  'MSP / main panel',
+  'Battery / inverter location',
+  'Roof / structural',
+  'Other',
+] as const;
+export type InstallFeedbackChangedItem = (typeof INSTALL_FEEDBACK_CHANGED_ITEMS)[number];
+
+export interface InstallFeedback {
+  outcome?: InstallFeedbackOutcome;
+  /** Only meaningful when `outcome !== 'as-designed'` — what the crew changed on site. */
+  whatChanged?: InstallFeedbackChangedItem[];
+  notes?: string;
+  /** Optional URL — install photos or a Slack thread. */
+  link?: string;
+  /** Who last saved this, and when — shown on the card as "by X, Nov 27". */
+  editedBy?: string;
+  editedAt?: string;
+}
+
+/**
  * Every free-text box the AI may polish. Dropdown-derived values (walls,
  * orientation, stories, service) are deliberately NOT here — they can never be
  * altered by the model.
@@ -506,6 +543,12 @@ export interface PostRecord {
    * as they did. Drives two Design Feedback reminder lines.
    */
   designQa?: DesignQa;
+  /**
+   * Install feedback (Aboud / SOW Bot, 2026-11-27). OPTIONAL — same
+   * no-migration contract as `wire`/`designQa`. See the `InstallFeedback`
+   * type doc for the full ownership/write-path contract.
+   */
+  installFeedback?: InstallFeedback;
   /**
    * SVT pre-design analysis (Aboud 2026-11-15). OPTIONAL — the same
    * no-migration contract as wire/roofMaterial: records written before this

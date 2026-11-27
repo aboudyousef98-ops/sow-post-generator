@@ -81,6 +81,7 @@ import {
   bandMove,
   groupProjects,
   installDateOf,
+  installFeedbackOf,
   installSoonTitle,
   isPresetActive,
   isUnratedInstallSoon,
@@ -3310,6 +3311,7 @@ export default function BoardTab({
           project={updatesFor}
           updates={board.updates ?? []}
           requests={board.requests ?? []}
+          installFeedback={installFeedbackOf(postsByProject.get(updatesFor.id))}
           me={me}
           isAdmin={isAdmin}
           onPut={putUpdateOnBoard}

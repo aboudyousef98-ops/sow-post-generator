@@ -16,6 +16,7 @@ import { newRequest, parseSlackPaste, resolveRequest } from '../lib/requests';
 import { selectSowBotNote } from '../lib/sowBotNotes';
 import { deleteUpdate, editUpdate, newReply, newUpdate, threadRoots } from '../lib/updates';
 import type { ProjectPatch } from '../lib/board';
+import type { InstallFeedback } from '../types';
 import SowBotCard from './SowBotCard';
 import type { BoardProject, ProjectRequest, ProjectUpdate, UpdateKind } from './types';
 
@@ -38,6 +39,7 @@ export default function UpdatesPanel({
   project,
   updates,
   requests,
+  installFeedback,
   me,
   isAdmin,
   onPut,
@@ -49,6 +51,10 @@ export default function UpdatesPanel({
   updates: ProjectUpdate[];
   /** Slack-captured requests — the ones for THIS project render here. */
   requests: ProjectRequest[];
+  /** READ-ONLY mirror of the linked post's install feedback (Aboud / SOW Bot,
+   *  2026-11-27) — same "board never writes back to Compose" rule as
+   *  installDateOf. `null` when nothing's been entered yet. */
+  installFeedback: InstallFeedback | null;
   me: string;
   isAdmin: boolean;
   /** Upsert one update — the board owns the write. */
@@ -285,7 +291,7 @@ export default function UpdatesPanel({
       )}
 
       <div className="upd-panel-scroll">
-        {botNote && <SowBotCard update={botNote.update} duplicate={botNote.duplicate} />}
+        {botNote && <SowBotCard update={botNote.update} duplicate={botNote.duplicate} installFeedback={installFeedback} />}
 
         {/* Slack requests — the designers' asks for THIS project. Resolving is
             what releases the "Ready to submit"/"Done" gate. */}

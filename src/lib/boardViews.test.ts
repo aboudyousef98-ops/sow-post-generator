@@ -10,6 +10,7 @@ import {
   daysSince,
   groupProjects,
   installDateOf,
+  installFeedbackOf,
   idsBetween,
   isPresetActive,
   selectedRows,
@@ -61,6 +62,26 @@ describe('installDateOf', () => {
     expect(installDateOf(undefined)).toBeNull();
     expect(installDateOf({})).toBeNull();
     expect(installDateOf({ draft: post('') })).toBeNull();
+  });
+});
+
+describe('installFeedbackOf (Aboud / SOW Bot, 2026-11-27)', () => {
+  const withFeedback = (outcome: string, over: Partial<PostRecord> = {}): PostRecord =>
+    ({ installFeedback: { outcome }, ...over }) as unknown as PostRecord;
+
+  it('prefers the posted record over the draft, same rule as installDateOf', () => {
+    const lp: LinkedPosts = { draft: withFeedback('rework'), posted: withFeedback('as-designed') };
+    expect(installFeedbackOf(lp)?.outcome).toBe('as-designed');
+  });
+
+  it('falls back to the draft when nothing is posted', () => {
+    expect(installFeedbackOf({ draft: withFeedback('minor-changes') })?.outcome).toBe('minor-changes');
+  });
+
+  it('is null when there is no link, or nothing has been entered', () => {
+    expect(installFeedbackOf(undefined)).toBeNull();
+    expect(installFeedbackOf({})).toBeNull();
+    expect(installFeedbackOf({ draft: post('2026-11-01') })).toBeNull();
   });
 });
 

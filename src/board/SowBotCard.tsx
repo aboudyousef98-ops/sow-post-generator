@@ -6,7 +6,26 @@
 import { useState } from 'react';
 import RichText from '../components/RichText';
 import { BARE_URL_RE, formatAmmanTime, parseSowBotNotes, type FieldKey, type FieldState } from '../lib/sowBotNotes';
+import type { InstallFeedback, InstallFeedbackOutcome } from '../types';
 import type { ProjectUpdate } from './types';
+
+const OUTCOME_LABEL: Record<InstallFeedbackOutcome, string> = {
+  'as-designed': 'Went as designed',
+  'minor-changes': 'Minor field changes',
+  rework: 'Rework needed',
+};
+const OUTCOME_CALLOUT: Record<InstallFeedbackOutcome, 'ok' | 'warn' | 'danger'> = {
+  'as-designed': 'ok',
+  'minor-changes': 'warn',
+  rework: 'danger',
+};
+
+/** "Nov 27" — same short form the Compose-side row uses for its own byline. */
+function shortDate(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' }).format(d);
+}
 
 const STATE_LABEL: Record<FieldState, string> = {
   ok: 'ok',
@@ -46,6 +65,45 @@ function linkLabel(url: string): string {
 }
 
 /**
+ * Install feedback (Aboud / SOW Bot, 2026-11-27) — a human-authored Compose
+ * field, read-only here, entirely independent of whether the bot's own note
+ * parses (or exists at all): rendered near the top of the card either way.
+ * Hidden outright when nobody has picked an outcome yet — a field that was
+ * never touched is not the same as "went as designed," so it says nothing
+ * rather than defaulting to the green case.
+ */
+function InstallFeedbackBlock({ feedback }: { feedback: InstallFeedback | null }) {
+  if (!feedback?.outcome) return null;
+  return (
+    <div className={`sowbot-callout ${OUTCOME_CALLOUT[feedback.outcome]}`}>
+      <strong>Install feedback</strong>
+      <div>{OUTCOME_LABEL[feedback.outcome]}</div>
+      {feedback.whatChanged && feedback.whatChanged.length > 0 && (
+        <div className="sowbot-tag-row">
+          {feedback.whatChanged.map((item) => (
+            <span className="sowbot-tag-chip" key={item}>
+              {item}
+            </span>
+          ))}
+        </div>
+      )}
+      {feedback.notes && <p className="sowbot-feedback-notes">{feedback.notes}</p>}
+      {feedback.link && (
+        <a className="sowbot-link-btn" href={feedback.link} target="_blank" rel="noopener noreferrer">
+          {linkLabel(feedback.link)} ↗
+        </a>
+      )}
+      {feedback.editedBy && (
+        <p className="sowbot-feedback-byline muted">
+          by {feedback.editedBy}
+          {feedback.editedAt ? `, ${shortDate(feedback.editedAt)}` : ''}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
  * A field's value, line by line: prose renders through RichText as before
  * (inline bold/links preserved); a line that is NOTHING but a bare URL
  * (the parser's own trailing-link convention) renders as a small
@@ -82,7 +140,17 @@ function FieldValue({ value }: { value: string }) {
   return <>{nodes}</>;
 }
 
-export default function SowBotCard({ update, duplicate }: { update: ProjectUpdate; duplicate: boolean }) {
+export default function SowBotCard({
+  update,
+  duplicate,
+  installFeedback = null,
+}: {
+  update: ProjectUpdate;
+  duplicate: boolean;
+  /** READ-ONLY mirror of the linked post's install feedback — optional so
+   *  existing callers/tests that don't carry it keep working untouched. */
+  installFeedback?: InstallFeedback | null;
+}) {
   const [copied, setCopied] = useState(false);
   const parsed = parseSowBotNotes(update.text);
   const when = formatAmmanTime(update.at);
@@ -133,6 +201,7 @@ export default function SowBotCard({ update, duplicate }: { update: ProjectUpdat
     return (
       <article className="sowbot-card" aria-label="SOW Bot notes">
         {head}
+        <InstallFeedbackBlock feedback={installFeedback} />
         <div className="sowbot-fallback">
           <RichText text={update.text} />
         </div>
@@ -180,6 +249,8 @@ export default function SowBotCard({ update, duplicate }: { update: ProjectUpdat
           </li>
         ))}
       </ul>
+
+      <InstallFeedbackBlock feedback={installFeedback} />
 
       <dl className="sowbot-fields">
         {detailFields.map((f) => (

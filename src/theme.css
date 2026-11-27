@@ -7751,6 +7751,36 @@ tr:hover .board-label-cell.empty {
   background: #e7f1e0;
   color: #4b772b;
 }
+/* Install feedback's "minor changes" severity (2026-11-27) — the same warn
+   tokens the chip strip's pending state already uses, not a new color. */
+.sowbot-callout.warn {
+  background: var(--dyn-warn-bg);
+  color: var(--dyn-warn-ink);
+}
+.sowbot-tag-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+/* Read-only category chip — no delete affordance, unlike the app's .tag-chip
+   widget elsewhere, which is a removable tag and the wrong affordance here. */
+.sowbot-tag-chip {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--dyn-subtle);
+  color: var(--dyn-text);
+  white-space: nowrap;
+}
+.sowbot-feedback-notes {
+  margin: 6px 0 0;
+  font-size: 13px;
+}
+.sowbot-feedback-byline {
+  margin: 6px 0 0;
+}
 
 .upd-modal .modal-actions {
   flex: 0 0 auto;

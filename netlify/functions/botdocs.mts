@@ -181,6 +181,7 @@ const html = `<!DOCTYPE html>
       "installDate": "2026-12-01",
       "jurisdiction": "Harris County",
       "utility": "CenterPoint",
+      "installFeedbackOutcome": "minor-changes",
       "daysInStatus": 4,
       "daysInStatusSource": "activity",
       "stale": "none",
@@ -215,18 +216,34 @@ const html = `<!DOCTYPE html>
       <code>section</code>/<code>status</code>/<code>coordinator</code> filter on this call. Both are
       <code>null</code> when the row is unassigned.
     </p>
+    <p class="muted">
+      <code>installFeedbackOutcome</code> is one of <code>as-designed</code> |
+      <code>minor-changes</code> | <code>rework</code>, or <code>null</code> when nobody has entered
+      install feedback yet. This is the light field only — the full object (what changed, notes, a
+      link, who/when) is on <code>GET /projects/:id</code>, never bulk-listed here.
+      <strong>Read-only everywhere</strong>: install feedback is written exclusively through Compose
+      by a human; there is no PATCH route for it on this API, for any token, including yours.
+    </p>
   </div>
 
   <h2 id="get-project">Get one project</h2>
   <div class="ep">
     <p><span class="method m-get">GET</span><span class="path">/api/bot/v1/projects/:id</span></p>
-    <p>Returns the project plus its updates and activity log.</p>
+    <p>Returns the project plus its updates, activity log, and install feedback.</p>
     <h3>Example</h3>
     <pre><code>curl "$SITE/api/bot/v1/projects/p_123" \\
   -H "Authorization: Bearer $SOW_BOT_TOKEN"</code></pre>
     <h3>Response</h3>
     <pre><code>{
   "project": { "id": "p_123", "name": "123 Main St", "status": "Working on it" },
+  "installFeedback": {
+    "outcome": "minor-changes",
+    "whatChanged": ["Panel layout"],
+    "notes": "Crew moved 2 panels to the west face because of a vent",
+    "link": "https://workspace.slack.com/archives/C1/p1",
+    "editedBy": "Omar Rajab",
+    "editedAt": "2026-11-27T18:00:00.000Z"
+  },
   "updates": [
     { "id": "u_1", "text": "Called AHJ", "author": "jsmith", "at": "2026-11-20T14:02:00.000Z" }
   ],
@@ -234,6 +251,10 @@ const html = `<!DOCTYPE html>
     { "batchId": "b_1", "field": "status", "from": "New", "to": "Working on it", "by": "jsmith" }
   ]
 }</code></pre>
+    <p class="muted">
+      <code>installFeedback</code> is <code>null</code> when nobody has entered any yet — read-only
+      here too, same rule as <code>installFeedbackOutcome</code> on <code>GET /board</code>.
+    </p>
   </div>
 
   <h2 id="get-requirements">List AHJ requirements</h2>

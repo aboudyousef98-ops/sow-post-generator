@@ -318,3 +318,71 @@ describe('SowBotCard — fallback (rule 6)', () => {
     expect(document.querySelector('.sowbot-callout')).toBeNull();
   });
 });
+
+describe('SowBotCard — Install feedback (Aboud / SOW Bot, 2026-11-27)', () => {
+  it('hidden entirely when nobody has picked an outcome yet', () => {
+    render(<SowBotCard update={bot(FULL_NOTE)} duplicate={false} installFeedback={{}} />);
+    expect(screen.queryByText('Install feedback')).toBeNull();
+  });
+
+  it('hidden when no installFeedback is passed at all', () => {
+    render(<SowBotCard update={bot(FULL_NOTE)} duplicate={false} />);
+    expect(screen.queryByText('Install feedback')).toBeNull();
+  });
+
+  it('green for "as-designed", with no chips (nothing changed)', () => {
+    render(<SowBotCard update={bot(FULL_NOTE)} duplicate={false} installFeedback={{ outcome: 'as-designed' }} />);
+    const callout = Array.from(document.querySelectorAll('.sowbot-callout')).find((el) => el.textContent?.includes('Install feedback'));
+    expect(callout?.className).toContain('ok');
+    expect(screen.getByText('Went as designed')).toBeTruthy();
+    expect(document.querySelector('.sowbot-tag-chip')).toBeNull();
+  });
+
+  it('amber for "minor-changes", with the changed-item chips shown', () => {
+    render(
+      <SowBotCard
+        update={bot(FULL_NOTE)}
+        duplicate={false}
+        installFeedback={{ outcome: 'minor-changes', whatChanged: ['Panel layout', 'Conduit run'] }}
+      />,
+    );
+    const callout = Array.from(document.querySelectorAll('.sowbot-callout')).find((el) => el.textContent?.includes('Install feedback'));
+    expect(callout?.className).toContain('warn');
+    expect(screen.getByText('Panel layout')).toBeTruthy();
+    expect(screen.getByText('Conduit run')).toBeTruthy();
+  });
+
+  it('red for "rework", with notes, a destination-labeled link, and the byline', () => {
+    render(
+      <SowBotCard
+        update={bot(FULL_NOTE)}
+        duplicate={false}
+        installFeedback={{
+          outcome: 'rework',
+          notes: 'Crew moved 2 panels to the west face because of a vent',
+          link: 'https://workspace.slack.com/archives/C9/p9',
+          editedBy: 'Omar Rajab',
+          editedAt: '2026-11-27T18:00:00.000Z',
+        }}
+      />,
+    );
+    const callout = Array.from(document.querySelectorAll('.sowbot-callout')).find((el) => el.textContent?.includes('Install feedback'));
+    expect(callout?.className).toContain('danger');
+    expect(screen.getByText(/Crew moved 2 panels/)).toBeTruthy();
+    const link = screen.getAllByRole('link').find((l) => (l as HTMLAnchorElement).href.includes('C9/p9'));
+    expect(link?.textContent).toContain('Slack');
+    expect(screen.getByText(/by Omar Rajab, Nov 27/)).toBeTruthy();
+  });
+
+  it('still shows even when the bot note itself does not parse (rule 6 fallback)', () => {
+    render(
+      <SowBotCard
+        update={bot('Just a freeform note, not the expected shape.')}
+        duplicate={false}
+        installFeedback={{ outcome: 'rework' }}
+      />,
+    );
+    expect(screen.getByText('Install feedback')).toBeTruthy();
+    expect(screen.getByText(/Just a freeform note/)).toBeTruthy();
+  });
+});

@@ -3,6 +3,7 @@
 // state, this file owns the rules so they can be tested without a DOM.
 
 import type { BoardActivity, BoardLabel, BoardProject, LabelColumnKey } from '../board/types';
+import type { InstallFeedback } from '../types';
 import {
   labelById,
   labelsFor,
@@ -87,6 +88,11 @@ export function installDateOf(lp: LinkedPosts | undefined): string | null {
   // `sf?.` on purpose — old/partial records in the wild may not carry it.
   const iso = lp?.posted?.sf?.installScheduledDate || lp?.draft?.sf?.installScheduledDate || '';
   return iso || null;
+}
+
+/** Same posted-beats-draft precedence as `installDateOf` (Aboud / SOW Bot, 2026-11-27). */
+export function installFeedbackOf(lp: LinkedPosts | undefined): InstallFeedback | null {
+  return lp?.posted?.installFeedback ?? lp?.draft?.installFeedback ?? null;
 }
 
 // ---- aging ------------------------------------------------------------------

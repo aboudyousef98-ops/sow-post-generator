@@ -1613,3 +1613,94 @@ suite: 93 files / 1696 tests green, `tsc --noEmit` clean. Re-verified
 visually against the same synthetic Hold note — both fixes confirmed.
 
 Still not deployed.
+
+---
+
+## 2026-11-27 (cont.) — NEW FEATURE: Install feedback (Compose + bot API + card)
+
+Aboud asked whether to add a post-install feedback field in Compose; SOW
+Bot proposed the exact shape (Outcome pick, "What changed" chips, Notes,
+Link). Aboud approved ("Aboud said yes"), SOW Bot sent the full spec plus
+two open questions. Answered both in Slack before building, per SOW Bot's
+ask:
+- **One entry per project, editable in place** (same model as `rating`),
+  not one per author — the free-text Updates thread already covers
+  multiple perspectives if ever needed.
+- **Who can edit it:** corrected myself here after researching — Compose
+  has NO per-field permission system (unlike the board's `columnPerms`,
+  which only gates the bot API's `PATCH /projects/:id`). Any team member
+  who can open the project in Compose can edit this, same as every other
+  Compose field today. Flagged that building field-level Compose
+  permissions would be a separate, bigger feature.
+- SOW Bot additionally asked to (a) hard-block the bot token from ever
+  writing this even if `columnPerms` would allow it, and (b) store
+  `editedBy`/`editedAt` for a "by X, Nov 27" byline. Both built.
+
+**Data model** (`src/types.ts`): new top-level `installFeedback?:
+InstallFeedback` on `PostRecord`, same "optional, no-migration-contract"
+shape as `wire`/`designQa` (the fork's research found this precedent
+first). `InstallFeedbackOutcome = 'as-designed' | 'minor-changes' |
+'rework'`; `INSTALL_FEEDBACK_CHANGED_ITEMS` is a fixed list (Panel layout,
+Conduit run, MSP / main panel, Battery / inverter location, Roof /
+structural, Other), not free text, so the board/bot API can render them as
+discrete chips.
+
+**Compose UI**: new `src/components/InstallFeedbackRow.tsx`, mounted in
+the Feedback card right after `DesignQaRow` — mirrors its exact
+`update((r) => ...)` patch pattern and `InstallNotesCard`'s existing
+`.service-ticks` multi-select markup (reused, not reinvented). "What
+changed" only shows once an outcome other than "Went as designed" is
+picked. Every save stamps `editedBy` from `settings.lastAuthor` (the same
+"who's using Compose right now" proxy `record.author` already uses
+app-wide — there's no per-session login on this app's browser lane) and
+`editedAt`.
+
+**Board/card wiring**: new `installFeedbackOf(lp)` in `src/lib/
+boardViews.ts` (posted-beats-draft, same precedence as `installDateOf`).
+`BoardTab.tsx` threads `installFeedbackOf(postsByProject.get(id))` through
+`UpdatesPanel` into `SowBotCard` — a new `installFeedback` prop, read-only,
+same "board never writes back to Compose" rule as the install-date
+column. Renders a NEW `InstallFeedbackBlock` near the top of the card
+(right after the chip strip, in both the parsed and the raw-fallback
+paths — independent of whether the bot's own note parses, or even exists
+for that project at all): green/amber/red by outcome, "what changed"
+chips (new `.sowbot-tag-chip` style — the app's existing `.tag-chip` has a
+delete button, wrong affordance here), notes, a destination-labeled link
+button (reusing the existing `linkLabel`/`.sowbot-link-btn` from the SF
+check round), and the "by X, Nov 27" byline. Hidden entirely when nobody
+has picked an outcome yet.
+
+**Known gap, flagged but not resolved:** SOW Bot said its notes job only
+covers "Working on it"/"New project"/Pre-Design + the weekly Hold check —
+it does NOT post notes for Installation Review or Done, which is exactly
+when install feedback is most likely to get entered. Today, the
+`InstallFeedbackBlock` only renders when a SOW Bot note already exists for
+that project (`UpdatesPanel` gates `<SowBotCard>` on `botNote &&`) — so a
+project with real feedback but no bot note won't show it anywhere yet.
+Need to ask Aboud/SOW Bot whether the card should show for install
+feedback alone, with no bot note.
+
+**Bot API** (`netlify/functions/lib/botBoard.ts`, `bot.mts`): `GET /board`
+rows get a new light `installFeedbackOutcome` field (outcome string or
+`null`); `GET /projects/:id` gets the full object via a new
+`installFeedbackOf(records, id)` (atomic — posted's whole object wins over
+draft's, never mixed field-by-field, since these describe one feedback
+event). **No PATCH route exists for it anywhere** — not added to
+`FIELD_COLUMN`/`patchProject`'s patch surface at all, enforced by omission
+rather than a bypassable permission check, with an explicit code comment
+warning against adding one without revisiting the decision. A regression
+test locks this in: PATCHing `/projects/:id` with `installFeedback` in the
+body is silently ignored (400 "nothing to change"), confirmed nothing
+written to the underlying record. Documented in `botdocs.mts`.
+
+**Tests**: +4 in `botBoard.test.ts` (linkFromRecords outcome, full-object
+precedence incl. atomicity + draft-fallback), +3 in `bot.test.ts` (GET
+null/populated, PATCH-ignores-it regression), +3 in `boardViews.test.ts`
+(installFeedbackOf precedence), 6 new in `InstallFeedbackRow.test.tsx`,
++7 in `SowBotCard.test.tsx` (hidden/green/amber/red/fallback-still-shows).
+Full suite: 94 files / 1718 tests green, `tsc --noEmit` clean.
+
+Visually verified all three outcome colors + chips + notes + link +
+byline in a throwaway preview. Still not deployed — queued for
+`sowpost-test` alongside everything else, holds for Aboud's "yalla
+deploy."

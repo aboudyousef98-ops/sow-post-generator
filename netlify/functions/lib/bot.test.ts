@@ -207,3 +207,51 @@ describe('error shape — every 4xx carries {error, code}', () => {
     expect((await res.json()).code).toBe('bad_request');
   });
 });
+
+// Install feedback (Aboud / SOW Bot, 2026-11-27) — read-only on this API for
+// every token, bot included. No PATCH route exists for it anywhere; these
+// tests lock in that it stays that way rather than quietly growing one.
+describe('GET /projects/:id — install feedback', () => {
+  it('returns null when nobody has entered any', async () => {
+    const res = await get('/projects/p1');
+    expect((await res.json()).installFeedback).toBeNull();
+  });
+
+  it('returns the full object, read-only, once one exists on a posted record', async () => {
+    store.data.set('records', [
+      {
+        id: 'r1',
+        projectId: 'p1',
+        status: 'posted',
+        postedAt: NOW,
+        installFeedback: {
+          outcome: 'rework',
+          whatChanged: ['Panel layout'],
+          notes: 'Moved 2 panels west',
+          link: 'https://workspace.slack.com/archives/C1/p1',
+          editedBy: 'Omar Rajab',
+          editedAt: NOW,
+        },
+      },
+    ]);
+    const res = await get('/projects/p1');
+    const json = await res.json();
+    expect(json.installFeedback).toEqual({
+      outcome: 'rework',
+      whatChanged: ['Panel layout'],
+      notes: 'Moved 2 panels west',
+      link: 'https://workspace.slack.com/archives/C1/p1',
+      editedBy: 'Omar Rajab',
+      editedAt: NOW,
+    });
+  });
+
+  it('PATCH /projects/:id silently ignores an installFeedback body field — no write path exists for it, by the bot or anyone', async () => {
+    store.data.set('records', [{ id: 'r1', projectId: 'p1', status: 'posted', postedAt: NOW, installFeedback: { outcome: 'as-designed' } }]);
+    const res = await patch('/projects/p1', { installFeedback: { outcome: 'rework' } });
+    // Not a field this route recognizes at all → "nothing to change".
+    expect(res.status).toBe(400);
+    const records = (await store.get('records')) as { installFeedback: { outcome: string } }[];
+    expect(records[0].installFeedback.outcome).toBe('as-designed');
+  });
+});

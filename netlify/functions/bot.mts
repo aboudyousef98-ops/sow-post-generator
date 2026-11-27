@@ -22,6 +22,7 @@ import {
   type Project,
   coordinatorLoads,
   findSimilar,
+  installFeedbackOf,
   labelName,
   linkFromRecords,
   resolveLabelName,
@@ -103,6 +104,14 @@ const FIELD_COLUMN: Record<string, string> = {
   coordinator: 'coordinator',
   rating: 'rating',
 };
+// `installFeedback` is deliberately NOT a board-project field and has no
+// entry here, no PATCH route, and no body handling anywhere in this file
+// (2026-11-27, SOW Bot's own request: block the bot specifically, not just
+// rely on columnPerms). It lives on the Compose record, is read-only via
+// `GET /board` (outcome only) and `GET /projects/:id` (full object), and is
+// written exclusively through Compose's own browser-lane save path, which
+// this bearer-token API has no access to at all. Do not add a write path
+// for it here without revisiting that decision explicitly.
 
 // ---- outgoing webhook (item 18) ---------------------------------------------
 
@@ -304,6 +313,10 @@ async function getProject(store: Store, id: string): Promise<Response> {
     200,
     {
       project: serializeRow(p, labels, activity, linkFromRecords(records, id), now, loads.get((p.coordinator ?? '').trim())),
+      // Full object, this one-project endpoint only — read-only, never part
+      // of any PATCH surface (SOW Bot's own request; humans write this
+      // exclusively through Compose).
+      installFeedback: installFeedbackOf(records, id),
       updates,
       activity: acts,
     },

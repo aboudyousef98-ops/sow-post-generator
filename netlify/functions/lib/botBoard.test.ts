@@ -7,6 +7,7 @@ import {
   coordinatorLoads,
   daysInStatus,
   findSimilar,
+  installFeedbackOf,
   linkFromRecords,
   resolveLabelName,
   reverseFromActivity,
@@ -179,5 +180,59 @@ describe('botBoard — reverseFromActivity', () => {
     const r = reverseFromActivity(entry, p, labels);
     expect(r.patch).toEqual({});
     expect(r.conflicts).toEqual(['statusId']);
+  });
+});
+
+describe('botBoard — install feedback (Aboud / SOW Bot, 2026-11-27)', () => {
+  it('linkFromRecords exposes the outcome only, null when nobody has entered any', () => {
+    const records = [{ projectId: 'p1', status: 'posted', postedAt: '2026-11-27', installFeedback: { outcome: 'minor-changes' } }];
+    expect(linkFromRecords(records, 'p1').installFeedbackOutcome).toBe('minor-changes');
+    expect(linkFromRecords([], 'p1').installFeedbackOutcome).toBeNull();
+  });
+
+  it('installFeedbackOf returns the full object, null when no outcome is picked yet', () => {
+    const records = [
+      {
+        projectId: 'p1',
+        status: 'posted',
+        postedAt: '2026-11-27',
+        installFeedback: {
+          outcome: 'rework',
+          whatChanged: ['Panel layout'],
+          notes: 'Moved 2 panels west',
+          link: 'https://workspace.slack.com/archives/C1/p1',
+          editedBy: 'Omar Rajab',
+          editedAt: '2026-11-27T18:00:00.000Z',
+        },
+      },
+    ];
+    expect(installFeedbackOf(records, 'p1')).toEqual({
+      outcome: 'rework',
+      whatChanged: ['Panel layout'],
+      notes: 'Moved 2 panels west',
+      link: 'https://workspace.slack.com/archives/C1/p1',
+      editedBy: 'Omar Rajab',
+      editedAt: '2026-11-27T18:00:00.000Z',
+    });
+    expect(installFeedbackOf([], 'p1')).toBeNull();
+    expect(installFeedbackOf([{ projectId: 'p1', status: 'posted', installFeedback: {} }], 'p1')).toBeNull();
+  });
+
+  it('posted wins the whole object atomically — never mixed field-by-field with draft', () => {
+    const records = [
+      { projectId: 'p1', status: 'draft', updatedAt: '2026-11-20', installFeedback: { outcome: 'rework', notes: 'draft note' } },
+      { projectId: 'p1', status: 'posted', postedAt: '2026-11-27', installFeedback: { outcome: 'as-designed', notes: 'posted note' } },
+    ];
+    const fb = installFeedbackOf(records, 'p1')!;
+    expect(fb.outcome).toBe('as-designed');
+    expect(fb.notes).toBe('posted note');
+  });
+
+  it('falls back to the draft entry when posted exists but has no outcome yet', () => {
+    const records = [
+      { projectId: 'p1', status: 'draft', updatedAt: '2026-11-20', installFeedback: { outcome: 'minor-changes', notes: 'draft note' } },
+      { projectId: 'p1', status: 'posted', postedAt: '2026-11-27' },
+    ];
+    expect(installFeedbackOf(records, 'p1')?.notes).toBe('draft note');
   });
 });

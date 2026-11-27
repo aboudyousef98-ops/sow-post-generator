@@ -26,6 +26,7 @@ import OutputColumn from './OutputColumn';
 import SvtCard from './SvtCard';
 import WireCheckRow from './WireCheckRow';
 import DesignQaRow from './DesignQaRow';
+import InstallFeedbackRow from './InstallFeedbackRow';
 import MessagePolisher from './MessagePolisher';
 
 /**
@@ -977,6 +978,9 @@ export default function ComposeTab({
         <WireCheckRow record={record} update={update} />
         {/* Design process QA (Aboud 2026-11-24) — also feeds Design Feedback. */}
         <DesignQaRow record={record} update={update} />
+        {/* Install feedback (Aboud / SOW Bot, 2026-11-27) — post-install, closes
+            the loop against what was designed; surfaces read-only on the board. */}
+        <InstallFeedbackRow record={record} settings={settings} update={update} />
         {FEEDBACK_FIELDS.map(({ key, label, placeholder }) => (
           <NoteBox
             key={key}
