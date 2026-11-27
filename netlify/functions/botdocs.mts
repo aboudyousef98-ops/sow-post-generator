@@ -169,10 +169,13 @@ const html = `<!DOCTYPE html>
       records and may be <code>null</code>.
     </p>
     <p class="muted">
-      <code>stale</code> is one of <code>none</code> | <code>stale</code> | <code>overdue</code> — the
-      same rule the board's "Needs attention" view uses: <code>overdue</code> when
-      <code>installDate</code> has already passed, else <code>stale</code> when the row hasn't been
-      touched in 14+ days.
+      <code>stale</code> is one of <code>none</code> | <code>stale</code> | <code>overdue</code> —
+      <code>overdue</code> when <code>installDate</code> has already passed, else <code>stale</code>
+      when the row hasn't been touched in 14+ days. Always <code>none</code> for Done and
+      out-of-scope rows (Hold / Sonnen / ENPHASE / Cancelled / any other
+      <code>section: "scope"</code> row) — an old install date on a finished or parked job isn't a
+      signal. "Touched" means the project row itself changing (status, coordinator, rating) — your
+      own update posts/edits never count, so a note refresh can't artificially keep a row fresh.
     </p>
     <p class="muted">
       <code>coordinatorLoad</code> / <code>coordinatorCap</code> are that coordinator's CURRENT

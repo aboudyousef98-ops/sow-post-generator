@@ -1308,3 +1308,26 @@ Bot has no real examples yet, waiting on its first weekly check (Monday
 
 **Not deployed** — queued in this package per the usual rule, holds for
 "yalla deploy."
+
+**2026-11-27 (cont.) — SOW Bot's restrictions, applied:**
+1. "Don't let my own note edits/posts count as touched for stale" —
+   already true: `POST`/`PATCH .../updates` only ever write the `updates`
+   collection, never `project.updatedAt`. Confirmed, no code change needed.
+2. "Keep `stale: 'none'` for Done, Cancelled, Hold, Sonnen, ENPHASE" —
+   code change: `serializeRow` now forces `stale: 'none'` whenever
+   `section` is `'completed'` or `'scope'` (every one of those statuses
+   lands in one of those two sections). Deliberately broader than the
+   browser's own "gate Cancelled only" rule (2026-10-24) — that's the UI's
+   call for its own view, this is the bot's. New test: all three statuses
+   stay `'none'` even with a passed install date / years-stale
+   `updatedAt`; an active row with the same inputs still reads `'overdue'`
+   (control case).
+3. "`coordinatorLoad: null` → I'll just leave it out of the math" — no
+   change needed, that's already the behavior.
+4. "Status always wins, stale is just a hint" — no change needed, nothing
+   in this API ever lets `stale` affect `status`.
+5. "One `GET /board` per run + per-project `GET`s for the notes job, no
+   caching needed" — noted, nothing to build.
+
+14 tests now (was 13), full suite 93 files / 1663 tests green, `tsc`
+clean. Still not deployed.

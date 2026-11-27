@@ -87,6 +87,20 @@ describe('botBoard — serializeRow & records join', () => {
     expect(row2.coordinatorLoad).toBeNull();
     expect(row2.coordinatorCap).toBeNull();
   });
+
+  it('stale reads "none" for Done and out-of-scope rows, even when overdue/untouched (SOW Bot, 2026-11-27)', () => {
+    const overdueInstall = '2026-01-01'; // long passed — would be 'overdue' if eligible
+    const staleUpdatedAt = '2020-01-01T00:00:00.000Z'; // untouched for years — would be 'stale' if eligible
+    const done: Project = { id: 'p1', name: 'Done job', statusId: 'status-done', updatedAt: staleUpdatedAt };
+    const cancelled: Project = { id: 'p2', name: 'Cancelled job', statusId: 'status-cancelled', updatedAt: staleUpdatedAt };
+    const hold: Project = { id: 'p3', name: 'Hold job', statusId: 'status-hold', updatedAt: staleUpdatedAt };
+    for (const p of [done, cancelled, hold]) {
+      expect(serializeRow(p, labels, [], { installDate: overdueInstall, address: null }, '2026-11-23').stale).toBe('none');
+    }
+    // Control: the same install/updatedAt on an active row DOES read overdue.
+    const active: Project = { id: 'p4', name: 'Active job', statusId: 'status-working', updatedAt: staleUpdatedAt };
+    expect(serializeRow(active, labels, [], { installDate: overdueInstall, address: null }, '2026-11-23').stale).toBe('overdue');
+  });
 });
 
 describe('botBoard — agingState (mirror of src/lib/boardViews.agingState)', () => {

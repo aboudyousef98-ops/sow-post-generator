@@ -260,11 +260,19 @@ export function serializeRow(
   load?: CoordinatorLoad,
 ): BoardRow {
   const dis = daysInStatus(activity, p, nowIso);
+  const section = sectionOf(labels, p.statusId);
+  // SOW Bot asked (Slack 2026-11-27) that stale/overdue read 'none' once a
+  // row is Done or out-of-scope (Hold/Sonnen/ENPHASE/Cancelled all land in
+  // 'scope' — see isOutOfScope) — an old install date on a finished or
+  // parked job is noise, not a signal. Deliberately broader than the
+  // browser's own "gate Cancelled only" rule (Aboud 2026-10-24): that rule is
+  // the UI's own call for its "Needs attention" view; this is the bot's.
+  const staleEligible = section !== 'completed' && section !== 'scope';
   return {
     id: p.id,
     name: p.name,
     address: link.address,
-    section: sectionOf(labels, p.statusId),
+    section,
     status: labelName(labels, p.statusId),
     preDesignStatus: labelName(labels, p.preDesignStatusId),
     stars: (p.rating as number | null | undefined) ?? null,
@@ -272,7 +280,7 @@ export function serializeRow(
     installDate: link.installDate,
     daysInStatus: dis.days,
     daysInStatusSource: dis.source,
-    stale: agingState(p, link.installDate, nowIso),
+    stale: staleEligible ? agingState(p, link.installDate, nowIso) : 'none',
     coordinatorLoad: load?.load ?? null,
     coordinatorCap: load?.cap ?? null,
     sourceUrl: p.sourceUrl ?? null,
