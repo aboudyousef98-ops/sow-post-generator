@@ -7623,7 +7623,7 @@ tr:hover .board-label-cell.empty {
   background: var(--dyn-warn-bg);
   color: var(--dyn-warn-ink);
 }
-/* Same soft-tint-on-hover language as .sowbot-link-btn below — one small
+/* Same soft-tint-on-hover language as .link-btn-ro below — one small
    action, one small link, one interaction pattern between them, rather than
    an underline for one and a background tint for the other. */
 .sowbot-copy-btn {
@@ -7710,8 +7710,8 @@ tr:hover .board-label-cell.empty {
    long, URL string so a field with 2–3 trailing links reads as a short row
    of buttons instead of a wall of text. Bordered pill, not a side-tab: the
    border runs on all four sides, marking it as clickable, not as a section
-   accent. */
-.sowbot-link-btn {
+   accent. Shared with InstallFeedbackCard, not sowbot-specific. */
+.link-btn-ro {
   display: inline-flex;
   align-items: center;
   font-size: 11.5px;
@@ -7725,7 +7725,7 @@ tr:hover .board-label-cell.empty {
   white-space: nowrap;
   transition: background-color 150ms ease-out;
 }
-.sowbot-link-btn:hover {
+.link-btn-ro:hover {
   background: var(--dyn-subtle);
 }
 
@@ -7751,21 +7751,17 @@ tr:hover .board-label-cell.empty {
   background: #e7f1e0;
   color: #4b772b;
 }
-/* Install feedback's "minor changes" severity (2026-11-27) — the same warn
-   tokens the chip strip's pending state already uses, not a new color. */
-.sowbot-callout.warn {
-  background: var(--dyn-warn-bg);
-  color: var(--dyn-warn-ink);
-}
-.sowbot-tag-row {
+
+/* Read-only category chip — no delete affordance, unlike the app's .tag-chip
+   widget elsewhere, which is a removable tag and the wrong affordance here.
+   Shared between any read-only chip list, not sowbot-specific. */
+.tag-chip-row {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
   margin-top: 6px;
 }
-/* Read-only category chip — no delete affordance, unlike the app's .tag-chip
-   widget elsewhere, which is a removable tag and the wrong affordance here. */
-.sowbot-tag-chip {
+.tag-chip-ro {
   font-size: 11px;
   font-weight: 600;
   padding: 2px 8px;
@@ -7774,11 +7770,46 @@ tr:hover .board-label-cell.empty {
   color: var(--dyn-text);
   white-space: nowrap;
 }
-.sowbot-feedback-notes {
-  margin: 6px 0 0;
+
+/* Install feedback (2026-11-27) — its OWN small pinned card, not nested
+   inside .sowbot-card: SOW Bot's own request, so a human's verdict never
+   reads as the bot's. Same green/amber/red severity language the rest of
+   this panel already uses (chip strip, callouts), just promoted to the
+   whole card instead of one inner box. */
+.install-feedback-card {
+  border-radius: var(--radius-card);
+  overflow: hidden;
+  margin-bottom: 4px;
+  padding: 10px 14px 12px;
   font-size: 13px;
 }
-.sowbot-feedback-byline {
+.install-feedback-card.ok {
+  background: #e7f1e0;
+  color: #4b772b;
+}
+.install-feedback-card.warn {
+  background: var(--dyn-warn-bg);
+  color: var(--dyn-warn-ink);
+}
+.install-feedback-card.danger {
+  background: #f8e5e5;
+  color: var(--dyn-danger);
+}
+.install-feedback-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 2px;
+}
+.install-feedback-byline {
+  margin-left: auto;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.install-feedback-outcome {
+  font-weight: 600;
+}
+.install-feedback-notes {
   margin: 6px 0 0;
 }
 

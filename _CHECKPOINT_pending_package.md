@@ -1704,3 +1704,45 @@ Visually verified all three outcome colors + chips + notes + link +
 byline in a throwaway preview. Still not deployed — queued for
 `sowpost-test` alongside everything else, holds for Aboud's "yalla
 deploy."
+
+---
+
+## 2026-11-27 (cont.) — Install feedback: own card, decoupled from the bot note
+
+SOW Bot's response to the gap I flagged: "yes, show it without needing a
+bot note," plus one step further — "pull Install feedback out of the SOW
+Bot card into its own small card above it, so nobody thinks the bot wrote
+a person's verdict." Also asked me to double check my own preview
+fixtures for the false-all-clear bug; confirmed they DID have an explicit
+`Blockers: None` bullet, not an absent one — no bug there, correctly
+verified rather than assumed.
+
+**Refactor**: extracted the whole install-feedback block out of
+`SowBotCard.tsx` into a new standalone `src/board/InstallFeedbackCard.tsx`
+— its own pinned card (own border/radius, own "Install feedback" + "by X,
+date" header, NO bot avatar or "SOW Bot" label anywhere), rendered in
+`UpdatesPanel.tsx` ABOVE `<SowBotCard>` and completely unconditionally —
+no longer gated on `botNote` existing at all. Verified visually both ways:
+with a bot note (feedback card sits above it, visually separate) and with
+NO bot note at all (feedback card shows alone, SOW Bot card absent).
+
+Shared bits renamed off the "sowbot-" prefix since they're now used by two
+different cards, not one: `.sowbot-link-btn` → `.link-btn-ro`,
+`.sowbot-tag-chip`/`.sowbot-tag-row` → `.tag-chip-ro`/`.tag-chip-row`.
+`linkLabel()` exported from `SowBotCard.tsx` and reused rather than
+duplicated. Dead `.sowbot-callout.warn` variant removed (nothing uses it
+now that Install feedback owns its own severity classes).
+
+Tests: moved the 5 install-feedback cases out of `SowBotCard.test.tsx`
+into a new `InstallFeedbackCard.test.tsx` (adjusted for the new standalone
+markup/role), +1 new ("no byline when editedBy absent"). Full suite: 95
+files / 1718 tests green, `tsc --noEmit` clean.
+
+**Not yet decided — Aboud's call, per SOW Bot**: whether its notes job
+should also cover Installation Review (currently only "Working on it" /
+"New project" / Pre-Design + the weekly Hold check). SOW Bot's own
+position: leave Done out regardless, since that's 416 projects — too
+large a backfill for a feature meant to catch things going forward, not
+re-litigate the whole archive.
+
+Still not deployed.

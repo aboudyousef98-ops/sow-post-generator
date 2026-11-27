@@ -17,6 +17,7 @@ import { selectSowBotNote } from '../lib/sowBotNotes';
 import { deleteUpdate, editUpdate, newReply, newUpdate, threadRoots } from '../lib/updates';
 import type { ProjectPatch } from '../lib/board';
 import type { InstallFeedback } from '../types';
+import InstallFeedbackCard from './InstallFeedbackCard';
 import SowBotCard from './SowBotCard';
 import type { BoardProject, ProjectRequest, ProjectUpdate, UpdateKind } from './types';
 
@@ -291,7 +292,8 @@ export default function UpdatesPanel({
       )}
 
       <div className="upd-panel-scroll">
-        {botNote && <SowBotCard update={botNote.update} duplicate={botNote.duplicate} installFeedback={installFeedback} />}
+        <InstallFeedbackCard feedback={installFeedback} />
+        {botNote && <SowBotCard update={botNote.update} duplicate={botNote.duplicate} />}
 
         {/* Slack requests — the designers' asks for THIS project. Resolving is
             what releases the "Ready to submit"/"Done" gate. */}
