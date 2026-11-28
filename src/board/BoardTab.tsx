@@ -1555,28 +1555,31 @@ export default function BoardTab({
     });
   };
 
-  // "Run SOW Bot" (Aboud / SOW Bot, 2026-11-27) — `projectIds: []` means
-  // SOW Bot's own "every in-scope project that doesn't have a note yet."
-  // This only confirms SOW Bot's webhook ACKED the request; the actual
-  // notes still take a few minutes on its side.
-  const COOLDOWN_MS = 5000;
+  // "Run SOW Bot" (Aboud / SOW Bot, 2026-11-27 + same-day follow-up spec) —
+  // `projectIds: []` means SOW Bot's own "every in-scope project that
+  // doesn't have a note yet." This only confirms SOW Bot's webhook ACKED the
+  // request; the actual notes still take a few minutes on its side. 60s
+  // cooldown, not a shorter one — SOW Bot's own correction: "each click
+  // starts a full Slack sweep and a quick second click would run all of it
+  // again."
+  const SOW_BOT_COOLDOWN_MS = 60_000;
   const runSowBotFor = async (rows: BoardProject[]) => {
     if (sowBotBusy || Date.now() < sowBotCooldownUntil.current) return;
     setSowBotBusy(true);
     try {
-      await runSowBot(
+      const result = await runSowBot(
         rows.map((r) => r.id),
         me,
       );
       toast(
-        rows.length > 0
-          ? `Queued — SOW Bot will post notes for ${rows.length} project${rows.length === 1 ? '' : 's'} in a few minutes.`
-          : 'Queued — SOW Bot will post notes for every project without one, in a few minutes.',
+        result.skipped.length > 0
+          ? `Queued, notes in a few minutes. (${result.skipped.length} skipped — not eligible.)`
+          : 'Queued, notes in a few minutes.',
       );
     } catch (err) {
       toast((err as { message?: string })?.message || 'Could not reach SOW Bot.');
     } finally {
-      sowBotCooldownUntil.current = Date.now() + COOLDOWN_MS;
+      sowBotCooldownUntil.current = Date.now() + SOW_BOT_COOLDOWN_MS;
       setSowBotBusy(false);
     }
   };
@@ -2890,8 +2893,11 @@ export default function BoardTab({
               Bot's own "every in-scope project that doesn't have a note
               yet." Hidden while rows are selected — the bulk-selection bar's
               own "Run SOW Bot" takes over then, so there is never one
-              ambiguous label meaning two different scopes at once. */}
-          {picked.length === 0 && (
+              ambiguous label meaning two different scopes at once. Also
+              hidden for anyone not signed in (SOW Bot's own ask) — the
+              server enforces this too, this just keeps a logged-out viewer
+              from seeing a button they cannot use. */}
+          {picked.length === 0 && meUsername.trim() !== '' && (
             <button
               type="button"
               className="btn small secondary"
@@ -3196,15 +3202,17 @@ export default function BoardTab({
             }}
           />
           <span style={{ flex: 1 }} />
-          <button
-            type="button"
-            className="btn small secondary"
-            onClick={() => runSowBotFor(picked)}
-            disabled={sowBotBusy}
-            title="Ask SOW Bot to write notes now for just these projects"
-          >
-            Run SOW Bot
-          </button>
+          {meUsername.trim() !== '' && (
+            <button
+              type="button"
+              className="btn small secondary"
+              onClick={() => runSowBotFor(picked)}
+              disabled={sowBotBusy}
+              title="Ask SOW Bot to write notes now for just these projects"
+            >
+              Run SOW Bot
+            </button>
+          )}
           {/* The bulk bar could change three fields but remove nothing, so
               clearing finished work meant deleting it one row at a time
               (Aboud 2026-11-05). Archive is reversible and open to everyone;

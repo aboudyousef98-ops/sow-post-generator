@@ -13,8 +13,13 @@ import BoardTab from './BoardTab';
 
 // "Run SOW Bot" (Aboud / SOW Bot, 2026-11-27) calls the real network — mock
 // the thin client wrapper, not the Netlify function it talks to (that's
-// covered server-side in netlify/functions/lib/sowbotrun.test.ts).
-const runSowBotMock = vi.fn<(projectIds: string[], requestedBy: string) => Promise<void>>();
+// covered server-side in netlify/functions/lib/run-sow-bot.test.ts).
+interface RunSowBotResult {
+  requestId: string;
+  accepted: string[];
+  skipped: { id: string; reason: string }[];
+}
+const runSowBotMock = vi.fn<(projectIds: string[], requestedBy: string) => Promise<RunSowBotResult>>();
 vi.mock('../lib/api', () => ({
   runSowBot: (projectIds: string[], requestedBy: string) => runSowBotMock(projectIds, requestedBy),
 }));
@@ -22,7 +27,7 @@ vi.mock('../lib/api', () => ({
 // describes included, so each test starts with a clean, resolving mock.
 beforeEach(() => {
   runSowBotMock.mockReset();
-  runSowBotMock.mockResolvedValue(undefined);
+  runSowBotMock.mockResolvedValue({ requestId: 'r1', accepted: [], skipped: [] });
 });
 
 // floating-ui's autoUpdate needs ResizeObserver, which jsdom lacks.
@@ -1732,7 +1737,13 @@ describe('keyboard-modified selection, and bulk removal', () => {
     });
 
     expect(runSowBotMock).toHaveBeenCalledWith(['p0', 'p1'], 'Aboud Yousef');
-    expect(toasts.at(-1)!.text).toBe('Queued — SOW Bot will post notes for 2 projects in a few minutes.');
+    expect(toasts.at(-1)!.text).toBe('Queued, notes in a few minutes.');
+  });
+
+  it('the bulk-bar "Run SOW Bot" is also hidden for a signed-out viewer', () => {
+    render(<Harness initial={fiveRows()} meUsername="" />);
+    clickRow('Alpha', { ctrlKey: true });
+    expect(screen.queryByRole('button', { name: 'Run SOW Bot' })).toBeNull();
   });
 });
 
@@ -1963,18 +1974,27 @@ describe('"Run SOW Bot" toolbar button (Aboud / SOW Bot, 2026-11-27)', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Run SOW Bot' }));
     });
     expect(runSowBotMock).toHaveBeenCalledWith([], 'Aboud Yousef');
-    expect(toasts.at(-1)!.text).toBe('Queued — SOW Bot will post notes for every project without one, in a few minutes.');
+    expect(toasts.at(-1)!.text).toBe('Queued, notes in a few minutes.');
+  });
+
+  it('mentions skipped ids in the toast when the server dropped any as ineligible', async () => {
+    runSowBotMock.mockResolvedValue({ requestId: 'r1', accepted: ['p1'], skipped: [{ id: 'p2', reason: 'Completed' }] });
+    render(<Harness />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Run SOW Bot' }));
+    });
+    expect(toasts.at(-1)!.text).toBe('Queued, notes in a few minutes. (1 skipped — not eligible.)');
   });
 
   it('is disabled while the request is in flight, so a second click cannot queue the same batch twice', async () => {
-    let resolveRun: () => void = () => {};
-    runSowBotMock.mockReturnValue(new Promise((resolve) => (resolveRun = () => resolve(undefined))));
+    let resolveRun: (v: RunSowBotResult) => void = () => {};
+    runSowBotMock.mockReturnValue(new Promise((resolve) => (resolveRun = resolve)));
     render(<Harness />);
     const button = screen.getByRole('button', { name: 'Run SOW Bot' }) as HTMLButtonElement;
     fireEvent.click(button);
     expect(button.disabled).toBe(true);
     await act(async () => {
-      resolveRun();
+      resolveRun({ requestId: 'r1', accepted: [], skipped: [] });
     });
   });
 
@@ -1985,5 +2005,32 @@ describe('"Run SOW Bot" toolbar button (Aboud / SOW Bot, 2026-11-27)', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Run SOW Bot' }));
     });
     expect(toasts.at(-1)!.text).toBe('Could not reach SOW Bot');
+  });
+
+  it('stays disabled for the 60s cooldown after a successful run, then re-enables', async () => {
+    vi.useFakeTimers();
+    try {
+      render(<Harness />);
+      const button = screen.getByRole('button', { name: 'Run SOW Bot' }) as HTMLButtonElement;
+      await act(async () => {
+        fireEvent.click(button);
+      });
+      expect(button.disabled).toBe(false); // the mock already resolved — busy flag cleared
+      // But the cooldown ref should still block an immediate second click.
+      fireEvent.click(button);
+      expect(runSowBotMock).toHaveBeenCalledTimes(1); // second click was a no-op, not a second call
+      await act(async () => {
+        vi.advanceTimersByTime(60_000);
+      });
+      fireEvent.click(button);
+      expect(runSowBotMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('is hidden entirely for a signed-out viewer (empty meUsername)', () => {
+    render(<Harness meUsername="" />);
+    expect(screen.queryByRole('button', { name: 'Run SOW Bot' })).toBeNull();
   });
 });

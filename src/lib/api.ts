@@ -415,8 +415,16 @@ export function activityQuery(
   });
 }
 
-function sowBotRunPath(): string {
-  return `/api/${TOKEN}/sowbotrun`;
+function runSowBotPath(): string {
+  return `/api/${TOKEN}/run-sow-bot`;
+}
+
+export interface RunSowBotResult {
+  requestId: string;
+  /** Ids actually sent on to SOW Bot. */
+  accepted: string[];
+  /** Ids the server dropped before sending — not found, Completed, or Cancelled. */
+  skipped: { id: string; reason: string }[];
 }
 
 /**
@@ -426,21 +434,22 @@ function sowBotRunPath(): string {
  * once notes are actually written — that still takes a few minutes on its
  * side, which is why the board shows "Queued," not "Done."
  */
-export async function runSowBot(projectIds: string[], requestedBy: string): Promise<void> {
-  const res = await fetch(sowBotRunPath(), {
+export async function runSowBot(projectIds: string[], requestedBy: string): Promise<RunSowBotResult> {
+  const res = await fetch(runSowBotPath(), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ projectIds, requestedBy }),
   });
+  const text = await res.text();
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = null;
+  }
   if (!res.ok) {
-    const text = await res.text();
-    let json: unknown;
-    try {
-      json = JSON.parse(text);
-    } catch {
-      json = null;
-    }
     const message = (json as { error?: string } | null)?.error || `HTTP ${res.status}`;
     throw { status: res.status, message } satisfies ApiError;
   }
+  return json as RunSowBotResult;
 }

@@ -75,7 +75,10 @@ export function resolveLabelName(labels: Label[], columnKey: string, name: strin
   return hit?.id ?? null;
 }
 
-function isDone(l: Label | undefined): boolean {
+// Exported — run-sow-bot.mts reuses these exact two checks (its own
+// "not Completed/Cancelled" project validation, 2026-11-27) rather than
+// re-deriving a second definition of what those statuses mean.
+export function isDone(l: Label | undefined): boolean {
   return !!l && l.columnKey === 'status' && !!l.isDone;
 }
 function isReview(l: Label | undefined): boolean {
@@ -89,7 +92,7 @@ function isPredesign(l: Label | undefined): boolean {
   return PREDESIGN_NAMES.has(norm(l.name));
 }
 /** Mirror of board.ts isCancelledLabel — hardened, see isOutOfScope below. */
-function isCancelled(l: Label | undefined): boolean {
+export function isCancelled(l: Label | undefined): boolean {
   return !!l && l.columnKey === 'status' && norm(l.name).startsWith('cancel');
 }
 function isOutOfScope(l: Label | undefined): boolean {
