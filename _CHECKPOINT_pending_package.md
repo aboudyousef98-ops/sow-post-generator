@@ -1797,3 +1797,110 @@ failure). Full suite: 96 files / 1731 tests green, `tsc --noEmit` clean.
 
 Still not deployed — this needs the two env vars set in Netlify before it
 can do anything live, which is Aboud's step, not mine.
+
+---
+
+## 2026-11-27 (cont.) — "Run SOW Bot" rebuilt to Aboud's full 11-point spec + SOW Bot's two corrections
+
+Aboud sent a much more detailed spec than the first cut above covered —
+env var handling, request validation, rate limiting, eligibility checks,
+logging, failure handling, and the signed-in gate, numbered 1–11 plus a
+test-store guard. SOW Bot followed up with two corrections: cooldown must
+be 60s not 5s ("each click starts a full Slack sweep and a quick second
+click would run all of it again"), and asked me to confirm the function
+actually rejects anyone who isn't signed in.
+
+**Renamed** `sowbotrun.mts`/`sowbotrun.test.ts` → `run-sow-bot.mts`/
+`run-sow-bot.test.ts` (`git mv`) and rewrote both in full.
+
+**The honest answer on "signed-in only" (point 11 / SOW Bot's question):**
+checked `src/lib/auth.ts` directly rather than assume — this app has **no
+server-side session/credential system at all**. Passwords are verified in
+the browser against a publicly-fetched roster; no token or cookie is ever
+issued. So "only signed-in team members can call it" cannot be
+cryptographically enforced here, full stop. What the rebuilt function
+actually does: the same Origin+path-token guard every other function
+already relies on, **plus** a check that `requestedBy` names a real,
+non-deleted entry in the `users` blob (rejects a made-up name). That is
+the same security ceiling the rest of this site already has — not a
+weaker one for this button, but not a stronger one either. Said this
+plainly in the code comment rather than overclaiming it.
+
+**Point-by-point:**
+- **1 (env vars)** — unchanged from the first cut: `SOW_BOT_WEBHOOK_URL` /
+  `SOW_BOT_WEBHOOK_AUTH`, server-side only, named in `.env.example` and
+  `_stacks/env/ENV-CATALOG.md`. I never run `netlify env:set` with real
+  values or ask for them in chat — that's Aboud's step, from his terminal.
+- **2 (strict body)** — `BodySchema` is `.strict()`: `projectIds` (≤40,
+  optional) + `requestedBy`; any other field is a 400.
+- **3 (button + "all without a note")** — unchanged shape from the first
+  cut (toolbar = empty list, bulk bar = selected ids), now also hidden
+  entirely for a signed-out viewer (`meUsername` check) on both entry
+  points, and the toast text is the literal "Queued, notes in a few
+  minutes." SOW Bot asked for.
+- **4 (test-then-tell)** — still pending Aboud's own click on `sowpost-test`
+  (see below).
+- **5 (store guard)** — reused the already-existing `sowpostStoreName()`
+  rather than inventing a second detector; sends `"sowpost"` vs
+  `"sowpost-test"` in the webhook body.
+- **6 (server-side rate limit)** — new Blobs key `sowbotrun-ratelimit`,
+  same optimistic-concurrency pattern as the board blob: 1 call/user/60s +
+  20/user/hour, persisted (survives cold starts), 429 with `Retry-After`
+  on excess.
+- **7 (validate against the board)** — dedupe, must exist, must not be
+  Completed/Cancelled (exported `isDone`/`isCancelled` from `botBoard.ts`
+  for this — Hold and everything else still goes through, per Aboud's
+  literal wording). Returns `{accepted, skipped: [{id, reason}]}`.
+- **8 (requestId + timestamp)** — UUID + ISO timestamp in the outbound
+  webhook body, for SOW Bot's own dedup/tracing.
+- **9 (/changes log)** — one `Activity` entry per accepted id, shared
+  `batchId` = the request id, `action: 'sow-bot-run'`, metadata = store
+  name + webhook status code only. Pinned by a test that `JSON.stringify`
+  of the log entry never contains the secret or the webhook URL.
+- **10 (failure handling)** — 10s timeout via `AbortController`, no
+  automatic retry, exact UI wording "SOW Bot didn't respond, try again
+  later" on any non-2xx or network error.
+- **11 (hide + disable)** — covered above; button also disables for the
+  60s cooldown window and while a call is in flight.
+
+**Tests**: rewrote `run-sow-bot.test.ts` to 22 cases covering guard/method/
+config, strict-schema rejection, the roster-membership check (fake name,
+soft-deleted user, real member), project eligibility (Completed/Cancelled/
+deleted/unknown skipped, Hold passes, dedup, all-skipped 400), the webhook
+payload shape and store-name swap, 502 on failure, the /changes log
+(including the secret-never-appears assertion), and rate limiting with
+`vi.useFakeTimers()` (60s window, 20/hour cap, per-user independence).
+Updated `BoardTab.test.tsx` for the new toast wording, the 60s cooldown,
+and hidden-when-signed-out on both entry points.
+
+Full suite: **96 files / 1748 tests green**, `tsc --noEmit` clean.
+
+**Deploy-safety check done before anything else**: confirmed via
+`netlify api getSite` that this site still has no git connection
+(`build_settings: {}`), so deploys are CLI-driven, and via
+`netlify api getEnvVar` that `BLOBS_STORE_NAME` is scoped per-context —
+`dev`/`branch-deploy`/`deploy-preview` → `sowpost-test`, `production` →
+`sowpost`. This matches the 2026-11-23 precedent above (`netlify deploy
+--build` without `--prod` landed in `deploy-preview` context and its
+health check read `sowpost-test`), so a draft deploy here is safe by the
+same mechanism, not a new assumption.
+
+**Not deployed.** Attempted `netlify deploy --build` (no `--prod`, a
+draft/preview deploy only) to get this onto a `sowpost-test` URL for
+Aboud to click per point 4 — blocked by Claude Code's own action
+permission classifier, not by anything Netlify-side. Needs either Aboud
+to run the deploy himself or to grant Bash permission for it.
+
+**Still open, for Aboud:**
+- Run the deploy himself (`netlify deploy --build`, no `--prod` — lands on
+  a draft URL, `BLOBS_STORE_NAME` resolves to `sowpost-test`) or tell me to
+  retry it.
+- Set the two env vars himself, from his own terminal:
+  `netlify env:set SOW_BOT_WEBHOOK_URL "<value>"` and
+  `netlify env:set SOW_BOT_WEBHOOK_AUTH "<value>"` — I never see or type
+  these.
+- Click the button once on the draft URL so SOW Bot can confirm the run
+  arrived (point 4) — I'll post the Slack DM once that's happened.
+- Clarify whether "both sites" in point 1 means something beyond "set it
+  once" — this site has no separate prod/test Netlify *site*, just
+  context-scoped env vars on the one site, which is what I built against.
