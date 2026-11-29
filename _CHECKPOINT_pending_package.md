@@ -2006,3 +2006,93 @@ asserting the exact classes/text/link href render. Worth a quick look on
 
 **Still open:** no "both sites" ambiguity here (single-site, same as
 run-sow-bot); nothing else outstanding.
+
+---
+
+## 2026-11-30 — Redesign flag refinement ✅ done, tested — PENDING (commit `ca279b1`)
+
+Aboud's follow-up spec, before deploying the first cut: chip text now names
+the type(s), a driver tag, a stale state, a richer hover popover, a conflict
+marker, and a full history trail.
+
+**New fields** (`src/board/types.ts` / mirrored server-side in
+`lib/botBoard.ts`, same client/server copy pattern as every other
+section/label rule in this file): `redesignTypes` (array, 6-value enum —
+Battery move / Panel add/remove / Existing-system removal / Electrical
+(MPU/main breaker) / HCO only / AHJ-driven), `redesignDriver`
+(homeowner/site/AHJ), `redesignWaitingOn`
+(homeowner/CLR/designer/AHJ/Solrite), `redesignHcoSigned`
+(yes/no/not-seen), `redesignConflict` (free text), `redesignHistory`
+(`{value, note, source, at, by}[]`, capped at 50, oldest dropped first).
+All optional, no-migration contract, bot-set only — same as the first cut.
+
+**Chip**: text is `Redesign: <types joined with " + ">`, falling back to
+plain `Redesign` when no types are set (old data, or the bot hasn't
+classified yet) — never a duplicated "Redesign: Redesign". Driver renders
+as a small tag (HO/Site/AHJ) inside the chip. `redesignConflict` shows a ⚠
+on the chip instead of silently overwriting whatever was there, with the
+conflict text repeated prominently (red, bold) at the top of the popover.
+
+**Stale state**: `isRedesignStale` (new in `boardViews.ts`, mirrored in
+`botBoard.ts` as a `redesignStale` field on `BoardRow`) dims a Possible chip
+once `redesignUpdatedAt` is 7+ days old — Confirmed never goes stale, it's
+a settled fact rather than a lead to chase. Note this is keyed off
+`redesignUpdatedAt`, which now stamps on ANY redesign-field change (not
+just the original three) — so "stale" really does mean "nobody has touched
+any part of this flag in a week," not just the note/source pair.
+
+**Filter**: kept "Redesign: Confirmed" as the default/primary toggle, added
+a second "+ Possible" toggle that widens it — inert on its own while the
+primary filter is off, matching how a sub-filter would behave.
+
+**History, not just a timestamp**: every redesign-touching PATCH appends
+one entry (`value`/`note`/`source` only, per the ask — not every new
+field) to `redesignHistory`, capped at 50 oldest-dropped. A driver-only or
+waiting-on-only patch still appends an entry (it snapshots the CURRENT
+value/note/source, unchanged) — so the trail shows every touch, not just
+value/note/source edits. `redesignUpdatedAt` stamps on the same trigger.
+Both are deliberately excluded from the `/changes` diff itself (same
+reasoning as before — a timestamp or a growing array isn't a meaningful
+"old → new" to show a human).
+
+**Bot API payload shape, worth being explicit about for SOW Bot**: `GET
+/board` and `GET /projects/:id` both return every field above EXCEPT the
+full `redesignHistory` array — `GET /board` gets `redesignHistoryCount`
+(a number) instead, `GET /projects/:id` gets the full array. Same "light
+row, full object on request" rule this API already uses for
+`installFeedback`, applied here so a full-board bot sweep doesn't drag a
+growing per-project array through every row. PATCH validates every enum
+(400 naming the field + allowed values on a bad one), accepts `null` to
+clear any field independently.
+
+**Tests**: 9 new in `bot.test.ts` (types dedup + 400 on an unknown type,
+all three new enums validated, conflict text round-trips, bulk-null clears
+all five new fields, history appends with the right value/note/source
+snapshot INCLUDING the driver-only-patch case, history caps at 50, GET
+/projects/:id vs GET /board history shape split, redesignStale flips after
+backdating), 6 new in `botBoard.test.ts` (serializeRow carries every field
++ history count not the array, `isRedesignStale`'s three cases,
+`reverseFromActivity` for the array field and the new enums), 2 new in
+`boardExtras.test.ts` (client-side `isRedesignStale`, `anyFilterActive` for
+`redesignIncludePossible`), 6 new in `BoardTab.test.tsx` (multi-type chip
+text, driver tag, stale dims Possible only, conflict icon + text, "Waiting
+on"/"HCO signed" in the popover, "+ Possible" filter behavior incl. the
+inert-alone case).
+
+Full gate green **in isolation**: 96 files / 1785 tests, `tsc --noEmit`
+clean, `eslint src netlify --max-warnings 0` clean.
+
+**⚠ Blocked on the preview link and the full build check.** Discovered
+mid-task: Aboud is running a SECOND Claude session concurrently in this
+same working tree, actively editing `src/App.tsx`,
+`src/components/ExtraWorkTab.tsx`/`.test.tsx`, `src/components/UsersTab.tsx`/
+`.test.tsx`, `src/lib/auth.ts`/`.test.ts`, `src/mobile/MobileApp.tsx`/
+`.test.tsx`, `src/mobile/MobileHours.tsx`, `src/types.ts` — none of it mine,
+none of it touched by me. `npm run build` currently fails on two errors in
+those files (a `TeamMember`/`UserRole` mismatch in `App.tsx`, a missing
+`canViewTeam` prop in `ExtraWorkTab.test.tsx`), unrelated to Redesign.
+Committed only the 10 files that are actually mine, by explicit name — the
+other session's changes are untouched, still sitting uncommitted. A draft
+deploy builds the WHOLE tree, so the sowpost-test preview link Aboud asked
+for has to wait until that other session's edits land in a buildable
+state. Still not deployed.
