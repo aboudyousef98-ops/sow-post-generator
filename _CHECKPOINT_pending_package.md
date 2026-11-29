@@ -1904,3 +1904,50 @@ to run the deploy himself or to grant Bash permission for it.
 - Clarify whether "both sites" in point 1 means something beyond "set it
   once" — this site has no separate prod/test Netlify *site*, just
   context-scoped env vars on the one site, which is what I built against.
+
+---
+
+## 2026-11-29 — SHIPPED ✅ deploy `6b0c0a2aaa831a652c3d74fb`
+
+Aboud: "khalas deploy to main web, i will review there" — after a test-store
+login dead end (see below), he opted to skip sowpost-test entirely and test
+on production directly. Confirmed first via AskUserQuestion that this meant
+shipping the **whole** accumulated backlog, not just the button (a prod
+deploy ships everything in the tree, not one feature) — he chose to ship
+all of it.
+
+**What went out:** the SOW Bot card + Install feedback card (2026-11-27),
+the "Run SOW Bot" button full rebuild (this checkpoint, above), and the
+2026-11-24 SVT Compose rework + Design-Feedback process checks that had
+been explicitly banked "for the next package."
+
+**Backup-first protocol followed**, same as every prior deploy:
+- Pre: `_versions/v53-live-backup-2026-11-29-predeploy/` (all 6 production
+  stores: ahjs, board, extrawork, records, tokens, users).
+- Post: `_versions/v54-live-backup-2026-11-29-postdeploy/`.
+- **All 6 stores byte-identical pre↔post** — no data change during the
+  deploy window.
+
+**Live verification:** `getSite.published_deploy` confirms
+`6b0c0a2aaa831a652c3d74fb`, context `production`, state `ready`. Homepage
+200. Unauthenticated function call (`/.netlify/functions/records` direct,
+no token/origin) → 403. Bundle has zero `changeme` occurrences (confirms
+real env vars were injected, not local placeholders) and contains the
+`run-sow-bot` code.
+
+**Still open — needs Aboud's own action, nothing further from me:**
+- `SOW_BOT_WEBHOOK_URL`/`SOW_BOT_WEBHOOK_AUTH` are already set (done earlier
+  this session, `--secret --context production deploy-preview branch-deploy`)
+  so the button is live and functional in production right now.
+- Click "Run SOW Bot" on one real project on the live site and tell me —
+  I'll post the Slack DM to SOW Bot to confirm the run arrived.
+- **Team not yet told about ANY of this** — this is now four unannounced
+  packages deep (the 2026-11-24 SVT rework, the bot card, the install
+  feedback card, and this button), all live simultaneously.
+- The sowpost-test login dead end (test-store password stale, roster has
+  `aboudyousef`/admin but the stored hash doesn't match his current real
+  password) is still unresolved — not urgent now that prod is the test
+  surface, but worth fixing before the next time a test-only deploy is
+  needed. A password-hash calculator HTML tool was left on his Desktop
+  (`sowpost-test-password-tool.html`) if he wants to fix it later — runs
+  entirely client-side, never touches or transmits credential data.
