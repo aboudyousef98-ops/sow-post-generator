@@ -2183,3 +2183,37 @@ board column permissions (`PermissionsModal`/`columnPerms` — out of scope,
 mapped to `member` as noted above); no skeleton change (Extra Work has no
 loading-skeleton state tied to role, and `UsersTab`'s existing skeleton
 table shape is unaffected by the role select swap). **Not deployed.**
+
+---
+
+## 2026-11-30 (cont.) — Redesign refinement: preview draft shared
+
+The other session's edits above landed in a buildable state, confirmed
+independently (not just trusting its own note): `tsc --noEmit` clean full
+tree, `eslint src netlify --max-warnings 0` clean, **96 files / 1796 tests**
+green, `vite build` clean.
+
+**One real bug caught along the way, fixed before this deploy**: two of my
+own new tests (`bot.test.ts`, the history-count and history-cap cases)
+turned out to depend on each sequential `PATCH` landing in a distinct
+millisecond. `mergeBoard`'s project merge is "strictly newer `updatedAt`
+wins" (existing, deliberate, untouched) — rapid real-clock calls with no
+delay can collide on the same millisecond, and the second write silently
+drops. Not a merge-layer bug to fix (that rule is relied on everywhere),
+but a real risk for any fast, undelayed caller — fixed by switching those
+three tests to `vi.useFakeTimers()`/`vi.setSystemTime()` so each call gets
+a deterministic, strictly-increasing tick. Passed in isolation before,
+failed under a full-suite run on a loaded machine where timing was tight
+enough to actually collide — worth remembering for any future test that
+fires several unawaited-delay PATCHes in a row. Commit `878864f`.
+
+**Draft deployed**: `6b0c311b40adcc7f3c8d0d71`, confirmed via
+`getSiteDeploy` → `context: "deploy-preview"`, `state: "ready"` — hits the
+`sowpost-test` store, not production.
+
+Draft URL: https://6b0c311b40adcc7f3c8d0d71--sow-post-generator.netlify.app
+
+Shared with Aboud for review. **Still not deployed to production** — his
+"yalla deploy" required, per standing instruction. Note the draft also
+carries the concurrent session's coordinator-role/Extra-Work work, since a
+deploy builds the whole tree, not a single feature's files.
