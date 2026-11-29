@@ -2217,3 +2217,24 @@ Shared with Aboud for review. **Still not deployed to production** — his
 "yalla deploy" required, per standing instruction. Note the draft also
 carries the concurrent session's coordinator-role/Extra-Work work, since a
 deploy builds the whole tree, not a single feature's files.
+
+---
+
+## 2026-11-30 (cont.) — SHIPPED ✅ deploy `6b0c3249c467835fe4eb7181`
+
+Aboud: "just deploy." Ships the Redesign refinement (this checkpoint) and
+the concurrent session's coordinator-role/Extra-Work-scoping work together
+— one tree, one deploy.
+
+- **Backup-first protocol followed.** Pre: `_versions/v55-live-backup-2026-11-30-predeploy/`
+  (board 640 projects / 4868 activity, records, ahjs, users 7, tokens,
+  extrawork). Post: `_versions/v56-live-backup-2026-11-30-postdeploy/`.
+- **`board` differed pre↔post — investigated, not just noted.** 5 new
+  activity entries, all Omar Rajab rating + setting the phase on two
+  projects during the deploy window (normal team use, nothing the deploy
+  itself touched). Project/label/update counts otherwise unchanged. The
+  other 5 stores byte-identical.
+- **Live verification:** `getSite.published_deploy` confirms
+  `6b0c3249c467835fe4eb7181`, context `production`, state `ready`.
+  Homepage 200. Unauthenticated function call → 403. Zero `changeme` in the
+  bundle. `redesign` marker confirmed present in the shipped JS.
