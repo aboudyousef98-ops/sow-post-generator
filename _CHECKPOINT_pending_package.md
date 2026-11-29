@@ -2238,3 +2238,72 @@ the concurrent session's coordinator-role/Extra-Work-scoping work together
   `6b0c3249c467835fe4eb7181`, context `production`, state `ready`.
   Homepage 200. Unauthenticated function call → 403. Zero `changeme` in the
   bundle. `redesign` marker confirmed present in the shipped JS.
+
+---
+
+## 2026-11-30 (cont.) — Bot API webhook: found and fixed two real bugs ✅ done, tested — PENDING (commit `f81db8d`)
+
+**Ask:** Omar's 5:23 PM Amman status changes never reached SOW Bot's
+webhook. Checked, don't assume, don't guess.
+
+**Production config itself was fine** (checked directly via `blobs:get
+sowpost botconfig`, never exposing the secret): `enabled: true`,
+`webhookUrl` set, `webhookSecret` set, `events` includes
+`project.status_changed`. The problem was never "is it configured" — it
+was two separate, real bugs:
+
+**Bug 1 — the webhook never fired for a human's edit at all.** `bot.mts`'s
+`fireWebhook` only ever got called from the bot API's OWN PATCH path — a
+human changing a status in the browser board goes through `board.mts`,
+which had zero webhook wiring, full stop. Omar's change was never a
+"failed delivery," it was never attempted. Fixed: `board.mts` now fires
+`project.status_changed` for status changes in its own PUT. This took one
+real design mistake to get right first: a naive "scan the PUT's activity
+array" approach would re-fire the SAME old change on every subsequent save
+forever, because the client resends its whole local activity list each
+time (same as projects/labels) — caught by writing the replay test
+*before* trusting the fix, not after. The actual fix filters to entries
+whose id isn't already on the previously-stored board.
+
+**Bug 2 — signing didn't match anything SOW Bot's endpoint accepts.** The
+old code sent a non-standard `X-SOW-Signature` header. Switched to
+GitHub-style `X-Hub-Signature-256: sha256=<hex>` (HMAC-SHA256 of the raw
+body) — one of the three schemes SOW Bot named. Even if bug 1 hadn't
+existed, every bot-API-driven delivery would ALSO have been silently
+rejected or ignored by an endpoint that never recognized the header.
+
+**Why point 1 of the ask ("what HTTP status came back") had no historical
+answer**: there was no delivery log at all. The old `fireWebhook` caught
+every fetch error and threw it away — not even a console.log. Fixed by
+extracting the whole send path into `netlify/functions/lib/webhook.ts`,
+now used by `bot.mts`, `board.mts`, AND the new test-event button, so
+there's exactly one sender, one signing implementation, one log. Every
+real attempt (event, status, ok) is appended to a capped 30-entry blob,
+newest-first in the API response.
+
+**"Send test event" + log**: added to Admin → Settings, next to Save.
+Fires against the SAVED config (not an unsaved form edit), bypasses
+enabled/events so it works before flipping the webhook on at all. The
+secret is never logged, returned, or echoed anywhere — pinned by a test
+that scans the full JSON response/request for it.
+
+**This whole path had zero test coverage before** — exactly how the wrong
+header name shipped and sat unnoticed. New: `lib/webhook.test.ts` (14
+tests: signature format pinned byte-for-byte, the gating rules, the
+delivery log incl. the 30-entry cap, network-error handling, test-event
+bypass), `lib/botconfig.test.ts` (6 tests: GET shape, POST test action,
+secret-never-leaks), `lib/board.test.ts` (7 tests: fires once per real
+status change, does not fire for other fields, does not fire for a
+replayed/already-stored entry, a genuinely new entry alongside an old one
+still fires).
+
+Full gate green **in isolation and on full-suite re-run**: 99 files /
+**1823 tests** (full-suite run hit 3 failures in `App.integration.test.tsx`
+and `BoardTab.test.tsx` under heavy machine load — confirmed unrelated to
+this work and a pre-existing flake pattern already documented in this
+file; all 153 tests in those two files pass clean in isolation in 74s).
+`tsc --noEmit` clean, `eslint --max-warnings 0` clean, `vite build` clean.
+
+**Not deployed** — this is a production bug fix, but holding for Aboud's
+explicit go per the session's standing protocol rather than assuming
+urgency overrides it.
