@@ -2096,3 +2096,90 @@ other session's changes are untouched, still sitting uncommitted. A draft
 deploy builds the WHOLE tree, so the sowpost-test preview link Aboud asked
 for has to wait until that other session's edits land in a buildable
 state. Still not deployed.
+
+---
+
+## 2026-11-29 — Coordinator role + Extra Work scoping ✅ done, tested — PENDING
+
+This is the "other session" the Redesign-flag entry above refers to — same
+working tree, concurrent. Those two build errors it flagged (`TeamMember`/
+`UserRole` mismatch in `App.tsx`, missing `canViewTeam` in
+`ExtraWorkTab.test.tsx`) are both fixed below; `npm run build`/`tsc --noEmit`
+are clean again as of this entry. Did not touch any board/bot file (per
+explicit instruction): `netlify/functions/bot.mts`, `lib/bot.test.ts`,
+`lib/botBoard.ts`/`.test.ts`, `src/board/BoardTab.tsx`/`.test.tsx`,
+`src/board/types.ts`, `src/lib/boardExtras.test.ts`, `src/lib/boardViews.ts`
+— those are the other session's in-progress Redesign work.
+
+**Ask:** a new "coordinator" role — sees everything an admin sees on the
+Extra Work tab (team sidebar, Team summary, Copy summary, team .xlsx/PDF,
+can open anyone's log), but keeps a plain member's edit rights (no delete on
+someone else's entry, logs only for themselves). Admin-only things (Admin
+tab, user management, editing someone else's entry) stay keyed to `admin`
+exactly.
+
+**Role type.** `UserRole = 'admin' | 'coordinator' | 'member'`
+(`src/types.ts`). New pure helper `canViewTeamHours(role)` in
+`src/lib/auth.ts` — true for admin/coordinator, false otherwise.
+`reconcileSession`/`isLastAdmin` needed no change (already generic over the
+role string).
+
+**Extra Work — desktop (`ExtraWorkTab.tsx`).** New prop `canViewTeam`
+alongside the existing `isAdmin`. `canViewTeam=false` (member): no sidebar
+at all (`ew-grid solo` — one new CSS rule, appended to `theme.css`), no Team
+summary, no Copy summary, headline switches to a self-scoped "`N` extra
+hours"; `sel` is pinned to `me` from the initial state onward since nothing
+in the UI can move it. `canViewTeam=true, isAdmin=false` (coordinator): the
+sidebar/Team-summary/Copy-summary/team-export all render exactly as for an
+admin, and the `selectPerson` gate (`!isAdmin && name!==me` →
+`!canViewTeam && name!==me`) lets them open anyone's log — but
+`canDelete`/the add-form's logging target are still keyed to `isAdmin`
+alone, unchanged, so a coordinator gets no delete button on someone else's
+row and always logs for themselves even while viewing another person's log.
+
+**Print leak fix.** The hidden `.ew-print` block (what "PDF"/Ctrl-P render)
+used to always carry the FULL team report regardless of who was looking at
+the screen. Now `canViewTeam ? report : personReport(report, me)` feeds
+both the print DOM and the `printPdf()` empty-state check, so a member's
+printed page can only ever show their own rows.
+
+**Mobile (`MobileHours.tsx` / `MobileApp.tsx`).** Same `canViewTeam` prop;
+member hides the My hours/Team segment toggle entirely (so there's no path
+to the people list or Copy summary); `effectiveView` forces `'mine'`
+defensively even if `view` state were ever `'team'` already (role
+downgraded mid-session). Logging target stays keyed to `isAdmin`,
+unchanged — a coordinator logging from a teammate's log still logs it for
+themselves, same bug-fixed behavior as an admin.
+
+**UsersTab — 3-way role select.** `toggleRole` (binary admin↔member flip)
+replaced by `setRole(username, role)` — a `<select>` (admin / coordinator /
+member) per row, same `isLastAdmin` guard (refuses demoting the last admin
+to anything but admin). New-user form select gained the `coordinator`
+option. New `.role-select`/`.role-admin`/`.role-coordinator`/`.role-member`
+CSS (navy / purple `#a25ddc` / muted) appended to `theme.css`.
+
+**One incidental fix forced by the type widening**, outside Extra
+Work: `App.tsx`'s `teamMembers` (fed to the board's `PermissionsModal`,
+whose `TeamMember.role` is still the narrower `'admin' | 'member'` — a
+board-feature file deliberately left untouched) now maps `coordinator` down
+to `member` for that one picker, since nothing there is coordinator-aware
+and a coordinator is unrestricted nowhere in column permissions either way.
+
+**Files:** `src/types.ts`, `src/lib/auth.ts` (+test), `src/App.tsx`,
+`src/components/ExtraWorkTab.tsx` (+test), `src/components/UsersTab.tsx`
+(+test), `src/mobile/MobileApp.tsx` (+test), `src/mobile/MobileHours.tsx`,
+`src/theme.css` (append-only, 2 small rules).
+
+**Gate:** `npx vitest run` → 96 files / 1796 tests, 1794 passing. The 2
+failures (`bot.test.ts` — Redesign-history length assertions) belong to the
+other, still-in-progress session's files; not touched here, not caused
+here, and reproduce identically on the committed HEAD with nothing of mine
+applied. `tsc --noEmit` clean, `eslint src netlify` clean.
+
+**Deliberately left out:** no change to server-side auth or the zod
+schemas (`.loose()` already passes `coordinator` through unchanged, per the
+client-side-trust-model instruction); no coordinator awareness added to
+board column permissions (`PermissionsModal`/`columnPerms` — out of scope,
+mapped to `member` as noted above); no skeleton change (Extra Work has no
+loading-skeleton state tied to role, and `UsersTab`'s existing skeleton
+table shape is unaffected by the role select swap). **Not deployed.**
