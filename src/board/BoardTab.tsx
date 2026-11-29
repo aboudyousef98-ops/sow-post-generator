@@ -1896,6 +1896,8 @@ export default function BoardTab({
             isUnratedInstallSoon(p, installByProject.get(p.id) ?? null, today)
           : true,
       )
+      // "Redesign: Confirmed" (Aboud 2026-11-29) — the bot-set field only.
+      .filter((p) => (filters.redesignConfirmed ? p.redesign === 'confirmed' : true))
       .sort((a, b) => b.position - a.position);
   }, [board.projects, filters, me, installByProject, today, cancelledIds]);
 
@@ -2224,6 +2226,34 @@ export default function BoardTab({
                 </button>
               );
             })()}
+            {/* Redesign chip (Aboud 2026-11-29) — bot-set only, no UI control
+                to set it by hand. Orange fill for Confirmed, grey outline for
+                Possible; note + Slack link reveal on hover/focus. */}
+            {row.original.redesign ? (
+              <span className="board-redesign-wrap" tabIndex={0}>
+                <span
+                  className={`board-redesign-chip ${row.original.redesign}`}
+                  title={row.original.redesignNote || 'Redesign flagged'}
+                >
+                  Redesign
+                </span>
+                {(row.original.redesignNote || row.original.redesignSource) && (
+                  <span className="board-redesign-pop" role="note">
+                    {row.original.redesignNote && <span>{row.original.redesignNote}</span>}
+                    {row.original.redesignSource && (
+                      <a
+                        className="link-btn-ro"
+                        href={row.original.redesignSource}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        Slack ↗
+                      </a>
+                    )}
+                  </span>
+                )}
+              </span>
+            ) : null}
             <RowMenu
               project={row.original}
               isAdmin={isAdmin}
@@ -2810,6 +2840,14 @@ export default function BoardTab({
             onClick={() => setFilters({ ...filters, hideCancelled: !filters.hideCancelled })}
           >
             Hide cancelled
+          </button>
+          <button
+            type="button"
+            className={`btn small secondary ${filters.redesignConfirmed ? 'board-filter-on' : ''}`}
+            title="Only projects with a confirmed redesign"
+            onClick={() => setFilters({ ...filters, redesignConfirmed: !filters.redesignConfirmed })}
+          >
+            Redesign: Confirmed
           </button>
           <span className={`board-date-range ${filters.dateFrom || filters.dateTo ? 'on' : ''}`}>
             <span className="muted">Designed</span>

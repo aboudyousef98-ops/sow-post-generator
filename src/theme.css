@@ -3361,6 +3361,56 @@ tr:hover .board-label-cell.empty {
   background: var(--dyn-yellow);
 }
 
+/* Redesign chip (Aboud 2026-11-29) — bot-set only, no board UI edit control.
+   Orange fill = Confirmed, grey outline = Possible. Note + Slack link reveal
+   in a small popover on hover/focus — a native `title` can't hold a link. */
+.board-redesign-wrap {
+  position: relative;
+  display: inline-block;
+  margin-inline-start: 4px;
+}
+.board-redesign-chip {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+  cursor: default;
+}
+.board-redesign-chip.confirmed {
+  background: var(--dyn-orange);
+  color: #fff;
+}
+.board-redesign-chip.possible {
+  background: none;
+  border: 1px solid var(--dyn-border);
+  color: var(--dyn-muted);
+}
+.board-redesign-pop {
+  display: none;
+  position: absolute;
+  top: 100%;
+  inset-inline-start: 0;
+  z-index: 5;
+  margin-top: 4px;
+  min-width: 200px;
+  max-width: 280px;
+  padding: 8px 10px;
+  border-radius: var(--radius-input);
+  border: 1px solid var(--dyn-border);
+  background: #fff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+  font-size: 12.5px;
+  color: var(--dyn-text);
+  white-space: normal;
+}
+.board-redesign-wrap:hover .board-redesign-pop,
+.board-redesign-wrap:focus .board-redesign-pop,
+.board-redesign-wrap:focus-within .board-redesign-pop {
+  display: block;
+}
+
 /* Slack requests inside the Updates panel. */
 .upd-req-block {
   display: flex;

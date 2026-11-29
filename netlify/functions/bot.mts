@@ -104,6 +104,10 @@ const FIELD_COLUMN: Record<string, string> = {
   coordinator: 'coordinator',
   rating: 'rating',
 };
+// `redesign`/`redesignNote`/`redesignSource` (Aboud 2026-11-29) have no entry
+// here either, but for the opposite reason to `installFeedback` below: there
+// is no board UI column for them to restrict in the first place — the field
+// is bot-written only, with no human editor to scope against.
 // `installFeedback` is deliberately NOT a board-project field and has no
 // entry here, no PATCH route, and no body handling anywhere in this file
 // (2026-11-27, SOW Bot's own request: block the bot specifically, not just
@@ -281,6 +285,7 @@ async function getBoard(store: Store, url: URL): Promise<Response> {
   const section = url.searchParams.get('section');
   const status = url.searchParams.get('status');
   const coordinator = url.searchParams.get('coordinator');
+  const redesign = url.searchParams.get('redesign');
 
   // Always computed from the WHOLE board (never the filtered rows below), so
   // a `?status=`/`?coordinator=` query never skews someone else's load number.
@@ -291,7 +296,8 @@ async function getBoard(store: Store, url: URL): Promise<Response> {
     .map((p) => serializeRow(p, labels, activity, linkFromRecords(records, p.id), now, loads.get((p.coordinator ?? '').trim())))
     .filter((r) => (section ? r.section === section : true))
     .filter((r) => (status ? (r.status ?? '').toLowerCase() === status.toLowerCase() : true))
-    .filter((r) => (coordinator ? r.coordinator.toLowerCase() === coordinator.toLowerCase() : true));
+    .filter((r) => (coordinator ? r.coordinator.toLowerCase() === coordinator.toLowerCase() : true))
+    .filter((r) => (redesign ? r.redesign === redesign.toLowerCase() : true));
 
   return jsonResponse(200, { projects: rows }, undefined);
 }
@@ -461,6 +467,17 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
     patch.rating = body.stars;
   }
   if (body.stars === null) patch.rating = null;
+  if (typeof body.redesign === 'string') {
+    if (body.redesign !== 'confirmed' && body.redesign !== 'possible') {
+      return err(400, 'redesign must be "confirmed" or "possible"');
+    }
+    patch.redesign = body.redesign;
+  }
+  if (body.redesign === null) patch.redesign = undefined; // clears it — absent means "none"
+  if (typeof body.redesignNote === 'string') patch.redesignNote = body.redesignNote.trim();
+  if (body.redesignNote === null) patch.redesignNote = undefined;
+  if (typeof body.redesignSource === 'string') patch.redesignSource = body.redesignSource.trim();
+  if (body.redesignSource === null) patch.redesignSource = undefined;
   if (Object.keys(patch).length === 0) return err(400, 'nothing to change');
 
   // Permission check — members are scoped by columnPerms, admins pass.
@@ -492,7 +509,17 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
     return jsonResponse(200, { project: noopRow, batchId, noop: true }, undefined);
   }
 
-  const after: Project = { ...before, ...patch, updatedAt: now, updatedBy: who.displayName };
+  // Server-stamped, never client-supplied — same "don't trust the caller's
+  // clock" rule as `updatedAt` itself. Kept OUT of `patch`/`changes` so the
+  // /changes log shows only the real redesign fields, not a timestamp diff.
+  const touchesRedesign = 'redesign' in changes || 'redesignNote' in changes || 'redesignSource' in changes;
+  const after: Project = {
+    ...before,
+    ...patch,
+    updatedAt: now,
+    updatedBy: who.displayName,
+    ...(touchesRedesign ? { redesignUpdatedAt: now } : {}),
+  };
   const activity: Activity = { id: uuid(), projectId: id, actor: who.displayName, action: 'update', changes, batchId, source: 'api', at: now };
 
   const merged = await applyToBoard(store, { projects: [after as never], activity: [activity as never] });

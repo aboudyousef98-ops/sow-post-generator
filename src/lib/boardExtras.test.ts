@@ -166,6 +166,7 @@ describe('anyFilterActive (item 10)', () => {
     expect(anyFilterActive({ ...NO_FILTERS, coordinators: ['Anas'] })).toBe(true);
     expect(anyFilterActive({ ...NO_FILTERS, unratedInstallSoon: true })).toBe(true);
     expect(anyFilterActive({ ...NO_FILTERS, hideCancelled: true })).toBe(true);
+    expect(anyFilterActive({ ...NO_FILTERS, redesignConfirmed: true })).toBe(true);
     expect(anyFilterActive({ ...NO_FILTERS, search: '  ' })).toBe(false); // blank search is not a filter
   });
 });

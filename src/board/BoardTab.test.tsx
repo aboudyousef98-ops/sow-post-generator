@@ -2034,3 +2034,65 @@ describe('"Run SOW Bot" toolbar button (Aboud / SOW Bot, 2026-11-27)', () => {
     expect(screen.queryByRole('button', { name: 'Run SOW Bot' })).toBeNull();
   });
 });
+
+describe('Redesign chip + filter (Aboud 2026-11-29)', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    toasts.length = 0;
+    opened.length = 0;
+    vi.stubGlobal('ResizeObserver', RO);
+  });
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  const withRedesign = (): BoardState => {
+    const b = emptyBoard();
+    b.projects = [
+      {
+        ...boardProject('Confirmed Row', 'p-confirmed'),
+        redesign: 'confirmed',
+        redesignNote: 'Panel count dropped from 24 to 18',
+        redesignSource: 'https://workspace.slack.com/archives/C1/p1',
+      },
+      { ...boardProject('Possible Row', 'p-possible'), redesign: 'possible' },
+      { ...boardProject('Plain Row', 'p-plain') },
+    ];
+    return b;
+  };
+
+  it('shows the chip only on flagged rows, orange-filled for Confirmed, outlined for Possible', () => {
+    render(<Harness initial={withRedesign()} />);
+    const chips = screen.getAllByText('Redesign');
+    expect(chips).toHaveLength(2);
+    expect(chips.some((c) => c.className.includes('confirmed'))).toBe(true);
+    expect(chips.some((c) => c.className.includes('possible'))).toBe(true);
+    // The plain row's cell has no chip at all.
+    const plainCell = document.querySelector('tr[data-project-id="p-plain"] .board-name-wrap');
+    expect(plainCell?.textContent).not.toMatch(/Redesign/);
+  });
+
+  it('surfaces the note and a Slack link for hover/focus', () => {
+    render(<Harness initial={withRedesign()} />);
+    expect(screen.getByText('Panel count dropped from 24 to 18')).toBeTruthy();
+    const link = screen.getByRole('link', { name: 'Slack ↗' }) as HTMLAnchorElement;
+    expect(link.href).toBe('https://workspace.slack.com/archives/C1/p1');
+  });
+
+  it('"Redesign: Confirmed" filter narrows the board to only confirmed rows', () => {
+    render(<Harness initial={withRedesign()} />);
+    const rowIds = () =>
+      [...document.querySelectorAll<HTMLElement>('.board-table-main tbody tr[data-project-id]')].map((r) =>
+        r.getAttribute('data-project-id'),
+      );
+    expect(rowIds()).toEqual(expect.arrayContaining(['p-confirmed', 'p-possible', 'p-plain']));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Redesign: Confirmed' }));
+    expect(rowIds()).toEqual(['p-confirmed']);
+
+    // Toggling back off restores every row.
+    fireEvent.click(screen.getByRole('button', { name: 'Redesign: Confirmed' }));
+    expect(rowIds()).toEqual(expect.arrayContaining(['p-confirmed', 'p-possible', 'p-plain']));
+  });
+});

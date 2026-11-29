@@ -255,3 +255,74 @@ describe('GET /projects/:id — install feedback', () => {
     expect(records[0].installFeedback.outcome).toBe('as-designed');
   });
 });
+
+// Redesign field (Aboud 2026-11-29) — bot-set only, no board UI control.
+describe('PATCH /projects/:id — Redesign fields', () => {
+  it('sets redesign/redesignNote/redesignSource, stamps redesignUpdatedAt, logs the change', async () => {
+    const res = await patch('/projects/p1', {
+      redesign: 'confirmed',
+      redesignNote: 'Panel count dropped from 24 to 18',
+      redesignSource: 'https://workspace.slack.com/archives/C1/p1',
+    });
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.project.redesign).toBe('confirmed');
+    expect(json.project.redesignNote).toBe('Panel count dropped from 24 to 18');
+    expect(json.project.redesignSource).toBe('https://workspace.slack.com/archives/C1/p1');
+
+    const board = (await store.get('board')) as {
+      projects: { id: string; redesignUpdatedAt?: string }[];
+      activity: { action: string; changes?: Record<string, unknown> }[];
+    };
+    const p = board.projects.find((x) => x.id === 'p1')!;
+    expect(typeof p.redesignUpdatedAt).toBe('string');
+
+    const entry = board.activity.find((a) => a.action === 'update');
+    expect(entry).toBeTruthy();
+    expect(entry!.changes).toHaveProperty('redesign');
+    expect(entry!.changes).toHaveProperty('redesignNote');
+    expect(entry!.changes).toHaveProperty('redesignSource');
+    // Server-stamped metadata, not a loggable field change on its own.
+    expect(entry!.changes).not.toHaveProperty('redesignUpdatedAt');
+  });
+
+  it('400s for an invalid redesign value', async () => {
+    const res = await patch('/projects/p1', { redesign: 'maybe' });
+    expect(res.status).toBe(400);
+  });
+
+  it('clears all three fields back to null with explicit nulls', async () => {
+    await patch('/projects/p1', { redesign: 'possible', redesignNote: 'temp', redesignSource: 'https://x' });
+    const res = await patch('/projects/p1', { redesign: null, redesignNote: null, redesignSource: null });
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.project.redesign).toBeNull();
+    expect(json.project.redesignNote).toBeNull();
+    expect(json.project.redesignSource).toBeNull();
+  });
+
+  it('does not stamp redesignUpdatedAt when patching an unrelated field', async () => {
+    const res = await patch('/projects/p1', { stars: 3 });
+    expect(res.status).toBe(200);
+    const board = (await store.get('board')) as { projects: { id: string; redesignUpdatedAt?: string }[] };
+    expect(board.projects.find((p) => p.id === 'p1')?.redesignUpdatedAt).toBeUndefined();
+  });
+
+  it('GET /board carries the fields, null when never set', async () => {
+    const res = await get('/board');
+    const json = await res.json();
+    const row = json.projects.find((r: { id: string }) => r.id === 'p1');
+    expect(row.redesign).toBeNull();
+    expect(row.redesignNote).toBeNull();
+    expect(row.redesignSource).toBeNull();
+    expect(row.redesignUpdatedAt).toBeNull();
+  });
+
+  it('GET /board?redesign=confirmed filters to only confirmed rows', async () => {
+    await patch('/projects/p1', { redesign: 'confirmed' });
+    const confirmedRes = await get('/board?redesign=confirmed');
+    expect((await confirmedRes.json()).projects.map((r: { id: string }) => r.id)).toEqual(['p1']);
+    const possibleRes = await get('/board?redesign=possible');
+    expect((await possibleRes.json()).projects).toEqual([]);
+  });
+});

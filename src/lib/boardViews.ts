@@ -41,6 +41,8 @@ export interface Filters {
    * Default off.
    */
   hideCancelled: boolean;
+  /** Only rows with `redesign === 'confirmed'` (Aboud 2026-11-29). */
+  redesignConfirmed: boolean;
 }
 
 export const NO_FILTERS: Filters = {
@@ -55,6 +57,7 @@ export const NO_FILTERS: Filters = {
   staleOnly: false,
   unratedInstallSoon: false,
   hideCancelled: false,
+  redesignConfirmed: false,
 };
 
 /** True when any filter is narrowing the board — drives the "Filter on" chip. */
@@ -66,6 +69,7 @@ export function anyFilterActive(f: Filters): boolean {
     f.staleOnly ||
     f.unratedInstallSoon ||
     f.hideCancelled ||
+    f.redesignConfirmed ||
     f.dateFrom !== '' ||
     f.dateTo !== '' ||
     f.coordinators.length > 0 ||
@@ -494,6 +498,7 @@ export function isPresetActive(filters: Filters, preset: ViewPreset): boolean {
     filters.staleOnly === target.staleOnly &&
     filters.unratedInstallSoon === target.unratedInstallSoon &&
     filters.hideCancelled === target.hideCancelled &&
+    filters.redesignConfirmed === target.redesignConfirmed &&
     filters.dateFrom === target.dateFrom &&
     filters.dateTo === target.dateTo &&
     same(filters.coordinators, target.coordinators) &&

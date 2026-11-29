@@ -127,6 +127,95 @@ describe('botBoard — serializeRow & records join', () => {
   });
 });
 
+describe('botBoard — serializeRow carries the Redesign fields (Aboud 2026-11-29)', () => {
+  it('nulls every field when redesign was never set', () => {
+    const p: Project = { id: 'p1', name: 'Row', statusId: 'status-working' };
+    const row = serializeRow(p, labels, [], { installDate: null, address: null }, '2026-11-29');
+    expect(row.redesign).toBeNull();
+    expect(row.redesignNote).toBeNull();
+    expect(row.redesignSource).toBeNull();
+    expect(row.redesignUpdatedAt).toBeNull();
+  });
+
+  it('carries confirmed/possible plus note, source and the stamp through', () => {
+    const p: Project = {
+      id: 'p1',
+      name: 'Row',
+      statusId: 'status-working',
+      redesign: 'confirmed',
+      redesignNote: 'Panel count dropped from 24 to 18',
+      redesignSource: 'https://workspace.slack.com/archives/C1/p1',
+      redesignUpdatedAt: '2026-11-29T00:00:00.000Z',
+    };
+    const row = serializeRow(p, labels, [], { installDate: null, address: null }, '2026-11-29');
+    expect(row.redesign).toBe('confirmed');
+    expect(row.redesignNote).toBe('Panel count dropped from 24 to 18');
+    expect(row.redesignSource).toBe('https://workspace.slack.com/archives/C1/p1');
+    expect(row.redesignUpdatedAt).toBe('2026-11-29T00:00:00.000Z');
+  });
+});
+
+describe('botBoard — reverseFromActivity restores Redesign fields', () => {
+  it('restores redesign/redesignNote/redesignSource from a logged change', () => {
+    const p: Project = {
+      id: 'p1',
+      name: 'Row',
+      statusId: 'status-working',
+      redesign: 'confirmed',
+      redesignNote: 'New note',
+      redesignSource: 'https://workspace.slack.com/archives/C1/new',
+    };
+    // Logged "new" values match the CURRENT stored values exactly (the real
+    // contract: whatever displayValue() wrote when the patch landed) — no
+    // conflict, every field reverts to its "old" value.
+    const entry: Activity = {
+      id: 'a1',
+      projectId: 'p1',
+      action: 'update',
+      changes: {
+        redesign: { old: '—', new: 'confirmed' },
+        redesignNote: { old: '—', new: 'New note' },
+        redesignSource: { old: '—', new: 'https://workspace.slack.com/archives/C1/new' },
+      },
+      at: '2026-11-29T00:00:00.000Z',
+    };
+    const { patch, conflicts } = reverseFromActivity(entry, p, labels);
+    expect(conflicts).toEqual([]);
+    // "old" was the dash (field was absent before) → reverts to undefined.
+    expect(patch.redesign).toBeUndefined();
+    expect(patch.redesignNote).toBeUndefined();
+    expect(patch.redesignSource).toBeUndefined();
+  });
+
+  it('reverts to a prior non-dash value when the log says so', () => {
+    const p: Project = { id: 'p1', name: 'Row', statusId: 'status-working', redesignNote: 'Updated note' };
+    const entry: Activity = {
+      id: 'a1',
+      projectId: 'p1',
+      action: 'update',
+      changes: { redesignNote: { old: 'Original note', new: 'Updated note' } },
+      at: '2026-11-29T00:00:00.000Z',
+    };
+    const { patch, conflicts } = reverseFromActivity(entry, p, labels);
+    expect(conflicts).toEqual([]);
+    expect(patch.redesignNote).toBe('Original note');
+  });
+
+  it('flags a conflict when the project changed since the logged entry', () => {
+    const p: Project = { id: 'p1', name: 'Row', statusId: 'status-working', redesignNote: 'Someone else edited this' };
+    const entry: Activity = {
+      id: 'a1',
+      projectId: 'p1',
+      action: 'update',
+      changes: { redesignNote: { old: '—', new: 'The value this entry logged' } },
+      at: '2026-11-29T00:00:00.000Z',
+    };
+    const { patch, conflicts } = reverseFromActivity(entry, p, labels);
+    expect(conflicts).toEqual(['redesignNote']);
+    expect(patch.redesignNote).toBeUndefined();
+  });
+});
+
 describe('botBoard — agingState (mirror of src/lib/boardViews.agingState)', () => {
   it('overdue wins when the install date has passed, even if also stale', () => {
     const p: Project = { id: 'p1', name: 'X', updatedAt: '2026-10-01T00:00:00.000Z' };

@@ -135,6 +135,21 @@ export interface BoardProject {
   sfNotes?: SfNotes;
   /** When sfNotes was last mirrored — the banner's "as of" line. */
   sfNotesAt?: string;
+  /**
+   * Likely/confirmed scope change surfaced after design was already underway
+   * (Aboud 2026-11-29) — a board chip, so the team notices before acting on
+   * stale assumptions. OPTIONAL, same no-migration contract as `sourceUrl`:
+   * absent means "none". Set EXCLUSIVELY via the bot API's
+   * `PATCH /api/bot/v1/projects/:id` — there is no board UI control to set
+   * it by hand, by design.
+   */
+  redesign?: 'confirmed' | 'possible';
+  /** What changed — bot-authored, shown on the chip's hover. */
+  redesignNote?: string;
+  /** Slack permalink backing the note — bot-authored, shown as a link on hover. */
+  redesignSource?: string;
+  /** Server-stamped whenever any field above changes. */
+  redesignUpdatedAt?: string;
   archivedAt?: string;
   /** Admin "Delete permanently" tombstone — hidden everywhere, wins merges. */
   deletedAt?: string;

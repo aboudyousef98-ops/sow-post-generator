@@ -31,6 +31,18 @@ export interface Project {
   position?: number;
   sourceUrl?: string;
   requestedBy?: string;
+  /**
+   * Likely/confirmed scope change surfaced after design was already underway
+   * (Aboud 2026-11-29) — absent means "none". Set exclusively via
+   * `PATCH /projects/:id`; there is no board UI control for it.
+   */
+  redesign?: 'confirmed' | 'possible';
+  /** What changed — free text, shown on the board chip's hover. */
+  redesignNote?: string;
+  /** Slack permalink backing the note. */
+  redesignSource?: string;
+  /** Server-stamped whenever `redesign`/`redesignNote`/`redesignSource` changes. */
+  redesignUpdatedAt?: string;
   createdAt?: string;
   createdBy?: string;
   updatedAt?: string;
@@ -328,6 +340,10 @@ export interface BoardRow {
   requestedBy: string | null;
   lastUpdatedBy: string | null;
   lastUpdatedAt: string | null;
+  redesign: 'confirmed' | 'possible' | null;
+  redesignNote: string | null;
+  redesignSource: string | null;
+  redesignUpdatedAt: string | null;
 }
 
 export function serializeRow(
@@ -369,6 +385,10 @@ export function serializeRow(
     requestedBy: p.requestedBy ?? null,
     lastUpdatedBy: p.updatedBy ?? null,
     lastUpdatedAt: p.updatedAt ?? null,
+    redesign: (p.redesign as 'confirmed' | 'possible' | undefined) ?? null,
+    redesignNote: p.redesignNote ?? null,
+    redesignSource: p.redesignSource ?? null,
+    redesignUpdatedAt: p.redesignUpdatedAt ?? null,
   };
 }
 
@@ -453,6 +473,7 @@ function resolveOld(key: string, display: string, labels: Label[]): { value: unk
   }
   if (key === 'coordinator' || key === 'reviewer') return { value: display === DASH ? '' : display };
   if (key === 'name' || key === 'requestedBy' || key === 'sourceUrl') return { value: display === DASH ? '' : display };
+  if (key === 'redesign' || key === 'redesignNote' || key === 'redesignSource') return { value: display === DASH ? undefined : display };
   if (key === 'designedDate') return { value: display === DASH ? null : display };
   return undefined;
 }
