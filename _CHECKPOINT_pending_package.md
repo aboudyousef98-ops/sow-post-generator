@@ -1951,3 +1951,58 @@ real env vars were injected, not local placeholders) and contains the
   needed. A password-hash calculator HTML tool was left on his Desktop
   (`sowpost-test-password-tool.html`) if he wants to fix it later — runs
   entirely client-side, never touches or transmits credential data.
+
+---
+
+## 2026-11-29 — Redesign field ✅ done, tested — PENDING (commit `91ebbe8`)
+
+**Ask:** flag a likely/confirmed scope change after design was already
+underway — `redesign: 'confirmed' | 'possible'` plus `redesignNote`,
+`redesignSource` (a Slack permalink), `redesignUpdatedAt`. A board chip,
+a filter, and bot-API read/write with logging. Built and tested on
+sowpost-test only, per his explicit instruction — **not deployed**.
+
+**Bot-set only, deliberately.** There is no board UI control to set this by
+hand — only `PATCH /api/bot/v1/projects/:id` can. `redesignUpdatedAt` is
+server-stamped (never client-supplied, same rule as `updatedAt` itself) and
+kept OUT of the `/changes` diff on purpose, so the activity log shows the
+real field changes (`redesign`, `redesignNote`, `redesignSource`) rather
+than a redundant timestamp entry. All three optional fields follow the
+established no-migration contract — absent means "none," same as
+`sourceUrl`/`requestedBy`.
+
+**Bot API** (`netlify/functions/bot.mts`, `lib/botBoard.ts`): PATCH validates
+`redesign` is exactly `'confirmed'`/`'possible'` (400 otherwise), accepts
+`null` on any of the three to clear it. `GET /board` and `GET /projects/:id`
+both return the fields (null when unset); `GET /board?redesign=confirmed`
+filters server-side. `reverseFromActivity` can revert all three fields
+(conflict-safe, same rule as every other reversible field) — exercised in
+tests, not left as a silent gap.
+
+**Board UI** (`BoardTab.tsx`, `theme.css`): a chip beside the project name —
+orange fill for Confirmed, grey outline for Possible — with the note and a
+destination-labeled "Slack ↗" link (reusing the existing `.link-btn-ro`
+class, not inventing a second link style) revealed in a small popover on
+hover/focus, since a native `title` attribute can't hold a clickable link.
+A "Redesign: Confirmed" toolbar toggle, same pattern as the existing
+"Hide cancelled"/"Unrated + install soon" filters.
+
+**Tests:** 4 new in `netlify/functions/lib/bot.test.ts` (set + stamp + log,
+400 on bad value, clear-with-null, the unrelated-field-doesn't-stamp guard,
+the board filter), 4 new in `botBoard.test.ts` (serializeRow carries the
+fields, 3 covering `reverseFromActivity` incl. a real conflict case), 1 in
+`boardExtras.test.ts` (`anyFilterActive`), 3 new in `BoardTab.test.tsx`
+(chip renders only on flagged rows with the right class, note+link surface,
+the toolbar filter narrows the table and un-narrows on toggle-off).
+
+Full gate green: **96 files / 1762 tests**, `tsc --noEmit` clean,
+`eslint src netlify --max-warnings 0` clean, `vite build` clean. Visual
+check in a live browser was attempted via a throwaway static HTML preview
+(same approach used for the SOW Bot card earlier) but the local static
+server I tried to spin up for it failed to bind — **the chip's actual pixel
+appearance has NOT been eyeballed**, only verified through component tests
+asserting the exact classes/text/link href render. Worth a quick look on
+`sowpost-test` before calling this fully done.
+
+**Still open:** no "both sites" ambiguity here (single-site, same as
+run-sow-bot); nothing else outstanding.
