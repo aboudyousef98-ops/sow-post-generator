@@ -39,6 +39,9 @@ vi.mock('./store', () => ({
   getSowpostStoreStrong: () => store,
 }));
 
+const sendWebhookMock = vi.fn();
+vi.mock('./webhook', () => ({ sendWebhook: (...args: unknown[]) => sendWebhookMock(...args) }));
+
 const SITE = 'https://sow-post-generator.netlify.app';
 const BOT_TOKEN = generateTokenValue();
 const HUMAN_TOKEN = generateTokenValue();
@@ -91,7 +94,20 @@ function get(path: string, token = BOT_TOKEN) {
   return handler(new Request(`${SITE}/api/bot/v1${path}`, { headers: { Authorization: `Bearer ${token}` } }));
 }
 
-beforeEach(() => seed());
+function post(path: string, body: unknown, token = BOT_TOKEN) {
+  return handler(
+    new Request(`${SITE}/api/bot/v1${path}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  );
+}
+
+beforeEach(() => {
+  seed();
+  sendWebhookMock.mockReset();
+});
 
 describe('PATCH /projects/:id/updates/:updateId', () => {
   it('edits the bot\'s own update: 200, text changed, editedAt/editedBy set', async () => {
@@ -464,5 +480,47 @@ describe('PATCH /projects/:id — Redesign refinement (2026-11-30)', () => {
     await store.setJSON('board', board);
     const res = await get('/board');
     expect((await res.json()).projects.find((r: { id: string }) => r.id === 'p1').redesignStale).toBe(true);
+  });
+});
+
+// Webhook payload shapes (SOW Bot, 2026-11-30) — SOW Bot is writing its
+// routine against these; project.status_changed must be the SAME light
+// shape whether the BOT or a human (board.mts) changed the status.
+describe('outgoing webhook payload shapes', () => {
+  it('project.status_changed: {project: {id, name, status}, from, to, actor} — no full row', async () => {
+    // The shared seed() has no labels — add one so a real status PATCH (not
+    // just a direct statusId poke) can resolve and actually fire.
+    const board = (await store.get('board')) as { labels: unknown[] };
+    board.labels = [{ id: 'status-review', columnKey: 'status', name: 'Installation Review' }];
+    await store.setJSON('board', board);
+
+    const res = await patch('/projects/p1', { status: 'Installation Review' });
+    expect(res.status).toBe(200);
+    expect(sendWebhookMock).toHaveBeenCalledTimes(1);
+    expect(sendWebhookMock).toHaveBeenCalledWith(
+      store,
+      'project.status_changed',
+      {
+        project: { id: 'p1', name: 'Test Project', status: 'Installation Review' },
+        from: null,
+        to: 'Installation Review',
+        actor: 'SOW Bot - Aboud',
+      },
+    );
+  });
+
+  it('project.created: the full board row, including id/name/section/status', async () => {
+    const res = await post('/projects', { name: 'Webhook Shape Test' });
+    expect(res.status).toBe(201);
+    expect(sendWebhookMock).toHaveBeenCalledTimes(1);
+    const [, event, data] = sendWebhookMock.mock.calls[0] as [unknown, string, Record<string, unknown>];
+    expect(event).toBe('project.created');
+    expect(data).toMatchObject({ name: 'Webhook Shape Test', section: 'active' });
+    expect(typeof data.id).toBe('string');
+  });
+
+  it('a PATCH that does not touch status never fires project.status_changed', async () => {
+    await patch('/projects/p1', { stars: 4 });
+    expect(sendWebhookMock).not.toHaveBeenCalled();
   });
 });

@@ -579,7 +579,19 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
   const records = ((await store.get('records', { type: 'json' })) as Parameters<typeof linkFromRecords>[0] | null) ?? [];
   const loads = coordinatorLoads(merged.projects as unknown as Project[], labels);
   const row = serializeRow(after, labels, merged.activity as unknown as Activity[], linkFromRecords(records, id), now, loads.get((after.coordinator ?? '').trim()));
-  if ('statusId' in patch) await sendWebhook(store, 'project.status_changed', { project: row, from: labelName(labels, before.statusId), to: row.status });
+  // Light, consistent shape — SAME as board.mts's human-edit path (SOW Bot,
+  // 2026-11-30): {id, name, status} only, not the full row. SOW Bot fetches
+  // full project details itself via GET /projects/:id if it decides to act;
+  // the event's job is just "this one project's status changed," not a
+  // full data dump.
+  if ('statusId' in patch) {
+    await sendWebhook(store, 'project.status_changed', {
+      project: { id: after.id, name: after.name, status: row.status },
+      from: labelName(labels, before.statusId),
+      to: row.status,
+      actor: who.displayName,
+    });
+  }
   console.log(JSON.stringify({ at: now, endpoint: 'bot', op: 'patch', id: id.slice(0, 8), by: who.username, batchId: batchId.slice(0, 8) }));
   return jsonResponse(200, { project: row, batchId }, undefined);
 }
