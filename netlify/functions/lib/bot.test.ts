@@ -326,3 +326,117 @@ describe('PATCH /projects/:id — Redesign fields', () => {
     expect((await possibleRes.json()).projects).toEqual([]);
   });
 });
+
+// Expanded Redesign fields (Aboud 2026-11-30): types, driver, waiting-on,
+// HCO signed, conflict marker, and the append-only history.
+describe('PATCH /projects/:id — Redesign refinement (2026-11-30)', () => {
+  it('sets redesignTypes, deduped, and 400s on an unknown type', async () => {
+    const res = await patch('/projects/p1', {
+      redesignTypes: ['Battery move', 'Battery move', 'Panel add/remove'],
+    });
+    expect(res.status).toBe(200);
+    expect((await res.json()).project.redesignTypes).toEqual(['Battery move', 'Panel add/remove']);
+
+    const bad = await patch('/projects/p1', { redesignTypes: ['Not a real type'] });
+    expect(bad.status).toBe(400);
+  });
+
+  it('validates redesignDriver, redesignWaitingOn, redesignHcoSigned against their enums', async () => {
+    expect((await patch('/projects/p1', { redesignDriver: 'weather' })).status).toBe(400);
+    expect((await patch('/projects/p1', { redesignDriver: 'AHJ' })).status).toBe(200);
+    expect((await patch('/projects/p1', { redesignWaitingOn: 'inspector' })).status).toBe(400);
+    expect((await patch('/projects/p1', { redesignWaitingOn: 'Solrite' })).status).toBe(200);
+    expect((await patch('/projects/p1', { redesignHcoSigned: 'maybe' })).status).toBe(400);
+    expect((await patch('/projects/p1', { redesignHcoSigned: 'not-seen' })).status).toBe(200);
+  });
+
+  it('sets redesignConflict as free text, shown separately from the main fields', async () => {
+    const res = await patch('/projects/p1', { redesignConflict: 'Designer says battery stays put, bot said moved' });
+    expect(res.status).toBe(200);
+    expect((await res.json()).project.redesignConflict).toBe('Designer says battery stays put, bot said moved');
+  });
+
+  it('clears redesignTypes/Driver/WaitingOn/HcoSigned/Conflict with explicit nulls', async () => {
+    await patch('/projects/p1', {
+      redesignTypes: ['HCO only'],
+      redesignDriver: 'homeowner',
+      redesignWaitingOn: 'designer',
+      redesignHcoSigned: 'no',
+      redesignConflict: 'temp',
+    });
+    const res = await patch('/projects/p1', {
+      redesignTypes: null,
+      redesignDriver: null,
+      redesignWaitingOn: null,
+      redesignHcoSigned: null,
+      redesignConflict: null,
+    });
+    const json = await res.json();
+    expect(json.project.redesignTypes).toEqual([]);
+    expect(json.project.redesignDriver).toBeNull();
+    expect(json.project.redesignWaitingOn).toBeNull();
+    expect(json.project.redesignHcoSigned).toBeNull();
+    expect(json.project.redesignConflict).toBeNull();
+  });
+
+  it('appends one redesignHistory entry per redesign-touching PATCH, value/note/source only', async () => {
+    await patch('/projects/p1', { redesign: 'possible', redesignNote: 'First pass' });
+    await patch('/projects/p1', { redesignDriver: 'site' }); // touches redesign namespace, no value/note change
+    const res = await patch('/projects/p1', { redesign: 'confirmed', redesignNote: 'Confirmed with CLR' });
+    expect(res.status).toBe(200);
+
+    const board = (await store.get('board')) as {
+      projects: { id: string; redesignHistory?: { value: string | null; note: string | null; by: string }[] }[];
+    };
+    const history = board.projects.find((p) => p.id === 'p1')!.redesignHistory!;
+    expect(history).toHaveLength(3);
+    expect(history[0]).toMatchObject({ value: 'possible', note: 'First pass' });
+    expect(history[1]).toMatchObject({ value: 'possible', note: 'First pass' }); // driver-only patch snapshots the unchanged value/note
+    expect(history[2]).toMatchObject({ value: 'confirmed', note: 'Confirmed with CLR' });
+    expect(history.every((h) => h.by === 'SOW Bot - Aboud')).toBe(true);
+
+    // An unrelated field (stars) must NOT append to history.
+    await patch('/projects/p1', { stars: 2 });
+    const board2 = (await store.get('board')) as { projects: { id: string; redesignHistory?: unknown[] }[] };
+    expect(board2.projects.find((p) => p.id === 'p1')!.redesignHistory).toHaveLength(3);
+  });
+
+  it('caps redesignHistory at 50 entries, dropping the oldest', async () => {
+    for (let i = 0; i < 52; i++) {
+      await patch('/projects/p1', { redesignNote: `note ${i}` });
+    }
+    const board = (await store.get('board')) as { projects: { id: string; redesignHistory?: { note: string | null }[] }[] };
+    const history = board.projects.find((p) => p.id === 'p1')!.redesignHistory!;
+    expect(history).toHaveLength(50);
+    expect(history[0].note).toBe('note 2'); // the oldest 2 of 52 fell off
+    expect(history[49].note).toBe('note 51');
+  });
+
+  it('GET /projects/:id returns the full redesignHistory array; GET /board returns only the count', async () => {
+    await patch('/projects/p1', { redesign: 'possible', redesignNote: 'a' });
+    await patch('/projects/p1', { redesign: 'confirmed', redesignNote: 'b' });
+
+    const single = await get('/projects/p1');
+    const singleJson = await single.json();
+    expect(singleJson.redesignHistory).toHaveLength(2);
+
+    const board = await get('/board');
+    const row = (await board.json()).projects.find((r: { id: string }) => r.id === 'p1');
+    expect(row.redesignHistoryCount).toBe(2);
+    expect(row.redesignHistory).toBeUndefined();
+  });
+
+  it('GET /board carries redesignStale — only Possible rows untouched 7+ days', async () => {
+    const stale = await get('/board');
+    expect((await stale.json()).projects.find((r: { id: string }) => r.id === 'p1').redesignStale).toBe(false);
+    // Backdating redesignUpdatedAt directly in the store (test-only shortcut —
+    // the API itself always stamps "now", never a past date).
+    const board = (await store.get('board')) as { projects: { id: string; redesign?: string; redesignUpdatedAt?: string }[] };
+    const p = board.projects.find((x) => x.id === 'p1')!;
+    p.redesign = 'possible';
+    p.redesignUpdatedAt = '2020-01-01T00:00:00.000Z';
+    await store.setJSON('board', board);
+    const res = await get('/board');
+    expect((await res.json()).projects.find((r: { id: string }) => r.id === 'p1').redesignStale).toBe(true);
+  });
+});

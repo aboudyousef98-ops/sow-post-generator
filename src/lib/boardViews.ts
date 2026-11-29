@@ -43,6 +43,12 @@ export interface Filters {
   hideCancelled: boolean;
   /** Only rows with `redesign === 'confirmed'` (Aboud 2026-11-29). */
   redesignConfirmed: boolean;
+  /**
+   * Widens the `redesignConfirmed` filter to also show 'possible' rows
+   * (Aboud 2026-11-30). Inert on its own — only matters while
+   * `redesignConfirmed` is on, same as unchecking a sub-filter would be.
+   */
+  redesignIncludePossible: boolean;
 }
 
 export const NO_FILTERS: Filters = {
@@ -58,6 +64,7 @@ export const NO_FILTERS: Filters = {
   unratedInstallSoon: false,
   hideCancelled: false,
   redesignConfirmed: false,
+  redesignIncludePossible: false,
 };
 
 /** True when any filter is narrowing the board — drives the "Filter on" chip. */
@@ -70,6 +77,7 @@ export function anyFilterActive(f: Filters): boolean {
     f.unratedInstallSoon ||
     f.hideCancelled ||
     f.redesignConfirmed ||
+    f.redesignIncludePossible ||
     f.dateFrom !== '' ||
     f.dateTo !== '' ||
     f.coordinators.length > 0 ||
@@ -156,6 +164,24 @@ export function isUnratedInstallSoon(
   if (!installIso) return false;
   const d = daysSince(installIso, todayIso);
   return d <= 0 && d >= -withinDays;
+}
+
+// ---- Redesign staleness (Aboud 2026-11-30) -----------------------------------
+
+export const REDESIGN_STALE_DAYS = 7;
+
+/**
+ * A "Possible" redesign nobody has touched in `REDESIGN_STALE_DAYS` — dims the
+ * chip rather than hiding it, since it is still a live flag, just an aging
+ * one. Confirmed never goes stale (it is a settled fact, not a lead to chase).
+ */
+export function isRedesignStale(
+  project: Pick<BoardProject, 'redesign' | 'redesignUpdatedAt'>,
+  todayIso: string,
+  staleDays: number = REDESIGN_STALE_DAYS,
+): boolean {
+  if (project.redesign !== 'possible' || !project.redesignUpdatedAt) return false;
+  return daysSince(project.redesignUpdatedAt, todayIso) >= staleDays;
 }
 
 export function installSoonTitle(installIso: string | null, todayIso: string): string {
@@ -499,6 +525,7 @@ export function isPresetActive(filters: Filters, preset: ViewPreset): boolean {
     filters.unratedInstallSoon === target.unratedInstallSoon &&
     filters.hideCancelled === target.hideCancelled &&
     filters.redesignConfirmed === target.redesignConfirmed &&
+    filters.redesignIncludePossible === target.redesignIncludePossible &&
     filters.dateFrom === target.dateFrom &&
     filters.dateTo === target.dateTo &&
     same(filters.coordinators, target.coordinators) &&

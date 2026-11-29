@@ -8,6 +8,7 @@ import {
   daysInStatus,
   findSimilar,
   installFeedbackOf,
+  isRedesignStale,
   linkFromRecords,
   resolveLabelName,
   reverseFromActivity,
@@ -128,30 +129,70 @@ describe('botBoard — serializeRow & records join', () => {
 });
 
 describe('botBoard — serializeRow carries the Redesign fields (Aboud 2026-11-29)', () => {
-  it('nulls every field when redesign was never set', () => {
+  it('nulls/empties every field when redesign was never set', () => {
     const p: Project = { id: 'p1', name: 'Row', statusId: 'status-working' };
     const row = serializeRow(p, labels, [], { installDate: null, address: null }, '2026-11-29');
     expect(row.redesign).toBeNull();
+    expect(row.redesignTypes).toEqual([]);
+    expect(row.redesignDriver).toBeNull();
     expect(row.redesignNote).toBeNull();
     expect(row.redesignSource).toBeNull();
+    expect(row.redesignWaitingOn).toBeNull();
+    expect(row.redesignHcoSigned).toBeNull();
+    expect(row.redesignConflict).toBeNull();
+    expect(row.redesignHistoryCount).toBe(0);
     expect(row.redesignUpdatedAt).toBeNull();
+    expect(row.redesignStale).toBe(false);
   });
 
-  it('carries confirmed/possible plus note, source and the stamp through', () => {
+  it('carries every Redesign field through, including the history COUNT not the array', () => {
     const p: Project = {
       id: 'p1',
       name: 'Row',
       statusId: 'status-working',
       redesign: 'confirmed',
+      redesignTypes: ['Battery move', 'Panel add/remove'],
+      redesignDriver: 'homeowner',
       redesignNote: 'Panel count dropped from 24 to 18',
       redesignSource: 'https://workspace.slack.com/archives/C1/p1',
+      redesignWaitingOn: 'CLR',
+      redesignHcoSigned: 'yes',
+      redesignConflict: 'Designer says battery stays put',
+      redesignHistory: [
+        { value: 'possible', note: 'first note', source: null, at: '2026-11-28T00:00:00.000Z', by: 'SOW Bot - Aboud' },
+        { value: 'confirmed', note: 'Panel count dropped from 24 to 18', source: null, at: '2026-11-29T00:00:00.000Z', by: 'SOW Bot - Aboud' },
+      ],
       redesignUpdatedAt: '2026-11-29T00:00:00.000Z',
     };
     const row = serializeRow(p, labels, [], { installDate: null, address: null }, '2026-11-29');
     expect(row.redesign).toBe('confirmed');
+    expect(row.redesignTypes).toEqual(['Battery move', 'Panel add/remove']);
+    expect(row.redesignDriver).toBe('homeowner');
     expect(row.redesignNote).toBe('Panel count dropped from 24 to 18');
     expect(row.redesignSource).toBe('https://workspace.slack.com/archives/C1/p1');
+    expect(row.redesignWaitingOn).toBe('CLR');
+    expect(row.redesignHcoSigned).toBe('yes');
+    expect(row.redesignConflict).toBe('Designer says battery stays put');
+    expect(row.redesignHistoryCount).toBe(2);
+    expect((row as unknown as { redesignHistory?: unknown }).redesignHistory).toBeUndefined();
     expect(row.redesignUpdatedAt).toBe('2026-11-29T00:00:00.000Z');
+  });
+});
+
+describe('botBoard — isRedesignStale (Aboud 2026-11-30)', () => {
+  it('never flags Confirmed, regardless of age', () => {
+    const p: Project = { id: 'p1', name: 'Row', redesign: 'confirmed', redesignUpdatedAt: '2026-01-01T00:00:00.000Z' };
+    expect(isRedesignStale(p, '2026-11-30')).toBe(false);
+  });
+  it('flags Possible untouched for 7+ days, not before', () => {
+    const fresh: Project = { id: 'p1', name: 'Row', redesign: 'possible', redesignUpdatedAt: '2026-11-24T00:00:00.000Z' };
+    const old: Project = { id: 'p2', name: 'Row', redesign: 'possible', redesignUpdatedAt: '2026-11-23T00:00:00.000Z' };
+    expect(isRedesignStale(fresh, '2026-11-30')).toBe(false); // exactly 6 days
+    expect(isRedesignStale(old, '2026-11-30')).toBe(true); // exactly 7 days
+  });
+  it('is false with no redesignUpdatedAt at all', () => {
+    const p: Project = { id: 'p1', name: 'Row', redesign: 'possible' };
+    expect(isRedesignStale(p, '2026-11-30')).toBe(false);
   });
 });
 
@@ -213,6 +254,63 @@ describe('botBoard — reverseFromActivity restores Redesign fields', () => {
     const { patch, conflicts } = reverseFromActivity(entry, p, labels);
     expect(conflicts).toEqual(['redesignNote']);
     expect(patch.redesignNote).toBeUndefined();
+  });
+
+  it('restores redesignTypes (array) by re-splitting the logged display string', () => {
+    const p: Project = { id: 'p1', name: 'Row', redesignTypes: ['Battery move', 'Panel add/remove'] };
+    const entry: Activity = {
+      id: 'a1',
+      projectId: 'p1',
+      action: 'update',
+      changes: { redesignTypes: { old: 'Battery move', new: 'Battery move, Panel add/remove' } },
+      at: '2026-11-30T00:00:00.000Z',
+    };
+    const { patch, conflicts } = reverseFromActivity(entry, p, labels);
+    expect(conflicts).toEqual([]);
+    expect(patch.redesignTypes).toEqual(['Battery move']);
+  });
+
+  it('clears redesignTypes back to undefined when the logged old value was the dash', () => {
+    const p: Project = { id: 'p1', name: 'Row', redesignTypes: ['AHJ-driven'] };
+    const entry: Activity = {
+      id: 'a1',
+      projectId: 'p1',
+      action: 'update',
+      changes: { redesignTypes: { old: '—', new: 'AHJ-driven' } },
+      at: '2026-11-30T00:00:00.000Z',
+    };
+    const { patch, conflicts } = reverseFromActivity(entry, p, labels);
+    expect(conflicts).toEqual([]);
+    expect(patch.redesignTypes).toBeUndefined();
+  });
+
+  it('restores the newer enum fields — redesignDriver, redesignWaitingOn, redesignHcoSigned, redesignConflict', () => {
+    const p: Project = {
+      id: 'p1',
+      name: 'Row',
+      redesignDriver: 'site',
+      redesignWaitingOn: 'AHJ',
+      redesignHcoSigned: 'yes',
+      redesignConflict: 'Designer says battery stays put',
+    };
+    const entry: Activity = {
+      id: 'a1',
+      projectId: 'p1',
+      action: 'update',
+      changes: {
+        redesignDriver: { old: 'homeowner', new: 'site' },
+        redesignWaitingOn: { old: '—', new: 'AHJ' },
+        redesignHcoSigned: { old: 'no', new: 'yes' },
+        redesignConflict: { old: '—', new: 'Designer says battery stays put' },
+      },
+      at: '2026-11-30T00:00:00.000Z',
+    };
+    const { patch, conflicts } = reverseFromActivity(entry, p, labels);
+    expect(conflicts).toEqual([]);
+    expect(patch.redesignDriver).toBe('homeowner');
+    expect(patch.redesignWaitingOn).toBeUndefined();
+    expect(patch.redesignHcoSigned).toBe('no');
+    expect(patch.redesignConflict).toBeUndefined();
   });
 });
 

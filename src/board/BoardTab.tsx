@@ -84,6 +84,7 @@ import {
   installFeedbackOf,
   installSoonTitle,
   isPresetActive,
+  isRedesignStale,
   isUnratedInstallSoon,
   idsBetween,
   selectedRows,
@@ -1896,8 +1897,13 @@ export default function BoardTab({
             isUnratedInstallSoon(p, installByProject.get(p.id) ?? null, today)
           : true,
       )
-      // "Redesign: Confirmed" (Aboud 2026-11-29) — the bot-set field only.
-      .filter((p) => (filters.redesignConfirmed ? p.redesign === 'confirmed' : true))
+      // "Redesign: Confirmed" (Aboud 2026-11-29), widened by "+ Possible"
+      // (2026-11-30) — the bot-set field only.
+      .filter((p) =>
+        filters.redesignConfirmed
+          ? p.redesign === 'confirmed' || (filters.redesignIncludePossible && p.redesign === 'possible')
+          : true,
+      )
       .sort((a, b) => b.position - a.position);
   }, [board.projects, filters, me, installByProject, today, cancelledIds]);
 
@@ -2226,34 +2232,55 @@ export default function BoardTab({
                 </button>
               );
             })()}
-            {/* Redesign chip (Aboud 2026-11-29) — bot-set only, no UI control
-                to set it by hand. Orange fill for Confirmed, grey outline for
-                Possible; note + Slack link reveal on hover/focus. */}
-            {row.original.redesign ? (
-              <span className="board-redesign-wrap" tabIndex={0}>
-                <span
-                  className={`board-redesign-chip ${row.original.redesign}`}
-                  title={row.original.redesignNote || 'Redesign flagged'}
-                >
-                  Redesign
-                </span>
-                {(row.original.redesignNote || row.original.redesignSource) && (
-                  <span className="board-redesign-pop" role="note">
-                    {row.original.redesignNote && <span>{row.original.redesignNote}</span>}
-                    {row.original.redesignSource && (
-                      <a
-                        className="link-btn-ro"
-                        href={row.original.redesignSource}
-                        target="_blank"
-                        rel="noopener noreferrer"
+            {/* Redesign chip (Aboud 2026-11-29/30) — bot-set only, no UI
+                control to set it by hand. Orange fill for Confirmed, muted
+                grey outline for Possible (dimmed further once stale); a
+                driver tag, a conflict warning icon, and a hover/focus
+                popover with the note, Slack link, "Waiting on" and "HCO
+                signed". */}
+            {row.original.redesign
+              ? (() => {
+                  const p = row.original;
+                  const label = p.redesignTypes?.length ? `Redesign: ${p.redesignTypes.join(' + ')}` : 'Redesign';
+                  const stale = isRedesignStale(p, today);
+                  const driverTag =
+                    p.redesignDriver === 'homeowner' ? 'HO' : p.redesignDriver === 'site' ? 'Site' : p.redesignDriver === 'AHJ' ? 'AHJ' : null;
+                  const hcoLabel =
+                    p.redesignHcoSigned === 'yes' ? 'Yes' : p.redesignHcoSigned === 'no' ? 'No' : p.redesignHcoSigned === 'not-seen' ? 'Not seen' : null;
+                  const hasPop = Boolean(
+                    p.redesignConflict || p.redesignNote || p.redesignSource || p.redesignWaitingOn || hcoLabel,
+                  );
+                  return (
+                    <span className="board-redesign-wrap" tabIndex={0}>
+                      <span
+                        className={`board-redesign-chip ${p.redesign}${stale ? ' stale' : ''}`}
+                        title={p.redesignNote || 'Redesign flagged'}
                       >
-                        Slack ↗
-                      </a>
-                    )}
-                  </span>
-                )}
-              </span>
-            ) : null}
+                        {p.redesignConflict ? (
+                          <span className="board-redesign-warn" aria-label="Conflicting information">
+                            ⚠
+                          </span>
+                        ) : null}
+                        {label}
+                        {driverTag ? <span className="board-redesign-driver">{driverTag}</span> : null}
+                      </span>
+                      {hasPop && (
+                        <span className="board-redesign-pop" role="note">
+                          {p.redesignConflict && <span className="board-redesign-conflict">⚠ Conflict: {p.redesignConflict}</span>}
+                          {p.redesignNote && <span>{p.redesignNote}</span>}
+                          {p.redesignSource && (
+                            <a className="link-btn-ro" href={p.redesignSource} target="_blank" rel="noopener noreferrer">
+                              Slack ↗
+                            </a>
+                          )}
+                          {p.redesignWaitingOn && <span>Waiting on: {p.redesignWaitingOn}</span>}
+                          {hcoLabel && <span>HCO signed: {hcoLabel}</span>}
+                        </span>
+                      )}
+                    </span>
+                  );
+                })()
+              : null}
             <RowMenu
               project={row.original}
               isAdmin={isAdmin}
@@ -2848,6 +2875,14 @@ export default function BoardTab({
             onClick={() => setFilters({ ...filters, redesignConfirmed: !filters.redesignConfirmed })}
           >
             Redesign: Confirmed
+          </button>
+          <button
+            type="button"
+            className={`btn small secondary ${filters.redesignIncludePossible ? 'board-filter-on' : ''}`}
+            title="Also include Possible redesigns (only matters while Redesign: Confirmed is on)"
+            onClick={() => setFilters({ ...filters, redesignIncludePossible: !filters.redesignIncludePossible })}
+          >
+            + Possible
           </button>
           <span className={`board-date-range ${filters.dateFrom || filters.dateTo ? 'on' : ''}`}>
             <span className="muted">Designed</span>

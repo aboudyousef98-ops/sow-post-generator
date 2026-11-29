@@ -81,6 +81,39 @@ export interface BoardLabel {
   updatedAt: string;
 }
 
+// ---- Redesign (Aboud 2026-11-29/30) -----------------------------------------
+// Bot-set only — mirrored server-side in netlify/functions/lib/botBoard.ts,
+// which keeps its own copy of these exact string lists rather than importing
+// this file (the established client/server mirror pattern in this repo).
+
+export const REDESIGN_TYPES = [
+  'Battery move',
+  'Panel add/remove',
+  'Existing-system removal',
+  'Electrical (MPU/main breaker)',
+  'HCO only',
+  'AHJ-driven',
+] as const;
+export type RedesignType = (typeof REDESIGN_TYPES)[number];
+
+export const REDESIGN_DRIVERS = ['homeowner', 'site', 'AHJ'] as const;
+export type RedesignDriver = (typeof REDESIGN_DRIVERS)[number];
+
+export const REDESIGN_WAITING_ON = ['homeowner', 'CLR', 'designer', 'AHJ', 'Solrite'] as const;
+export type RedesignWaitingOn = (typeof REDESIGN_WAITING_ON)[number];
+
+export const REDESIGN_HCO_SIGNED = ['yes', 'no', 'not-seen'] as const;
+export type RedesignHcoSigned = (typeof REDESIGN_HCO_SIGNED)[number];
+
+/** One snapshot of the redesign status at the moment it changed (item 6). */
+export interface RedesignHistoryEntry {
+  value: 'confirmed' | 'possible' | null;
+  note: string | null;
+  source: string | null;
+  at: string;
+  by: string;
+}
+
 /** One board row. */
 export interface BoardProject {
   id: string; // uuid
@@ -137,17 +170,33 @@ export interface BoardProject {
   sfNotesAt?: string;
   /**
    * Likely/confirmed scope change surfaced after design was already underway
-   * (Aboud 2026-11-29) — a board chip, so the team notices before acting on
-   * stale assumptions. OPTIONAL, same no-migration contract as `sourceUrl`:
+   * (Aboud 2026-11-29). OPTIONAL, same no-migration contract as `sourceUrl`:
    * absent means "none". Set EXCLUSIVELY via the bot API's
    * `PATCH /api/bot/v1/projects/:id` — there is no board UI control to set
    * it by hand, by design.
    */
   redesign?: 'confirmed' | 'possible';
-  /** What changed — bot-authored, shown on the chip's hover. */
+  /** Which kind(s) of redesign (Aboud 2026-11-30) — drives the chip text. */
+  redesignTypes?: RedesignType[];
+  /** Who/what is driving the change. */
+  redesignDriver?: RedesignDriver;
+  /** One-line summary — what changed, why, last action + date (~150 chars). */
   redesignNote?: string;
-  /** Slack permalink backing the note — bot-authored, shown as a link on hover. */
+  /** Slack permalink backing the note. */
   redesignSource?: string;
+  /** Whose action unblocks this next. */
+  redesignWaitingOn?: RedesignWaitingOn;
+  /** Has the homeowner change-order (HCO) been signed? */
+  redesignHcoSigned?: RedesignHcoSigned;
+  /**
+   * SOW Bot's own note that it saw conflicting information and deliberately
+   * did NOT overwrite the current redesign value — surfaced as a warning icon
+   * on the chip rather than silently losing one side of the conflict.
+   */
+  redesignConflict?: string;
+  /** Append-only audit trail — one entry per PATCH that touches any field
+   *  above, oldest first, capped (see bot.mts). */
+  redesignHistory?: RedesignHistoryEntry[];
   /** Server-stamped whenever any field above changes. */
   redesignUpdatedAt?: string;
   archivedAt?: string;

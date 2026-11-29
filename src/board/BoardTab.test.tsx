@@ -2095,4 +2095,77 @@ describe('Redesign chip + filter (Aboud 2026-11-29)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Redesign: Confirmed' }));
     expect(rowIds()).toEqual(expect.arrayContaining(['p-confirmed', 'p-possible', 'p-plain']));
   });
+
+  const rowIds = () =>
+    [...document.querySelectorAll<HTMLElement>('.board-table-main tbody tr[data-project-id]')].map((r) =>
+      r.getAttribute('data-project-id'),
+    );
+
+  it('"+ Possible" widens the Confirmed filter to also include Possible rows', () => {
+    render(<Harness initial={withRedesign()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Redesign: Confirmed' }));
+    expect(rowIds()).toEqual(['p-confirmed']);
+
+    fireEvent.click(screen.getByRole('button', { name: '+ Possible' }));
+    expect(rowIds()).toEqual(expect.arrayContaining(['p-confirmed', 'p-possible']));
+    expect(rowIds()).not.toContain('p-plain');
+
+    // Inert on its own, with the primary filter off.
+    fireEvent.click(screen.getByRole('button', { name: 'Redesign: Confirmed' }));
+    expect(rowIds()).toEqual(expect.arrayContaining(['p-confirmed', 'p-possible', 'p-plain']));
+  });
+
+  it('shows the type(s) joined with "+" in the chip text', () => {
+    const b = emptyBoard();
+    b.projects = [
+      { ...boardProject('Multi-type Row', 'p1'), redesign: 'confirmed', redesignTypes: ['Battery move', 'Panel add/remove'] },
+    ];
+    render(<Harness initial={b} />);
+    expect(screen.getByText('Redesign: Battery move + Panel add/remove')).toBeTruthy();
+  });
+
+  it('shows a driver tag on the chip', () => {
+    const b = emptyBoard();
+    b.projects = [{ ...boardProject('Driver Row', 'p1'), redesign: 'confirmed', redesignDriver: 'homeowner' }];
+    render(<Harness initial={b} />);
+    expect(screen.getByText('HO')).toBeTruthy();
+  });
+
+  it('dims a Possible chip once stale (7+ days untouched), never a Confirmed one', () => {
+    const b = emptyBoard();
+    b.projects = [
+      { ...boardProject('Stale Possible', 'p-stale'), redesign: 'possible', redesignUpdatedAt: '2020-01-01T00:00:00.000Z' },
+      { ...boardProject('Fresh Confirmed', 'p-fresh'), redesign: 'confirmed', redesignUpdatedAt: '2020-01-01T00:00:00.000Z' },
+    ];
+    render(<Harness initial={b} />);
+    const staleRow = document.querySelector('tr[data-project-id="p-stale"] .board-redesign-chip');
+    const confirmedRow = document.querySelector('tr[data-project-id="p-fresh"] .board-redesign-chip');
+    expect(staleRow?.className).toMatch(/\bstale\b/);
+    expect(confirmedRow?.className).not.toMatch(/\bstale\b/);
+  });
+
+  it('shows a warning icon plus the conflict text, instead of hiding it', () => {
+    const b = emptyBoard();
+    b.projects = [
+      { ...boardProject('Conflicted Row', 'p1'), redesign: 'possible', redesignConflict: 'Designer says battery stays put' },
+    ];
+    render(<Harness initial={b} />);
+    expect(screen.getByLabelText('Conflicting information')).toBeTruthy();
+    expect(screen.getByText(/Conflict: Designer says battery stays put/)).toBeTruthy();
+  });
+
+  it('popover surfaces "Waiting on" and "HCO signed"', () => {
+    const b = emptyBoard();
+    b.projects = [
+      {
+        ...boardProject('Waiting Row', 'p1'),
+        redesign: 'confirmed',
+        redesignWaitingOn: 'CLR',
+        redesignHcoSigned: 'not-seen',
+      },
+    ];
+    render(<Harness initial={b} />);
+    expect(screen.getByText('Waiting on: CLR')).toBeTruthy();
+    expect(screen.getByText('HCO signed: Not seen')).toBeTruthy();
+  });
 });

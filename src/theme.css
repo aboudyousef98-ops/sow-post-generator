@@ -3361,16 +3361,20 @@ tr:hover .board-label-cell.empty {
   background: var(--dyn-yellow);
 }
 
-/* Redesign chip (Aboud 2026-11-29) — bot-set only, no board UI edit control.
-   Orange fill = Confirmed, grey outline = Possible. Note + Slack link reveal
-   in a small popover on hover/focus — a native `title` can't hold a link. */
+/* Redesign chip (Aboud 2026-11-29/30) — bot-set only, no board UI edit
+   control. Orange fill = Confirmed, muted grey outline = Possible (dimmed
+   further once stale — 7 days untouched). Note + Slack link + "Waiting on"
+   + "HCO signed" reveal in a small popover on hover/focus — a native
+   `title` can't hold a link. */
 .board-redesign-wrap {
   position: relative;
   display: inline-block;
   margin-inline-start: 4px;
 }
 .board-redesign-chip {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 11px;
   font-weight: 700;
   padding: 1px 7px;
@@ -3386,6 +3390,30 @@ tr:hover .board-label-cell.empty {
   background: none;
   border: 1px solid var(--dyn-border);
   color: var(--dyn-muted);
+}
+/* Confirmed never goes stale — it's a settled fact, not a lead to chase
+   (see isRedesignStale). */
+.board-redesign-chip.possible.stale {
+  opacity: 0.55;
+}
+.board-redesign-driver {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 0 4px;
+  border-radius: 999px;
+  line-height: 1.5;
+}
+.board-redesign-chip.confirmed .board-redesign-driver {
+  background: rgba(255, 255, 255, 0.3);
+  color: #fff;
+}
+.board-redesign-chip.possible .board-redesign-driver {
+  background: var(--dyn-subtle);
+  border: 1px solid var(--dyn-border);
+  color: var(--dyn-muted);
+}
+.board-redesign-warn {
+  font-size: 11px;
 }
 .board-redesign-pop {
   display: none;
@@ -3404,6 +3432,16 @@ tr:hover .board-label-cell.empty {
   font-size: 12.5px;
   color: var(--dyn-text);
   white-space: normal;
+}
+.board-redesign-pop > * {
+  display: block;
+}
+.board-redesign-pop > * + * {
+  margin-top: 4px;
+}
+.board-redesign-conflict {
+  color: var(--dyn-danger);
+  font-weight: 700;
 }
 .board-redesign-wrap:hover .board-redesign-pop,
 .board-redesign-wrap:focus .board-redesign-pop,
@@ -8641,4 +8679,26 @@ tr:hover .board-label-cell.empty {
     transform: none;
     box-shadow: 0 4px 10px rgba(4, 61, 79, 0.18);
   }
+}
+
+/* Extra Work — coordinator role (2026-11-29). A member has no team to browse,
+   so the sidebar is gone and the log card takes the full width instead of
+   sitting next to an empty 300px column. */
+.ew-grid.solo {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* Admin › Users — 3-way role select (admin / coordinator / member). Color
+   only, same select element as any other form control on this screen. */
+.role-select {
+  font-weight: 600;
+}
+.role-select.role-admin {
+  color: var(--dyn-navy);
+}
+.role-select.role-coordinator {
+  color: #a25ddc;
+}
+.role-select.role-member {
+  color: var(--dyn-muted);
 }

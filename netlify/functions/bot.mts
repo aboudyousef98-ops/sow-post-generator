@@ -20,6 +20,11 @@ import {
   type Activity,
   type Label,
   type Project,
+  type RedesignHistoryEntry,
+  REDESIGN_DRIVERS,
+  REDESIGN_HCO_SIGNED,
+  REDESIGN_TYPES,
+  REDESIGN_WAITING_ON,
   coordinatorLoads,
   findSimilar,
   installFeedbackOf,
@@ -36,6 +41,22 @@ import type { BotConfig } from './botconfig.mts';
 type Store = ReturnType<typeof getSowpostStore>;
 
 const uuid = () => crypto.randomUUID();
+
+// Every field a redesign-touching PATCH can set — drives both the
+// redesignUpdatedAt stamp and the redesignHistory append (2026-11-30).
+const REDESIGN_FIELD_KEYS = [
+  'redesign',
+  'redesignTypes',
+  'redesignDriver',
+  'redesignNote',
+  'redesignSource',
+  'redesignWaitingOn',
+  'redesignHcoSigned',
+  'redesignConflict',
+];
+// Per-project audit trail cap — an append-only array on a board blob that
+// is itself size-bounded; same reasoning as columnPerms' 200-entry cap.
+const REDESIGN_HISTORY_CAP = 50;
 
 // One consistent JSON error shape on every 4xx/5xx (SOW Bot, Slack
 // 2026-11-27): `code` is stable and branch-on-able, `error` is the
@@ -168,6 +189,7 @@ async function recordIdempotency(store: Store, key: string | null, batchId: stri
 // ---- display helpers --------------------------------------------------------
 
 function displayValue(key: string, value: unknown, labels: Label[]): string {
+  if (key === 'redesignTypes') return Array.isArray(value) && value.length ? value.join(', ') : '—';
   if (value === null || value === undefined || value === '') return '—';
   if (key === 'statusId' || key === 'phaseId' || key === 'preDesignStatusId') return labelName(labels, value as string) ?? '—';
   if (key === 'rating') return `${value} star${value === 1 ? '' : 's'}`;
@@ -323,6 +345,9 @@ async function getProject(store: Store, id: string): Promise<Response> {
       // of any PATCH surface (SOW Bot's own request; humans write this
       // exclusively through Compose).
       installFeedback: installFeedbackOf(records, id),
+      // Full array, this one-project endpoint only — same "light row, full
+      // object on request" rule as installFeedback above.
+      redesignHistory: p.redesignHistory ?? [],
       updates,
       activity: acts,
     },
@@ -474,10 +499,42 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
     patch.redesign = body.redesign;
   }
   if (body.redesign === null) patch.redesign = undefined; // clears it — absent means "none"
+  if (Array.isArray(body.redesignTypes)) {
+    const bad = body.redesignTypes.find((t) => typeof t !== 'string' || !REDESIGN_TYPES.includes(t as never));
+    if (bad !== undefined) return err(400, `unknown redesign type "${String(bad)}"`);
+    patch.redesignTypes = [...new Set(body.redesignTypes as string[])];
+  }
+  if (body.redesignTypes === null) patch.redesignTypes = undefined;
+  if (typeof body.redesignDriver === 'string') {
+    if (!REDESIGN_DRIVERS.includes(body.redesignDriver as never)) {
+      return err(400, `redesignDriver must be one of: ${REDESIGN_DRIVERS.join(', ')}`);
+    }
+    patch.redesignDriver = body.redesignDriver;
+  }
+  if (body.redesignDriver === null) patch.redesignDriver = undefined;
   if (typeof body.redesignNote === 'string') patch.redesignNote = body.redesignNote.trim();
   if (body.redesignNote === null) patch.redesignNote = undefined;
   if (typeof body.redesignSource === 'string') patch.redesignSource = body.redesignSource.trim();
   if (body.redesignSource === null) patch.redesignSource = undefined;
+  if (typeof body.redesignWaitingOn === 'string') {
+    if (!REDESIGN_WAITING_ON.includes(body.redesignWaitingOn as never)) {
+      return err(400, `redesignWaitingOn must be one of: ${REDESIGN_WAITING_ON.join(', ')}`);
+    }
+    patch.redesignWaitingOn = body.redesignWaitingOn;
+  }
+  if (body.redesignWaitingOn === null) patch.redesignWaitingOn = undefined;
+  if (typeof body.redesignHcoSigned === 'string') {
+    if (!REDESIGN_HCO_SIGNED.includes(body.redesignHcoSigned as never)) {
+      return err(400, `redesignHcoSigned must be one of: ${REDESIGN_HCO_SIGNED.join(', ')}`);
+    }
+    patch.redesignHcoSigned = body.redesignHcoSigned;
+  }
+  if (body.redesignHcoSigned === null) patch.redesignHcoSigned = undefined;
+  // SOW Bot's own "saw conflicting info, did not overwrite" note — set
+  // instead of the fields above, never validated against them; the chip
+  // shows a warning icon rather than silently losing one side.
+  if (typeof body.redesignConflict === 'string') patch.redesignConflict = body.redesignConflict.trim();
+  if (body.redesignConflict === null) patch.redesignConflict = undefined;
   if (Object.keys(patch).length === 0) return err(400, 'nothing to change');
 
   // Permission check — members are scoped by columnPerms, admins pass.
@@ -512,14 +569,27 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
   // Server-stamped, never client-supplied — same "don't trust the caller's
   // clock" rule as `updatedAt` itself. Kept OUT of `patch`/`changes` so the
   // /changes log shows only the real redesign fields, not a timestamp diff.
-  const touchesRedesign = 'redesign' in changes || 'redesignNote' in changes || 'redesignSource' in changes;
-  const after: Project = {
-    ...before,
-    ...patch,
-    updatedAt: now,
-    updatedBy: who.displayName,
-    ...(touchesRedesign ? { redesignUpdatedAt: now } : {}),
-  };
+  const touchesRedesign = REDESIGN_FIELD_KEYS.some((k) => k in changes);
+  let redesignExtra: { redesignUpdatedAt: string; redesignHistory: RedesignHistoryEntry[] } | Record<string, never> = {};
+  if (touchesRedesign) {
+    // Snapshot AFTER this patch lands — item 6's shape is value/note/source
+    // only, not every new field, per the ask.
+    const afterRedesign = 'redesign' in patch ? (patch.redesign as 'confirmed' | 'possible' | undefined) : before.redesign;
+    const afterNote = 'redesignNote' in patch ? (patch.redesignNote as string | undefined) : before.redesignNote;
+    const afterSource = 'redesignSource' in patch ? (patch.redesignSource as string | undefined) : before.redesignSource;
+    const entry: RedesignHistoryEntry = {
+      value: afterRedesign ?? null,
+      note: afterNote ?? null,
+      source: afterSource ?? null,
+      at: now,
+      by: who.displayName,
+    };
+    redesignExtra = {
+      redesignUpdatedAt: now,
+      redesignHistory: [...(before.redesignHistory ?? []), entry].slice(-REDESIGN_HISTORY_CAP),
+    };
+  }
+  const after: Project = { ...before, ...patch, updatedAt: now, updatedBy: who.displayName, ...redesignExtra };
   const activity: Activity = { id: uuid(), projectId: id, actor: who.displayName, action: 'update', changes, batchId, source: 'api', at: now };
 
   const merged = await applyToBoard(store, { projects: [after as never], activity: [activity as never] });

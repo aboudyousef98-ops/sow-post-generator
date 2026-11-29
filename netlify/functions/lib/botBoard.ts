@@ -19,6 +19,37 @@ export interface Label {
   predesign?: boolean;
 }
 
+// ---- Redesign (Aboud 2026-11-29/30) -----------------------------------------
+// Own copy of src/board/types.ts's string lists — the established
+// client/server mirror pattern in this file (see the header comment).
+
+export const REDESIGN_TYPES = [
+  'Battery move',
+  'Panel add/remove',
+  'Existing-system removal',
+  'Electrical (MPU/main breaker)',
+  'HCO only',
+  'AHJ-driven',
+] as const;
+export type RedesignType = (typeof REDESIGN_TYPES)[number];
+
+export const REDESIGN_DRIVERS = ['homeowner', 'site', 'AHJ'] as const;
+export type RedesignDriver = (typeof REDESIGN_DRIVERS)[number];
+
+export const REDESIGN_WAITING_ON = ['homeowner', 'CLR', 'designer', 'AHJ', 'Solrite'] as const;
+export type RedesignWaitingOn = (typeof REDESIGN_WAITING_ON)[number];
+
+export const REDESIGN_HCO_SIGNED = ['yes', 'no', 'not-seen'] as const;
+export type RedesignHcoSigned = (typeof REDESIGN_HCO_SIGNED)[number];
+
+export interface RedesignHistoryEntry {
+  value: 'confirmed' | 'possible' | null;
+  note: string | null;
+  source: string | null;
+  at: string;
+  by: string;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -37,11 +68,19 @@ export interface Project {
    * `PATCH /projects/:id`; there is no board UI control for it.
    */
   redesign?: 'confirmed' | 'possible';
+  redesignTypes?: RedesignType[];
+  redesignDriver?: RedesignDriver;
   /** What changed — free text, shown on the board chip's hover. */
   redesignNote?: string;
   /** Slack permalink backing the note. */
   redesignSource?: string;
-  /** Server-stamped whenever `redesign`/`redesignNote`/`redesignSource` changes. */
+  redesignWaitingOn?: RedesignWaitingOn;
+  redesignHcoSigned?: RedesignHcoSigned;
+  /** SOW Bot's own "saw a conflict, did not overwrite" note. */
+  redesignConflict?: string;
+  /** Append-only, oldest first, capped — see applyRedesignPatch in bot.mts. */
+  redesignHistory?: RedesignHistoryEntry[];
+  /** Server-stamped whenever any field above changes. */
   redesignUpdatedAt?: string;
   createdAt?: string;
   createdBy?: string;
@@ -267,6 +306,14 @@ export function agingState(project: Project, installIso: string | null, nowIso: 
   return 'none';
 }
 
+export const REDESIGN_STALE_DAYS = 7;
+
+/** Server mirror of src/lib/boardViews.isRedesignStale. */
+export function isRedesignStale(project: Project, nowIso: string, staleDays = REDESIGN_STALE_DAYS): boolean {
+  if (project.redesign !== 'possible' || !project.redesignUpdatedAt) return false;
+  return daysSince(project.redesignUpdatedAt, nowIso) >= staleDays;
+}
+
 // ---- coordinator load (server mirror of src/lib/boardViews.coordinatorLoads) -
 //
 // SOW Bot asked for this on the row itself too (idea #1) rather than a
@@ -341,9 +388,20 @@ export interface BoardRow {
   lastUpdatedBy: string | null;
   lastUpdatedAt: string | null;
   redesign: 'confirmed' | 'possible' | null;
+  redesignTypes: RedesignType[];
+  redesignDriver: RedesignDriver | null;
   redesignNote: string | null;
   redesignSource: string | null;
+  redesignWaitingOn: RedesignWaitingOn | null;
+  redesignHcoSigned: RedesignHcoSigned | null;
+  redesignConflict: string | null;
+  /** Count only — the full array is `GET /projects/:id`-only, same
+   *  "light row, full object on request" rule as installFeedback. */
+  redesignHistoryCount: number;
   redesignUpdatedAt: string | null;
+  /** 'possible' untouched for REDESIGN_STALE_DAYS — mirrors
+   *  src/lib/boardViews.isRedesignStale, same client/server split as `stale`. */
+  redesignStale: boolean;
 }
 
 export function serializeRow(
@@ -386,9 +444,16 @@ export function serializeRow(
     lastUpdatedBy: p.updatedBy ?? null,
     lastUpdatedAt: p.updatedAt ?? null,
     redesign: (p.redesign as 'confirmed' | 'possible' | undefined) ?? null,
+    redesignTypes: p.redesignTypes ?? [],
+    redesignDriver: p.redesignDriver ?? null,
     redesignNote: p.redesignNote ?? null,
     redesignSource: p.redesignSource ?? null,
+    redesignWaitingOn: p.redesignWaitingOn ?? null,
+    redesignHcoSigned: p.redesignHcoSigned ?? null,
+    redesignConflict: p.redesignConflict ?? null,
+    redesignHistoryCount: (p.redesignHistory ?? []).length,
     redesignUpdatedAt: p.redesignUpdatedAt ?? null,
+    redesignStale: isRedesignStale(p, nowIso),
   };
 }
 
@@ -453,6 +518,10 @@ const DASH = '—';
 
 function displayOf(project: Project, labels: Label[], key: string): string {
   const v = (project as Record<string, unknown>)[key];
+  if (key === 'redesignTypes') {
+    const arr = Array.isArray(v) ? (v as string[]) : [];
+    return arr.length ? arr.join(', ') : DASH;
+  }
   if (v === null || v === undefined || v === '') return DASH;
   if (key === 'statusId' || key === 'phaseId' || key === 'preDesignStatusId') return labelName(labels, v as string) ?? DASH;
   if (key === 'rating') return `${v} star${v === 1 ? '' : 's'}`;
@@ -473,7 +542,21 @@ function resolveOld(key: string, display: string, labels: Label[]): { value: unk
   }
   if (key === 'coordinator' || key === 'reviewer') return { value: display === DASH ? '' : display };
   if (key === 'name' || key === 'requestedBy' || key === 'sourceUrl') return { value: display === DASH ? '' : display };
-  if (key === 'redesign' || key === 'redesignNote' || key === 'redesignSource') return { value: display === DASH ? undefined : display };
+  if (key === 'redesignTypes') {
+    if (display === DASH) return { value: undefined };
+    return { value: display.split(',').map((s) => s.trim()).filter(Boolean) };
+  }
+  if (
+    key === 'redesign' ||
+    key === 'redesignNote' ||
+    key === 'redesignSource' ||
+    key === 'redesignDriver' ||
+    key === 'redesignWaitingOn' ||
+    key === 'redesignHcoSigned' ||
+    key === 'redesignConflict'
+  ) {
+    return { value: display === DASH ? undefined : display };
+  }
   if (key === 'designedDate') return { value: display === DASH ? null : display };
   return undefined;
 }

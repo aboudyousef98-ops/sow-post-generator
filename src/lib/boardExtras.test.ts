@@ -13,6 +13,7 @@ import {
   anyFilterActive,
   coordinatorLoads,
   daysInStatus,
+  isRedesignStale,
   isUnratedInstallSoon,
   NO_FILTERS,
   statusChangedAt,
@@ -62,6 +63,20 @@ describe('isUnratedInstallSoon (item 6)', () => {
     expect(isUnratedInstallSoon(base, '2026-12-10', today)).toBe(false);
     expect(isUnratedInstallSoon(base, '2026-11-20', today)).toBe(false); // past = overdue, not "soon"
     expect(isUnratedInstallSoon(base, null, today)).toBe(false);
+  });
+});
+
+describe('isRedesignStale (Aboud 2026-11-30)', () => {
+  const today = '2026-11-30';
+  it('never flags Confirmed', () => {
+    expect(isRedesignStale(mk({ redesign: 'confirmed', redesignUpdatedAt: '2026-01-01T00:00:00.000Z' }), today)).toBe(false);
+  });
+  it('flags Possible at 7+ untouched days, not at 6', () => {
+    expect(isRedesignStale(mk({ redesign: 'possible', redesignUpdatedAt: '2026-11-24T00:00:00.000Z' }), today)).toBe(false);
+    expect(isRedesignStale(mk({ redesign: 'possible', redesignUpdatedAt: '2026-11-23T00:00:00.000Z' }), today)).toBe(true);
+  });
+  it('is false with no redesignUpdatedAt', () => {
+    expect(isRedesignStale(mk({ redesign: 'possible' }), today)).toBe(false);
   });
 });
 
@@ -167,6 +182,7 @@ describe('anyFilterActive (item 10)', () => {
     expect(anyFilterActive({ ...NO_FILTERS, unratedInstallSoon: true })).toBe(true);
     expect(anyFilterActive({ ...NO_FILTERS, hideCancelled: true })).toBe(true);
     expect(anyFilterActive({ ...NO_FILTERS, redesignConfirmed: true })).toBe(true);
+    expect(anyFilterActive({ ...NO_FILTERS, redesignIncludePossible: true })).toBe(true);
     expect(anyFilterActive({ ...NO_FILTERS, search: '  ' })).toBe(false); // blank search is not a filter
   });
 });
