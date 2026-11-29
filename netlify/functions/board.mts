@@ -14,6 +14,40 @@
 import { guardRequest, jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
 import { type BoardBlob, PutSchema, mergeBoard } from './lib/boardMerge';
 import { getSowpostStore } from './lib/store';
+import { sendWebhook } from './lib/webhook';
+
+type Store = ReturnType<typeof getSowpostStore>;
+
+interface IncomingActivity {
+  projectId?: string;
+  action?: string;
+  actor?: string;
+  changes?: Record<string, { old: string; new: string }>;
+}
+
+/**
+ * Human status changes made in the browser board (Aboud 2026-11-30) — the
+ * bot API's own PATCH path already fires `project.status_changed` when IT
+ * changes a status; this is the other half, since a human's edit never
+ * touched bot.mts at all and so never fired anything. `newActivity` must
+ * already be filtered down to entries NOT on the previously-stored board —
+ * the caller does this (the client resends its whole local activity list
+ * every save, so an unfiltered scan would re-fire on every subsequent PUT
+ * for the same old change, forever).
+ */
+async function fireStatusChangeWebhooks(store: Store, newActivity: unknown[], projects: { id: string; name: string }[]): Promise<void> {
+  for (const raw of newActivity) {
+    const entry = raw as IncomingActivity;
+    if (entry.action !== 'update' || !entry.changes?.statusId || !entry.projectId) continue;
+    const project = projects.find((p) => p.id === entry.projectId);
+    await sendWebhook(store, 'project.status_changed', {
+      project: { id: entry.projectId, name: project?.name ?? null, status: entry.changes.statusId.new },
+      from: entry.changes.statusId.old,
+      to: entry.changes.statusId.new,
+      actor: entry.actor ?? null,
+    });
+  }
+}
 
 export default async (req: Request): Promise<Response> => {
   const cfg = readGuardConfig(process.env);
@@ -43,6 +77,11 @@ export default async (req: Request): Promise<Response> => {
       const existing = (await store.getWithMetadata('board', { type: 'json' })) as
         | { data: BoardBlob | null; etag?: string }
         | null;
+      // The client PUTs its whole local activity list every save (same as
+      // projects/labels) — an id already on the stored board is a replay,
+      // not a new change, and must never re-fire a webhook for it.
+      const existingActivityIds = new Set((existing?.data?.activity ?? []).map((a) => a.id));
+      const newActivity = parsed.data.activity.filter((a) => !existingActivityIds.has(a.id));
       const merged = mergeBoard(existing?.data ?? null, parsed.data);
       const cond = existing ? (existing.etag ? { onlyIfMatch: existing.etag } : {}) : { onlyIfNew: true };
       const res = await store.setJSON('board', merged, cond);
@@ -58,6 +97,7 @@ export default async (req: Request): Promise<Response> => {
             attempt,
           }),
         );
+        await fireStatusChangeWebhooks(store, newActivity, merged.projects as unknown as { id: string; name: string }[]);
         return jsonResponse(200, { board: merged }, cors);
       }
     }

@@ -6,7 +6,7 @@
 // with a two-step inline "Clear all" confirm.
 
 import { useEffect, useRef, useState } from 'react';
-import { getBotConfig, putBotConfig, type BotConfigView } from '../lib/api';
+import { getBotConfig, putBotConfig, sendTestWebhook, type BotConfigView } from '../lib/api';
 import { downloadExport, readImportFile } from '../lib/dataio';
 import { defaultSettings } from '../lib/storage';
 import type { Ahj, PostRecord, Region, Settings } from '../types';
@@ -79,6 +79,7 @@ export default function SettingsTab({ settings, setSettings, records, setRecords
   const [botSecret, setBotSecret] = useState('');
   const [botEvents, setBotEvents] = useState<string[]>([]);
   const [botSaving, setBotSaving] = useState(false);
+  const [botTesting, setBotTesting] = useState(false);
 
   useEffect(() => {
     getBotConfig()
@@ -116,6 +117,22 @@ export default function SettingsTab({ settings, setSettings, records, setRecords
       toast('Could not save the webhook settings — check the connection and try again.');
     } finally {
       setBotSaving(false);
+    }
+  };
+
+  // "Send test event" (Aboud 2026-11-30) — fires against the SAVED config
+  // (an unsaved URL/secret edit isn't tested until Save runs first), so the
+  // delivery log tells the truth about what's actually live.
+  const sendTestEvent = async () => {
+    setBotTesting(true);
+    try {
+      const delivery = await sendTestWebhook();
+      setBotConfig((cfg) => (cfg ? { ...cfg, deliveries: [delivery, ...cfg.deliveries] } : cfg));
+      toast(delivery.ok ? `Test event delivered — HTTP ${delivery.status}.` : `Test event failed — HTTP ${delivery.status || 'no response'}.`);
+    } catch (err) {
+      toast((err as { message?: string })?.message || 'Could not send the test event.');
+    } finally {
+      setBotTesting(false);
     }
   };
 
@@ -378,11 +395,33 @@ export default function SettingsTab({ settings, setSettings, records, setRecords
                     </label>
                   ))}
                 </div>
-                <div>
+                <div className="sv2-bot-actions">
                   <button className="sv2-btn" disabled={botSaving} onClick={() => void saveBotConfig()}>
                     {botSaving ? 'Saving…' : 'Save'}
                   </button>
+                  <button
+                    className="sv2-btn"
+                    disabled={botTesting || !botConfig?.webhookUrl}
+                    title={botConfig?.webhookUrl ? 'Fires against the saved config' : 'Save a webhook URL first'}
+                    onClick={() => void sendTestEvent()}
+                  >
+                    {botTesting ? 'Sending…' : 'Send test event'}
+                  </button>
                 </div>
+                {botConfig && botConfig.deliveries.length > 0 && (
+                  <div className="sv2-bot-deliveries">
+                    <span className="sv2-roster-label">Recent deliveries</span>
+                    <ul>
+                      {botConfig.deliveries.map((d) => (
+                        <li key={d.id} className={d.ok ? 'ok' : 'fail'}>
+                          <span className="sv2-bot-delivery-time">{new Date(d.at).toLocaleString()}</span>
+                          <span className="sv2-bot-delivery-event">{d.event}</span>
+                          <span className="sv2-bot-delivery-status">{d.ok ? `✓ ${d.status}` : d.status ? `✗ ${d.status}` : '✗ no response'}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
             )}
           </section>

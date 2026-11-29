@@ -4674,6 +4674,54 @@ tr:hover .board-label-cell.empty {
   color: var(--dyn-muted);
 }
 
+.sv2-bot-actions {
+  display: flex;
+  gap: 8px;
+}
+
+/* "Recent deliveries" (Aboud 2026-11-30) — a small diagnostic tail, not a
+   full table: time, event, status only, newest first. */
+.sv2-bot-deliveries ul {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.sv2-bot-deliveries li {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  font-size: 12px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--dyn-subtle);
+}
+.sv2-bot-deliveries li.fail {
+  background: var(--dyn-warn-bg, #fff8dc);
+}
+.sv2-bot-delivery-time {
+  color: var(--dyn-muted);
+  white-space: nowrap;
+}
+.sv2-bot-delivery-event {
+  font-weight: 600;
+  flex: 1;
+}
+.sv2-bot-delivery-status {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.sv2-bot-deliveries li.ok .sv2-bot-delivery-status {
+  color: #4b772b;
+}
+.sv2-bot-deliveries li.fail .sv2-bot-delivery-status {
+  color: var(--dyn-danger);
+}
+
 .sv2-btn:disabled {
   opacity: 0.55;
   cursor: default;

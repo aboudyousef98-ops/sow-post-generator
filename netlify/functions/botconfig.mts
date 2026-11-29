@@ -9,6 +9,7 @@
 import { z } from 'zod';
 import { guardRequest, jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
 import { getSowpostStoreStrong } from './lib/store';
+import { getDeliveries, sendTestWebhook } from './lib/webhook';
 
 export interface BotConfig {
   enabled: boolean;
@@ -47,7 +48,23 @@ export default async (req: Request): Promise<Response> => {
 
   if (req.method === 'GET') {
     const c = ((await store.get('botconfig', { type: 'json' })) as BotConfig | null) ?? EMPTY;
-    return jsonResponse(200, { config: publicView(c) }, cors);
+    // Newest first — a diagnostic tail, not an audit log to page through.
+    const deliveries = (await getDeliveries(store)).slice().reverse();
+    return jsonResponse(200, { config: publicView(c), deliveries }, cors);
+  }
+
+  // "Send test event" (Aboud 2026-11-30) — same {action} convention as
+  // tokens.mts's revoke. Tests the CURRENTLY SAVED config, not an unsaved
+  // draft in the form, and bypasses enabled/events (see lib/webhook).
+  if (req.method === 'POST') {
+    const body = await readJsonBody(req);
+    if (body === 'too-large') return jsonResponse(413, { error: 'payload too large' }, cors);
+    if (!body || typeof body !== 'object' || (body as { action?: string }).action !== 'test') {
+      return jsonResponse(400, { error: 'bad payload' }, cors);
+    }
+    const result = await sendTestWebhook(store);
+    if ('error' in result) return jsonResponse(400, { error: result.error }, cors);
+    return jsonResponse(200, { delivery: result }, cors);
   }
 
   if (req.method === 'PUT') {

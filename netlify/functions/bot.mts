@@ -11,11 +11,11 @@
 // (lib/boardMerge) — no storage rewrite. Bulk/write calls return a `batchId`;
 // POST /changes/:batchId/revert reverses it, conflict-safe.
 
-import { createHmac } from 'node:crypto';
 import { jsonResponse, readJsonBody } from './lib/guard';
 import { type BoardBlob, mergeBoard } from './lib/boardMerge';
 import { getSowpostStore, getSowpostStoreStrong } from './lib/store';
 import { authenticate, parseBearer, type BotIdentity, type TokenRecord } from './lib/botAuth';
+import { sendWebhook } from './lib/webhook';
 import {
   type Activity,
   type Label,
@@ -36,7 +36,6 @@ import {
   serializeRow,
 } from './lib/botBoard';
 import { type AhjLike, type RecordLike as MatchRecord, matchReport } from './lib/botMatch';
-import type { BotConfig } from './botconfig.mts';
 
 type Store = ReturnType<typeof getSowpostStore>;
 
@@ -137,24 +136,6 @@ const FIELD_COLUMN: Record<string, string> = {
 // written exclusively through Compose's own browser-lane save path, which
 // this bearer-token API has no access to at all. Do not add a write path
 // for it here without revisiting that decision explicitly.
-
-// ---- outgoing webhook (item 18) ---------------------------------------------
-
-async function fireWebhook(store: Store, event: string, payload: unknown): Promise<void> {
-  try {
-    const cfg = (await store.get('botconfig', { type: 'json' })) as BotConfig | null;
-    if (!cfg || !cfg.enabled || !cfg.webhookUrl || !cfg.events?.includes(event)) return;
-    const body = JSON.stringify({ event, at: new Date().toISOString(), data: payload });
-    const headers: Record<string, string> = { 'Content-Type': 'application/json', 'X-SOW-Event': event };
-    if (cfg.webhookSecret) headers['X-SOW-Signature'] = 'sha256=' + createHmac('sha256', cfg.webhookSecret).update(body).digest('hex');
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 3000);
-    await fetch(cfg.webhookUrl, { method: 'POST', headers, body, signal: ctrl.signal }).catch(() => {});
-    clearTimeout(timer);
-  } catch {
-    // Fire-and-forget: a webhook failure must never fail the API call itself.
-  }
-}
 
 // ---- idempotency (retry-safe writes) ----------------------------------------
 
@@ -454,7 +435,7 @@ async function createProject(store: Store, req: Request, who: BotIdentity): Prom
   await recordIdempotency(store, idemKey, batchId, Date.parse(now));
   const loads = coordinatorLoads(merged.projects as unknown as Project[], labels);
   const row = serializeRow(project, labels, [activity], { installDate: null, address: null }, now, loads.get((project.coordinator ?? '').trim()));
-  await fireWebhook(store, 'project.created', row);
+  await sendWebhook(store, 'project.created', row);
   console.log(JSON.stringify({ at: now, endpoint: 'bot', op: 'create', by: who.username, batchId: batchId.slice(0, 8) }));
   return jsonResponse(201, { project: row, batchId }, undefined);
 }
@@ -598,7 +579,7 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
   const records = ((await store.get('records', { type: 'json' })) as Parameters<typeof linkFromRecords>[0] | null) ?? [];
   const loads = coordinatorLoads(merged.projects as unknown as Project[], labels);
   const row = serializeRow(after, labels, merged.activity as unknown as Activity[], linkFromRecords(records, id), now, loads.get((after.coordinator ?? '').trim()));
-  if ('statusId' in patch) await fireWebhook(store, 'project.status_changed', { project: row, from: labelName(labels, before.statusId), to: row.status });
+  if ('statusId' in patch) await sendWebhook(store, 'project.status_changed', { project: row, from: labelName(labels, before.statusId), to: row.status });
   console.log(JSON.stringify({ at: now, endpoint: 'bot', op: 'patch', id: id.slice(0, 8), by: who.username, batchId: batchId.slice(0, 8) }));
   return jsonResponse(200, { project: row, batchId }, undefined);
 }

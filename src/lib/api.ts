@@ -275,6 +275,15 @@ export interface ApiTokenDisplay {
   revokedAt?: string;
 }
 
+export interface WebhookDelivery {
+  id: string;
+  at: string;
+  event: string;
+  /** 0 = never got a response (timeout/network error), never a real HTTP status. */
+  status: number;
+  ok: boolean;
+}
+
 export interface BotConfigView {
   enabled: boolean;
   webhookUrl: string;
@@ -282,6 +291,8 @@ export interface BotConfigView {
   hasSecret: boolean;
   updatedAt: string;
   updatedBy: string;
+  /** Newest first, capped — a diagnostic tail, not a full history (2026-11-30). */
+  deliveries: WebhookDelivery[];
 }
 
 function tokensPath(): string {
@@ -349,6 +360,23 @@ export async function putBotConfig(patch: {
   const json = (await res.json()) as { config?: BotConfigView };
   if (!json.config) throw { status: 502, message: 'Bad botconfig response' } satisfies ApiError;
   return json.config;
+}
+
+/**
+ * "Send test event" — fires against the CURRENTLY SAVED config (save first
+ * if you changed the URL/secret), bypassing the enabled/events gate so it
+ * works even before flipping the webhook on.
+ */
+export async function sendTestWebhook(): Promise<WebhookDelivery> {
+  const res = await fetch(botConfigPath(), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'test' }),
+  });
+  const json = (await res.json()) as { delivery?: WebhookDelivery; error?: string };
+  if (!res.ok) throw { status: res.status, message: json.error || `HTTP ${res.status}` } satisfies ApiError;
+  if (!json.delivery) throw { status: 502, message: 'Bad test-event response' } satisfies ApiError;
+  return json.delivery;
 }
 
 export interface HealthResponse {
