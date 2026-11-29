@@ -380,41 +380,67 @@ describe('PATCH /projects/:id — Redesign refinement (2026-11-30)', () => {
   });
 
   it('appends one redesignHistory entry per redesign-touching PATCH, value/note/source only', async () => {
-    await patch('/projects/p1', { redesign: 'possible', redesignNote: 'First pass' });
-    await patch('/projects/p1', { redesignDriver: 'site' }); // touches redesign namespace, no value/note change
-    const res = await patch('/projects/p1', { redesign: 'confirmed', redesignNote: 'Confirmed with CLR' });
-    expect(res.status).toBe(200);
+    // mergeBoard's project merge is "strictly newer updatedAt wins" — two
+    // real-clock PATCHes issued back-to-back can land in the same
+    // millisecond and the second would be silently dropped. Fake timers
+    // force each call onto a distinct, unambiguous tick.
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(Date.parse(NOW) + 1000);
+      await patch('/projects/p1', { redesign: 'possible', redesignNote: 'First pass' });
+      vi.setSystemTime(Date.parse(NOW) + 2000);
+      await patch('/projects/p1', { redesignDriver: 'site' }); // touches redesign namespace, no value/note change
+      vi.setSystemTime(Date.parse(NOW) + 3000);
+      const res = await patch('/projects/p1', { redesign: 'confirmed', redesignNote: 'Confirmed with CLR' });
+      expect(res.status).toBe(200);
 
-    const board = (await store.get('board')) as {
-      projects: { id: string; redesignHistory?: { value: string | null; note: string | null; by: string }[] }[];
-    };
-    const history = board.projects.find((p) => p.id === 'p1')!.redesignHistory!;
-    expect(history).toHaveLength(3);
-    expect(history[0]).toMatchObject({ value: 'possible', note: 'First pass' });
-    expect(history[1]).toMatchObject({ value: 'possible', note: 'First pass' }); // driver-only patch snapshots the unchanged value/note
-    expect(history[2]).toMatchObject({ value: 'confirmed', note: 'Confirmed with CLR' });
-    expect(history.every((h) => h.by === 'SOW Bot - Aboud')).toBe(true);
+      const board = (await store.get('board')) as {
+        projects: { id: string; redesignHistory?: { value: string | null; note: string | null; by: string }[] }[];
+      };
+      const history = board.projects.find((p) => p.id === 'p1')!.redesignHistory!;
+      expect(history).toHaveLength(3);
+      expect(history[0]).toMatchObject({ value: 'possible', note: 'First pass' });
+      expect(history[1]).toMatchObject({ value: 'possible', note: 'First pass' }); // driver-only patch snapshots the unchanged value/note
+      expect(history[2]).toMatchObject({ value: 'confirmed', note: 'Confirmed with CLR' });
+      expect(history.every((h) => h.by === 'SOW Bot - Aboud')).toBe(true);
 
-    // An unrelated field (stars) must NOT append to history.
-    await patch('/projects/p1', { stars: 2 });
-    const board2 = (await store.get('board')) as { projects: { id: string; redesignHistory?: unknown[] }[] };
-    expect(board2.projects.find((p) => p.id === 'p1')!.redesignHistory).toHaveLength(3);
+      // An unrelated field (stars) must NOT append to history.
+      vi.setSystemTime(Date.parse(NOW) + 4000);
+      await patch('/projects/p1', { stars: 2 });
+      const board2 = (await store.get('board')) as { projects: { id: string; redesignHistory?: unknown[] }[] };
+      expect(board2.projects.find((p) => p.id === 'p1')!.redesignHistory).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('caps redesignHistory at 50 entries, dropping the oldest', async () => {
-    for (let i = 0; i < 52; i++) {
-      await patch('/projects/p1', { redesignNote: `note ${i}` });
+    vi.useFakeTimers();
+    try {
+      for (let i = 0; i < 52; i++) {
+        vi.setSystemTime(Date.parse(NOW) + (i + 1) * 1000);
+        await patch('/projects/p1', { redesignNote: `note ${i}` });
+      }
+      const board = (await store.get('board')) as { projects: { id: string; redesignHistory?: { note: string | null }[] }[] };
+      const history = board.projects.find((p) => p.id === 'p1')!.redesignHistory!;
+      expect(history).toHaveLength(50);
+      expect(history[0].note).toBe('note 2'); // the oldest 2 of 52 fell off
+      expect(history[49].note).toBe('note 51');
+    } finally {
+      vi.useRealTimers();
     }
-    const board = (await store.get('board')) as { projects: { id: string; redesignHistory?: { note: string | null }[] }[] };
-    const history = board.projects.find((p) => p.id === 'p1')!.redesignHistory!;
-    expect(history).toHaveLength(50);
-    expect(history[0].note).toBe('note 2'); // the oldest 2 of 52 fell off
-    expect(history[49].note).toBe('note 51');
   });
 
   it('GET /projects/:id returns the full redesignHistory array; GET /board returns only the count', async () => {
-    await patch('/projects/p1', { redesign: 'possible', redesignNote: 'a' });
-    await patch('/projects/p1', { redesign: 'confirmed', redesignNote: 'b' });
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(Date.parse(NOW) + 1000);
+      await patch('/projects/p1', { redesign: 'possible', redesignNote: 'a' });
+      vi.setSystemTime(Date.parse(NOW) + 2000);
+      await patch('/projects/p1', { redesign: 'confirmed', redesignNote: 'b' });
+    } finally {
+      vi.useRealTimers();
+    }
 
     const single = await get('/projects/p1');
     const singleJson = await single.json();
