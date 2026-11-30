@@ -94,14 +94,77 @@ function get(path: string, token = BOT_TOKEN) {
   return handler(new Request(`${SITE}/api/bot/v1${path}`, { headers: { Authorization: `Bearer ${token}` } }));
 }
 
-function post(path: string, body: unknown, token = BOT_TOKEN) {
+function post(path: string, body: unknown, token = BOT_TOKEN, extra: Record<string, string> = {}) {
   return handler(
     new Request(`${SITE}/api/bot/v1${path}`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...extra },
       body: JSON.stringify(body),
     }),
   );
+}
+
+function del(path: string, token = BOT_TOKEN, extra: Record<string, string> = {}) {
+  return handler(
+    new Request(`${SITE}/api/bot/v1${path}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}`, ...extra },
+    }),
+  );
+}
+
+type BoardShape = {
+  projects: Record<string, unknown>[];
+  labels: Record<string, unknown>[];
+  activity: Record<string, unknown>[];
+  updates: Record<string, unknown>[];
+};
+
+const readBoard = async () => (await store.get('board')) as BoardShape;
+
+/**
+ * A project that looks exactly like one `POST /projects` made: the row stamped
+ * createdBy/updatedBy the bot, plus the `create` activity entry with
+ * `source: 'api'` that is the PROOF botRemovable looks for. Seeded directly
+ * rather than through the real route so each refusal can be isolated by
+ * breaking exactly one of those facts.
+ */
+async function seedBotProject(id: string, over: { project?: Record<string, unknown>; create?: Record<string, unknown> } = {}) {
+  const board = await readBoard();
+  board.projects.push({
+    id,
+    name: `Bot Row ${id}`,
+    coordinator: '',
+    statusId: null,
+    createdAt: NOW,
+    createdBy: 'SOW Bot - Aboud',
+    updatedAt: NOW,
+    updatedBy: 'SOW Bot - Aboud',
+    ...over.project,
+  });
+  board.activity.push({
+    id: `act-create-${id}`,
+    projectId: id,
+    actor: 'SOW Bot - Aboud',
+    action: 'create',
+    changes: { name: { old: '—', new: `Bot Row ${id}` } },
+    batchId: `batch-${id}`,
+    source: 'api',
+    at: NOW,
+    ...over.create,
+  });
+  await store.setJSON('board', board);
+}
+
+/** Run `fn` on a frozen, strictly-advancing clock — mergeStamped's
+ *  newer-updatedAt-wins rule silently drops two writes in the same ms. */
+async function onTicks(fn: (tick: (n: number) => void) => Promise<void>) {
+  vi.useFakeTimers();
+  try {
+    await fn((n) => vi.setSystemTime(Date.parse(NOW) + n * 1000));
+  } finally {
+    vi.useRealTimers();
+  }
 }
 
 beforeEach(() => {
@@ -480,6 +543,335 @@ describe('PATCH /projects/:id — Redesign refinement (2026-11-30)', () => {
     await store.setJSON('board', board);
     const res = await get('/board');
     expect((await res.json()).projects.find((r: { id: string }) => r.id === 'p1').redesignStale).toBe(true);
+  });
+});
+
+// DELETE /projects/:id (Aboud 2026-11-30) — the bot taking back a project it
+// created. The whole value of this route is in what it REFUSES, so the
+// refusals carry more tests than the happy path.
+describe('DELETE /projects/:id', () => {
+  it('archives a project the bot created through this API: 200, archivedAt set, no deletedAt', async () => {
+    await seedBotProject('pb1');
+    const res = await del('/projects/pb1');
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.archived).toBe(true);
+    expect(typeof json.archivedAt).toBe('string');
+    expect(typeof json.batchId).toBe('string');
+    expect(json.project).toEqual({ id: 'pb1', name: 'Bot Row pb1' });
+
+    const board = await readBoard();
+    const p = board.projects.find((x) => x.id === 'pb1')!;
+    expect(typeof p.archivedAt).toBe('string');
+    // Archive, NOT the admin "Delete permanently" tombstone — that is the
+    // whole point, because deletedAt has no way back.
+    expect(p.deletedAt).toBeUndefined();
+    expect(p.updatedBy).toBe('SOW Bot - Aboud');
+  });
+
+  it('logs an `archive` activity entry with source api and a batchId, and no changes map', async () => {
+    await seedBotProject('pb1');
+    const batchId = (await (await del('/projects/pb1')).json()).batchId;
+    const board = await readBoard();
+    const entry = board.activity.find((a) => a.action === 'archive')!;
+    expect(entry).toBeTruthy();
+    expect(entry.projectId).toBe('pb1');
+    expect(entry.actor).toBe('SOW Bot - Aboud');
+    expect(entry.source).toBe('api');
+    expect(entry.batchId).toBe(batchId);
+    expect(entry.changes).toBeUndefined();
+  });
+
+  it('the archive shows up in GET /changes under its own batchId — the handle for reverting it', async () => {
+    await seedBotProject('pb1');
+    const batchId = (await (await del('/projects/pb1')).json()).batchId;
+    const res = await get(`/changes?batchId=${batchId}`);
+    const { changes } = await res.json();
+    expect(changes).toHaveLength(1);
+    expect(changes[0]).toMatchObject({ projectId: 'pb1', action: 'archive', actor: 'SOW Bot - Aboud', source: 'api' });
+  });
+
+  it('the archived row drops out of GET /board', async () => {
+    await seedBotProject('pb1');
+    expect((await (await get('/board')).json()).projects.map((r: { id: string }) => r.id)).toContain('pb1');
+    await del('/projects/pb1');
+    expect((await (await get('/board')).json()).projects.map((r: { id: string }) => r.id)).not.toContain('pb1');
+  });
+
+  it('end-to-end through the real create route, not a seeded row', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      const created = await post('/projects', { name: 'Created Then Removed' });
+      expect(created.status).toBe(201);
+      const { project } = await created.json();
+      tick(2);
+      const res = await del(`/projects/${project.id}`);
+      expect(res.status).toBe(200);
+      expect((await res.json()).archived).toBe(true);
+    });
+  });
+
+  it('403 not_bot_created — no create entry in the log at all (fails CLOSED)', async () => {
+    // p1 from the shared seed: a project with no create activity, exactly how
+    // a row whose create entry has aged off the capped log looks.
+    const res = await del('/projects/p1');
+    expect(res.status).toBe(403);
+    const json = await res.json();
+    expect(json.code).toBe('forbidden');
+    expect(json.reason).toBe('not_bot_created');
+    const board = await readBoard();
+    expect(board.projects.find((x) => x.id === 'p1')!.archivedAt).toBeUndefined();
+  });
+
+  it('403 not_bot_created — a human created the row', async () => {
+    await seedBotProject('pb2', {
+      project: { createdBy: 'Omar Rajab', updatedBy: 'Omar Rajab' },
+      create: { actor: 'Omar Rajab', source: undefined },
+    });
+    const json = await (await del('/projects/pb2')).json();
+    expect(json.reason).toBe('not_bot_created');
+    expect(json.error).toContain('Omar Rajab');
+  });
+
+  it('403 not_via_api — the bot\'s own user added it in the BROWSER, not through this API', async () => {
+    await seedBotProject('pb3', { create: { source: undefined } });
+    const res = await del('/projects/pb3');
+    expect(res.status).toBe(403);
+    expect((await res.json()).reason).toBe('not_via_api');
+  });
+
+  it('403 touched_by_others — a human changed a field since', async () => {
+    await seedBotProject('pb4');
+    const board = await readBoard();
+    board.activity.push({
+      id: 'act-human', projectId: 'pb4', actor: 'Omar Rajab', action: 'update',
+      changes: { rating: { old: '—', new: '4 stars' } }, at: NOW,
+    });
+    await store.setJSON('board', board);
+    const res = await del('/projects/pb4');
+    expect(res.status).toBe(403);
+    expect((await res.json()).reason).toBe('touched_by_others');
+    expect((await readBoard()).projects.find((x) => x.id === 'pb4')!.archivedAt).toBeUndefined();
+  });
+
+  it('403 touched_by_others — a human posted an update on it', async () => {
+    await seedBotProject('pb5');
+    const board = await readBoard();
+    board.updates.push({ id: 'u-h', projectId: 'pb5', text: 'I am working on this', by: 'Omar Rajab', at: NOW, kind: 'note', updatedAt: NOW });
+    await store.setJSON('board', board);
+    const res = await del('/projects/pb5');
+    expect(res.status).toBe(403);
+    expect((await res.json()).reason).toBe('touched_by_others');
+  });
+
+  it('a human\'s DELETED update does not block it — the thread is empty again', async () => {
+    await seedBotProject('pb6');
+    const board = await readBoard();
+    board.updates.push({
+      id: 'u-gone', projectId: 'pb6', text: 'oops', by: 'Omar Rajab', at: NOW, kind: 'note', updatedAt: NOW,
+      deleted: { at: NOW, by: 'Omar Rajab' },
+    });
+    await store.setJSON('board', board);
+    expect((await del('/projects/pb6')).status).toBe(200);
+  });
+
+  it('403 touched_by_others — a human DRAG-REORDERED it, which logs no activity at all', async () => {
+    // The gap the project.updatedBy check exists to close: activityForPatch
+    // deliberately skips `position`, so the activity log is silent here.
+    await seedBotProject('pb7', { project: { updatedBy: 'Omar Rajab', position: 5 } });
+    const res = await del('/projects/pb7');
+    expect(res.status).toBe(403);
+    expect((await res.json()).reason).toBe('touched_by_others');
+  });
+
+  it('the bot\'s OWN later edits never block it', async () => {
+    await onTicks(async (tick) => {
+      await seedBotProject('pb8');
+      tick(1);
+      await patch('/projects/pb8', { stars: 3 });
+      tick(2);
+      await post('/projects/pb8/updates', { text: 'my own note' });
+      tick(3);
+      expect((await del('/projects/pb8')).status).toBe(200);
+    });
+  });
+
+  it('a second DELETE is a 200 noop, not a double write', async () => {
+    await seedBotProject('pb9');
+    await del('/projects/pb9');
+    const res = await del('/projects/pb9');
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.noop).toBe(true);
+    const board = await readBoard();
+    expect(board.activity.filter((a) => a.action === 'archive')).toHaveLength(1);
+  });
+
+  it('once a HUMAN restores it, the bot can no longer re-archive it', async () => {
+    await onTicks(async (tick) => {
+      await seedBotProject('pb10');
+      tick(1);
+      await del('/projects/pb10');
+      // A human hits Restore in the browser: archivedAt cleared, `restore` logged.
+      tick(2);
+      const board = await readBoard();
+      const p = board.projects.find((x) => x.id === 'pb10')!;
+      delete p.archivedAt;
+      p.updatedBy = 'Omar Rajab';
+      p.updatedAt = new Date().toISOString();
+      board.activity.push({ id: 'act-restore-h', projectId: 'pb10', actor: 'Omar Rajab', action: 'restore', at: p.updatedAt });
+      await store.setJSON('board', board);
+
+      tick(3);
+      const res = await del('/projects/pb10');
+      expect(res.status).toBe(403);
+      expect((await res.json()).reason).toBe('touched_by_others');
+    });
+  });
+
+  it('replays an Idempotency-Key instead of archiving twice', async () => {
+    await seedBotProject('pb11');
+    const first = await del('/projects/pb11', BOT_TOKEN, { 'Idempotency-Key': 'rm-pb11' });
+    const batchId = (await first.json()).batchId;
+    const second = await del('/projects/pb11', BOT_TOKEN, { 'Idempotency-Key': 'rm-pb11' });
+    expect(await second.json()).toEqual({ idempotent: true, batchId });
+  });
+
+  it('404s for an unknown id, and for a permanently-deleted row', async () => {
+    expect((await del('/projects/nope')).status).toBe(404);
+    await seedBotProject('pb12', { project: { deletedAt: NOW } });
+    expect((await del('/projects/pb12')).status).toBe(404);
+  });
+
+  it('401s for a revoked or unknown token, before any eligibility check', async () => {
+    await seedBotProject('pb13');
+    expect((await del('/projects/pb13', 'sow_live_not-a-real-token')).status).toBe(401);
+  });
+
+  it('a human member\'s token cannot remove the bot\'s project', async () => {
+    await seedBotProject('pb14');
+    const res = await del('/projects/pb14', HUMAN_TOKEN);
+    expect(res.status).toBe(403);
+    expect((await res.json()).reason).toBe('not_bot_created');
+  });
+});
+
+// POST /changes/:batchId/revert, extended 2026-11-30 to the lifecycle actions.
+describe('POST /changes/:batchId/revert — create / archive / restore', () => {
+  it('reverting a bot `create` batch archives the project and logs it', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      const { project, batchId } = await (await post('/projects', { name: 'Reverted Creation' })).json();
+      tick(2);
+      const res = await post(`/changes/${batchId}/revert`, {});
+      expect(res.status).toBe(200);
+      const json = await res.json();
+      expect(json.reverted).toEqual([project.id]);
+      expect(json.blocked).toEqual([]);
+
+      const board = await readBoard();
+      expect(typeof board.projects.find((x) => x.id === project.id)!.archivedAt).toBe('string');
+      const entry = board.activity.find((a) => a.action === 'archive' && a.batchId === json.batchId)!;
+      expect(entry).toMatchObject({ projectId: project.id, actor: 'SOW Bot - Aboud', source: 'api' });
+    });
+  });
+
+  it('reverting a create a human has since touched is BLOCKED — the DELETE guard is not bypassable this way', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      const { project, batchId } = await (await post('/projects', { name: 'Human Took It Over' })).json();
+      tick(2);
+      const board = await readBoard();
+      board.activity.push({
+        id: 'act-h2', projectId: project.id, actor: 'Omar Rajab', action: 'update',
+        changes: { coordinator: { old: '—', new: 'Omar Rajab' } }, at: new Date().toISOString(),
+      });
+      await store.setJSON('board', board);
+
+      tick(3);
+      const res = await post(`/changes/${batchId}/revert`, {});
+      expect(res.status).toBe(200);
+      const json = await res.json();
+      expect(json.reverted).toEqual([]);
+      expect(json.blocked).toEqual([{ projectId: project.id, action: 'create', reason: 'touched_by_others', detail: expect.stringContaining('Omar Rajab') }]);
+      // Still a live row.
+      expect((await readBoard()).projects.find((x) => x.id === project.id)!.archivedAt).toBeUndefined();
+    });
+  });
+
+  it('reverting the bot\'s own archive restores the project', async () => {
+    await onTicks(async (tick) => {
+      await seedBotProject('pr1');
+      tick(1);
+      const { batchId } = await (await del('/projects/pr1')).json();
+      tick(2);
+      const res = await post(`/changes/${batchId}/revert`, {});
+      expect(res.status).toBe(200);
+      expect((await res.json()).reverted).toEqual(['pr1']);
+
+      const board = await readBoard();
+      expect(board.projects.find((x) => x.id === 'pr1')!.archivedAt).toBeUndefined();
+      expect(board.activity.some((a) => a.action === 'restore' && a.actor === 'SOW Bot - Aboud')).toBe(true);
+      // Back on the board for real.
+      expect((await (await get('/board')).json()).projects.map((r: { id: string }) => r.id)).toContain('pr1');
+    });
+  });
+
+  it('reverting the same create twice reports a conflict on archivedAt, not a second archive', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      const { project, batchId } = await (await post('/projects', { name: 'Double Revert' })).json();
+      tick(2);
+      await post(`/changes/${batchId}/revert`, {});
+      tick(3);
+      const res = await post(`/changes/${batchId}/revert`, {});
+      const json = await res.json();
+      expect(json.reverted).toEqual([]);
+      expect(json.conflicts).toEqual([{ projectId: project.id, fields: ['archivedAt'] }]);
+    });
+  });
+
+  it('refuses to revert a HUMAN\'s archive — lifecycle reverts are own-action only', async () => {
+    await seedBotProject('pr2', { project: { archivedAt: NOW, updatedBy: 'Omar Rajab' } });
+    const board = await readBoard();
+    board.activity.push({ id: 'act-h-arch', projectId: 'pr2', actor: 'Omar Rajab', action: 'archive', batchId: 'human-batch', at: NOW });
+    await store.setJSON('board', board);
+
+    const res = await post('/changes/human-batch/revert', {});
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.reverted).toEqual([]);
+    expect(json.blocked).toEqual([{ projectId: 'pr2', action: 'archive', reason: 'not_own_action', detail: expect.stringContaining('Omar Rajab') }]);
+    expect((await readBoard()).projects.find((x) => x.id === 'pr2')!.archivedAt).toBe(NOW);
+  });
+
+  it('still 404s for a batch with nothing reversible in it', async () => {
+    await seedBotProject('pr3');
+    await post('/projects/pr3/updates', { text: 'a note' });
+    const board = await readBoard();
+    const noteBatch = board.activity.find((a) => a.action === 'update-post')!.batchId as string;
+    expect((await post(`/changes/${noteBatch}/revert`, {})).status).toBe(404);
+    expect((await post('/changes/no-such-batch/revert', {})).status).toBe(404);
+  });
+
+  it('regression — reverting a plain field change still works and still reports conflicts', async () => {
+    await onTicks(async (tick) => {
+      const board = await readBoard();
+      board.labels.push(
+        { id: 'status-new', columnKey: 'status', name: 'New', isDefault: true },
+        { id: 'status-wip', columnKey: 'status', name: 'Working on it' },
+      );
+      const p = board.projects.find((x) => x.id === 'p1')!;
+      p.statusId = 'status-new';
+      await store.setJSON('board', board);
+
+      tick(1);
+      const { batchId } = await (await patch('/projects/p1', { status: 'Working on it' })).json();
+      tick(2);
+      const res = await post(`/changes/${batchId}/revert`, {});
+      expect((await res.json()).reverted).toEqual(['p1']);
+      expect((await readBoard()).projects.find((x) => x.id === 'p1')!.statusId).toBe('status-new');
+    });
   });
 });
 

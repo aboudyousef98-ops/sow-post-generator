@@ -2307,3 +2307,125 @@ file; all 153 tests in those two files pass clean in isolation in 74s).
 **Not deployed** — this is a production bug fix, but holding for Aboud's
 explicit go per the session's standing protocol rather than assuming
 urgency overrides it.
+
+---
+
+## 2026-11-30 (cont.) — Bot API: a sanctioned way to remove a project it created ✅ done, tested — PENDING
+
+**Ask (Aboud):** `DELETE /api/bot/v1/projects/:id`, soft delete/archive, allowed
+ONLY when the project was created by "SOW Bot - Aboud" via the bot API and has
+no updates from anyone else — otherwise 403. Also make
+`POST /changes/:batchId/revert` support reverting a bot `create` batch (archives
+the project). Log both in `/changes` so they can be reverted. Test on
+`sowpost-test` only, no deploy.
+
+### It archives — it does not write `deletedAt`
+
+The one judgement call worth recording. `deletedAt` in this app is the admin
+"Delete permanently" tombstone: hidden everywhere, wins merges, no route back.
+`archivedAt` is the reversible lifecycle state — the row drops off
+`GET /board`, a human still sees it under "Show archived" and can Restore it,
+and the revert route can undo it. "Log it so it can be reverted" is only true
+of the second one, so `DELETE` sets `archivedAt` and logs the `archive` action,
+exactly as the browser board does for a human archive. There is still **no
+route on this API that writes a `deletedAt`**, for any token.
+
+Side effect worth knowing: the activity bell already renders `archive` /
+`restore` ("archived it" / "restored it" in `src/lib/notifications.ts`), so the
+team sees the bot's removals with **zero client change**.
+
+### The eligibility rule — `botRemovable` in `lib/botBoard.ts`
+
+ONE pure function, shared by BOTH callers, because if revert were laxer the 403
+would be theatre — any token could reach the same outcome by reverting its own
+create batch instead. Refuses with a stable `reason`:
+
+| `reason` | When |
+|---|---|
+| `not_bot_created` | Someone else created the row, **or there is no `create` entry in the log at all** — fails CLOSED, see below |
+| `not_via_api` | The bot's own user added it in the browser, not through this API |
+| `touched_by_others` | Anyone else changed a field, posted an update, reordered the row, or restored it since |
+
+Three things that took deciding:
+
+- **Fails closed on missing evidence.** The proof is a `create` activity entry
+  with `source: 'api'`, and the activity log is capped at 5,000 — so a
+  bot-created row old enough for its create entry to have aged off becomes
+  un-removable rather than removable-by-default. Right direction to fail for a
+  destructive op; a human can always archive it in the browser.
+- **`project.updatedBy` is checked too, and it is not redundant.** A
+  drag-reorder writes `position` + `updatedBy` and logs **no activity at all**
+  (`activityForPatch` skips `position` deliberately), so the activity checks
+  alone cannot see a human who only moved the row.
+- **The bot's own later edits and notes never count** as "someone else".
+
+### Revert, extended
+
+`POST /changes/:batchId/revert` now reverses `create` → archive,
+`archive` → restore, `restore` → archive, on top of the existing `update`
+field diffs. New response key `blocked: [{projectId, action, reason, detail}]`
+for a refusal, separate from `conflicts` (= skipped because the value moved
+on; a lifecycle conflict reports `fields: ["archivedAt"]`).
+
+**The three lifecycle reverts are own-action only** — `actor` must be this
+token and `source` must be `api`. Field-level `update` reverts keep today's
+behaviour of reversing anyone's logged change. Widening lifecycle to anyone
+would let a bot un-archive rows a human deliberately filed away, or re-archive
+rows a human deliberately brought back. Not granted; `reason: not_own_action`.
+
+### Deliberately NOT added
+
+- **No `project.archived` webhook event.** Not in the ask, and it would need a
+  new entry in `botconfig`'s `EVENTS` plus a Settings checkbox. Worth asking
+  for: SOW Bot's endpoint currently gets a `project.created` and then never
+  hears that the row went away. One-line change if wanted.
+- **No change to the browser board.** It already handles `archivedAt`, the
+  archived-row badge, Show archived, Restore, and the bell strings.
+
+### Tests
+
+`netlify/functions/lib/bot.test.ts`: **34 → 62 tests** (28 new) — the happy
+path, the `archive` entry's shape, `GET /changes` carrying it, the row leaving
+`GET /board`, every refusal above (incl. the drag-reorder gap and a human's
+*deleted* note NOT blocking), the noop second DELETE, `Idempotency-Key` replay,
+404s, 401, a human token refused, plus the revert matrix: create→archive,
+archive→restore, double-revert conflict, a human's archive blocked, and a
+regression test that plain field reverts still work.
+
+Full gate green: **99 files / 1852 tests**, `tsc --noEmit` clean,
+`eslint src netlify --max-warnings 0` clean, `vite build` clean.
+
+### Live test on sowpost-test — 30/30
+
+Run through `netlify dev`, which resolves `BLOBS_STORE_NAME=sowpost-test`
+(verified via `netlify env:get --context dev`), against the real
+`sowpost-test` dataset (527 projects / 3,891 activity / 88 updates), served by
+the CLI's local blobs sandbox seeded from a dump of that store. **Production
+`sowpost` was never opened.**
+
+- 21/21 on the main scenario: create → DELETE → off the board → `archive` in
+  `/changes` → noop on retry → revert → restored and back on the board →
+  revert the create batch → archived again → second revert = `archivedAt`
+  conflict → 403 on a real team row ("Steven R TAYLOR", last edited by Anas
+  Yaghmour → `not_bot_created`) → `Idempotency-Key` replay → 404 / 401.
+- 9/9 on the refusal that matters, driven with a **real second identity**
+  (a token minted for `orajab` in the local sandbox, not a hand-written
+  activity row): Omar edits a bot-created project → `403 touched_by_others`
+  ("cannot remove this project: Omar Rajab updated it"); Omar posts a note →
+  same 403; **reverting the create batch is blocked too**, so the guard is
+  genuinely not bypassable; and Omar cannot revert the bot's own create
+  (`not_own_action`).
+
+**Cloud `sowpost-test` left clean:** the only cloud write was minting a bot
+token into `tokens` (there were no live ones left — all 4 were revoked), and
+it has been revoked again; `tokens` now reads 5 records, 0 live. `board`
+re-pulled after the run and confirmed **byte-identical** (1,280,855 bytes) to
+the pre-run dump. The seeded local sandbox, the store dump, and the throwaway
+driver scripts were all deleted.
+
+**Verified at the data level, not in the UI:** the claim that a human sees the
+row under "Show archived" and can Restore it rests on the bot writing the
+*same* `archivedAt` field and the *same* `archive`/`restore` activity actions
+the browser board already writes — not on a click-through of the board.
+
+**Not deployed** — holding for "yalla deploy" per the standing protocol.

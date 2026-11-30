@@ -512,6 +512,83 @@ export function findSimilar(projects: Project[], name: string, threshold = DUPLI
     .sort((a, b) => b.score - a.score);
 }
 
+// ---- removal eligibility (Aboud 2026-11-30) ---------------------------------
+//
+// "Allowed ONLY when the project was created by the bot via the bot API and
+// has no updates from anyone else; otherwise 403."
+//
+// ONE definition, shared by BOTH callers in bot.mts — `DELETE /projects/:id`
+// and the revert of a `create` batch. They must never drift: if revert were
+// laxer, the guard on DELETE would be theatre, because the same bot could
+// reach the identical outcome by reverting its own create batch instead.
+//
+// Fail-CLOSED on missing evidence. The proof that the bot created a row is a
+// `create` activity entry with `source: 'api'`, and the activity log is capped
+// at ACTIVITY_CAP — so a bot-created row old enough for its create entry to
+// have fallen off the tail becomes un-removable rather than removable-by-
+// default. For a destructive operation that is the right direction to fail,
+// and a human can always archive the row in the browser.
+
+/** The `updates` thread rows this check reads — only the fields it needs. */
+export interface UpdateLike {
+  projectId?: string;
+  by?: string;
+  deleted?: { at: string; by: string };
+}
+
+/**
+ * Why a removal was refused — STABLE, branch-on-able strings, same contract as
+ * the API's `code` field. `not_own_action` is only ever produced by the revert
+ * path (see bot.mts), never by this function.
+ */
+export type RemovalBlock = 'not_bot_created' | 'not_via_api' | 'touched_by_others';
+
+export type Removable = { ok: true } | { ok: false; reason: RemovalBlock; detail: string };
+
+export function botRemovable(project: Project, activity: Activity[], updates: UpdateLike[], actor: string): Removable {
+  const acts = activity.filter((a) => a.projectId === project.id);
+
+  const creates = acts.filter((a) => a.action === 'create');
+  if (creates.length === 0) {
+    return {
+      ok: false,
+      reason: 'not_bot_created',
+      detail:
+        'no create entry in the activity log for this project — it was created before the log, has aged off the capped log, or was not created through this API',
+    };
+  }
+  const own = creates.find((a) => a.actor === actor && a.source === 'api');
+  if (!own) {
+    const other = creates.find((a) => a.actor !== actor);
+    if (other) return { ok: false, reason: 'not_bot_created', detail: `created by ${other.actor ?? 'someone else'}` };
+    // Same actor, but not through this API — a human logged into the app as
+    // the bot's own user and added the row in the browser.
+    return { ok: false, reason: 'not_via_api', detail: 'created in the browser, not through the bot API' };
+  }
+  // Belt and braces: the stored row must agree with the log.
+  if (project.createdBy && project.createdBy !== actor) {
+    return { ok: false, reason: 'not_bot_created', detail: `the project records createdBy "${project.createdBy}"` };
+  }
+
+  const foreignAct = acts.find((a) => a.actor && a.actor !== actor);
+  if (foreignAct) {
+    return { ok: false, reason: 'touched_by_others', detail: `${foreignAct.actor} ${foreignAct.action ?? 'changed'}d it` };
+  }
+  const foreignUpdate = updates.find((u) => u.projectId === project.id && !u.deleted && u.by && u.by !== actor);
+  if (foreignUpdate) {
+    return { ok: false, reason: 'touched_by_others', detail: `${foreignUpdate.by} posted an update on it` };
+  }
+  // The last line of defence, and not redundant: a drag-reorder writes
+  // `position` + `updatedBy` and logs NO activity at all (deliberately — see
+  // activityForPatch in src/lib/board.ts), so the two checks above cannot see
+  // a human who only moved the row.
+  if (project.updatedBy && project.updatedBy !== actor) {
+    return { ok: false, reason: 'touched_by_others', detail: `last edited by ${project.updatedBy}` };
+  }
+
+  return { ok: true };
+}
+
 // ---- revert one logged change (server copy of src/lib/board.reversePatch) ---
 
 const DASH = '—';

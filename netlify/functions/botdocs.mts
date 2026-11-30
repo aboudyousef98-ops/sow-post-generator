@@ -25,6 +25,7 @@ const html = `<!DOCTYPE html>
     --get: #4ec9a0;
     --post: #e0a05a;
     --patch: #c08bff;
+    --delete: #f08a8a;
   }
   * { box-sizing: border-box; }
   body {
@@ -62,6 +63,7 @@ const html = `<!DOCTYPE html>
   .m-get { background: var(--get); }
   .m-post { background: var(--post); }
   .m-patch { background: var(--patch); }
+  .m-delete { background: var(--delete); }
   .path { font-family: ui-monospace, monospace; font-size: 14px; color: var(--text); word-break: break-all; }
   table { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 13px; }
   th, td { text-align: left; border-bottom: 1px solid var(--border); padding: 6px 8px; vertical-align: top; }
@@ -103,7 +105,7 @@ const html = `<!DOCTYPE html>
     retrieved again.
   </p>
   <p>
-    On write requests (<code>POST</code> / <code>PATCH</code>) you may send an optional
+    On write requests (<code>POST</code> / <code>PATCH</code> / <code>DELETE</code>) you may send an optional
     <code>Idempotency-Key</code> header. Retrying a write with the same key will not create
     a duplicate — handlers are idempotent, which matters because clients and webhooks retry.
   </p>
@@ -116,7 +118,7 @@ const html = `<!DOCTYPE html>
     <tr><th>Status</th><th><code>code</code></th><th>Meaning</th></tr>
     <tr><td>400</td><td><code>bad_request</code></td><td>Missing/invalid field in the request body</td></tr>
     <tr><td>401</td><td><code>unauthorized</code></td><td>Token missing, unknown, or revoked &mdash; stop the run and report it, don't retry</td></tr>
-    <tr><td>403</td><td><code>forbidden</code></td><td>Not your update, or a column you don't have edit rights on</td></tr>
+    <tr><td>403</td><td><code>forbidden</code></td><td>Not your update, a column you don't have edit rights on, or a project that isn't yours to remove &mdash; that last case also carries a <code>reason</code> (see <a href="#delete-project">DELETE /projects/:id</a>)</td></tr>
     <tr><td>404</td><td><code>not_found</code></td><td>No such project/update/endpoint, or it's soft-deleted &mdash; skip that item and report it</td></tr>
     <tr><td>409</td><td><code>conflict</code></td><td>Possible duplicate project name</td></tr>
     <tr><td>413</td><td><code>payload_too_large</code></td><td>Request body over the size cap</td></tr>
@@ -145,6 +147,7 @@ const html = `<!DOCTYPE html>
       <li><a href="#get-matchreport">GET /match-report</a></li>
       <li><a href="#post-projects">POST /projects</a></li>
       <li><a href="#patch-project">PATCH /projects/:id</a></li>
+      <li><a href="#delete-project">DELETE /projects/:id</a></li>
       <li><a href="#post-update">POST /projects/:id/updates</a></li>
       <li><a href="#patch-update">PATCH /projects/:id/updates/:updateId</a></li>
       <li><a href="#get-changes">GET /changes</a></li>
@@ -351,6 +354,67 @@ const html = `<!DOCTYPE html>
 }</code></pre>
   </div>
 
+  <h2 id="delete-project">Remove a project you created</h2>
+  <div class="ep">
+    <p><span class="method m-delete">DELETE</span><span class="path">/api/bot/v1/projects/:id</span></p>
+    <p>
+      <strong>Archives</strong> a project &mdash; the sanctioned way to take back a row you added
+      by mistake (a mis-parsed message, a duplicate you only spotted afterwards).
+    </p>
+    <p>
+      This is a <strong>soft</strong> removal, deliberately. The row is set to
+      <code>archivedAt</code>, which is the app's reversible lifecycle state: it drops out of
+      <code>GET /board</code>, a human still sees it under "Show archived" and can restore it in
+      one click, and you can undo it yourself with
+      <a href="#post-revert">POST /changes/:batchId/revert</a>. It is <em>not</em> the admin
+      "Delete permanently" tombstone, and this API has no route that writes one.
+    </p>
+    <div class="note">
+      <strong>Narrow on purpose.</strong> This only works on a project <strong>your own token
+      created through this API</strong> that <strong>nobody else has touched since</strong>.
+      Anything else is <code>403</code>. Once a human has changed a field, posted an update,
+      reordered the row, or restored it after you archived it, the row is theirs &mdash; archive
+      it through a person, not through this endpoint.
+    </div>
+    <h3>Example</h3>
+    <pre><code>curl -X DELETE "$SITE/api/bot/v1/projects/p_123" \\
+  -H "Authorization: Bearer $SOW_BOT_TOKEN" \\
+  -H "Idempotency-Key: remove-p_123"</code></pre>
+    <h3>Response &mdash; 200</h3>
+    <pre><code>{
+  "project": { "id": "p_123", "name": "123 Main St" },
+  "archived": true,
+  "archivedAt": "2026-11-30T12:00:00.000Z",
+  "batchId": "b_44"
+}</code></pre>
+    <p class="muted">
+      Keep that <code>batchId</code> if you might need to put the row back &mdash; it is the handle
+      <a href="#post-revert">revert</a> takes, and the archive also shows up in
+      <a href="#get-changes">GET /changes</a> as an <code>archive</code> entry under it.
+      Calling <code>DELETE</code> again on an already-archived row answers
+      <code>200</code> with <code>"noop": true</code>, so a retry is safe even without an
+      <code>Idempotency-Key</code>.
+    </p>
+    <h3>Response &mdash; 403 (not yours to remove)</h3>
+    <p>
+      Carries the usual <code>error</code>/<code>code</code>, plus a stable
+      <code>reason</code> you can branch on:
+    </p>
+    <pre><code>{
+  "error": "cannot remove this project: Omar Rajab updated it",
+  "code": "forbidden",
+  "reason": "touched_by_others"
+}</code></pre>
+    <table>
+      <tr><th><code>reason</code></th><th>Meaning</th></tr>
+      <tr><td><code>not_bot_created</code></td><td>Someone else created the row &mdash; or there is no <code>create</code> entry in the activity log for it at all, because it predates the log or has aged off it. Treated as "not yours" either way: this check fails closed.</td></tr>
+      <tr><td><code>not_via_api</code></td><td>Created in the browser by a human signed in as your token's user, not through this API.</td></tr>
+      <tr><td><code>touched_by_others</code></td><td>Somebody else has changed a field, posted an update, reordered the row, or restored it since. Your own later edits and notes never count.</td></tr>
+    </table>
+    <h3>Response &mdash; 404</h3>
+    <p>No such project, or it has been permanently deleted by an admin.</p>
+  </div>
+
   <h2 id="post-update">Add an update (note)</h2>
   <div class="ep">
     <p><span class="method m-post">POST</span><span class="path">/api/bot/v1/projects/:id/updates</span></p>
@@ -447,15 +511,57 @@ const html = `<!DOCTYPE html>
       Reverses a batch of changes. <strong>Conflict-safe</strong>: it skips any field that was
       changed since the batch, rather than clobbering newer work.
     </p>
+    <p>Which logged actions can be reversed, and into what:</p>
+    <table>
+      <tr><th>Logged action</th><th>Reverting it</th></tr>
+      <tr><td><code>update</code></td><td>Puts each changed field back to its old value</td></tr>
+      <tr><td><code>create</code></td><td><strong>Archives</strong> the project the batch created &mdash; identical in effect to <a href="#delete-project">DELETE /projects/:id</a>, and held to the <strong>same eligibility rule</strong></td></tr>
+      <tr><td><code>archive</code></td><td>Restores the project (puts the row back on the board)</td></tr>
+      <tr><td><code>restore</code></td><td>Archives it again</td></tr>
+    </table>
+    <p class="muted">
+      Update-thread actions (<code>update-post</code>, <code>update-edit</code>,
+      <code>update-delete</code>) are not reversible here &mdash; edit your own note with
+      <a href="#patch-update">PATCH /projects/:id/updates/:updateId</a> instead. A batch with
+      nothing reversible in it answers <code>404</code>.
+    </p>
+    <p>
+      The three lifecycle actions are <strong>own-action only</strong>: you can reverse an
+      <code>archive</code>, <code>restore</code> or <code>create</code> that
+      <strong>your token</strong> performed <strong>through this API</strong>, never one a human
+      performed in the browser. Reversing a human's archive would put a row back that a person
+      deliberately filed away. Field-level <code>update</code> reverts are unchanged and still
+      work on anyone's logged change.
+    </p>
     <h3>Example</h3>
     <pre><code>curl -X POST "$SITE/api/bot/v1/changes/b_43/revert" \\
   -H "Authorization: Bearer $SOW_BOT_TOKEN"</code></pre>
     <h3>Response</h3>
     <pre><code>{
-  "batchId": "b_43",
+  "batchId": "b_99",
   "reverted": ["p_123"],
-  "conflicts": [ { "projectId": "p_124", "fields": ["status"] } ]
+  "conflicts": [ { "projectId": "p_124", "fields": ["status"] } ],
+  "blocked": [
+    {
+      "projectId": "p_125",
+      "action": "create",
+      "reason": "touched_by_others",
+      "detail": "Omar Rajab updated it"
+    }
+  ]
 }</code></pre>
+    <table>
+      <tr><th>Field</th><th>Meaning</th></tr>
+      <tr><td><code>batchId</code></td><td>The <strong>new</strong> batch the revert itself was logged under &mdash; revert that one to undo the undo</td></tr>
+      <tr><td><code>reverted</code></td><td>Project ids actually changed</td></tr>
+      <tr><td><code>conflicts</code></td><td>Skipped because the value moved on since. For a lifecycle revert the field is <code>archivedAt</code> &mdash; e.g. the row is already archived, so there is nothing to do</td></tr>
+      <tr><td><code>blocked</code></td><td>Refused outright, with the same <code>reason</code> vocabulary as <a href="#delete-project">DELETE</a>, plus <code>not_own_action</code> for a lifecycle entry that was not yours</td></tr>
+    </table>
+    <p class="muted">
+      When nothing could be reverted the call still answers <code>200</code>, with an empty
+      <code>reverted</code> and a <code>note</code> saying why &mdash; check
+      <code>conflicts</code> and <code>blocked</code> rather than the status code.
+    </p>
   </div>
 
   <h2 id="browser">Browser-facing management endpoints</h2>

@@ -25,6 +25,8 @@ import {
   REDESIGN_HCO_SIGNED,
   REDESIGN_TYPES,
   REDESIGN_WAITING_ON,
+  type UpdateLike,
+  botRemovable,
   coordinatorLoads,
   findSimilar,
   installFeedbackOf,
@@ -250,6 +252,10 @@ export default async (req: Request): Promise<Response> => {
     // GET /projects/:id
     if (seg.length === 2 && seg[0] === 'projects' && method === 'GET') {
       return await getProject(store, seg[1]);
+    }
+    // DELETE /projects/:id
+    if (seg.length === 2 && seg[0] === 'projects' && method === 'DELETE') {
+      return await removeProject(store, req, seg[1], who);
     }
     // POST /projects/:id/updates
     if (seg.length === 3 && seg[0] === 'projects' && seg[2] === 'updates' && method === 'POST') {
@@ -596,6 +602,78 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
   return jsonResponse(200, { project: row, batchId }, undefined);
 }
 
+// ---- DELETE /projects/:id ---------------------------------------------------
+//
+// The bot's sanctioned way to take back a project IT created (Aboud
+// 2026-11-30) — the alternative was SOW Bot asking a human to clean up after
+// every mis-parsed Slack message, which in practice means the row just sits
+// there.
+//
+// It ARCHIVES. It does not write the `deletedAt` tombstone, and it must not:
+// `deletedAt` is the admin "Delete permanently" state — hidden everywhere,
+// wins merges, no route back. `archivedAt` is this app's reversible lifecycle
+// state: the row stays on the board under "Show archived", the activity bell
+// already renders `archive`/`restore` with no client change, a human can
+// restore it by hand, and `POST /changes/:batchId/revert` below can undo it.
+// That is what makes "log it so it can be reverted" true rather than
+// aspirational.
+//
+// Narrow by design — see botRemovable in lib/botBoard for the full rule. A bot
+// may not retract a row the team has started working on, so anything it did
+// not create through this API, or that anyone else has touched since, is 403.
+async function removeProject(store: Store, req: Request, id: string, who: BotIdentity): Promise<Response> {
+  const idemKey = req.headers.get('idempotency-key');
+  const prior = await idempotentBatch(store, idemKey);
+  if (prior) return jsonResponse(200, { idempotent: true, batchId: prior }, undefined);
+
+  const board = await readBoard(store);
+  const before = (board.projects as unknown as Project[]).find((p) => p.id === id);
+  // A `deletedAt` tombstone reads as gone everywhere else in this app (and in
+  // editUpdate above, for a deleted update) — so it reads as gone here too,
+  // rather than as "already archived, nothing to do".
+  if (!before || before.deletedAt) return err(404, 'no such project');
+
+  const verdict = botRemovable(
+    before,
+    board.activity as unknown as Activity[],
+    (board.updates ?? []) as unknown as UpdateLike[],
+    who.displayName,
+  );
+  if (!verdict.ok) {
+    // `code` stays the standard `forbidden` so existing error handling keeps
+    // working; `reason` is the extra, equally stable discriminator for a
+    // client that wants to tell "not mine" from "someone else touched it".
+    return jsonResponse(403, { error: `cannot remove this project: ${verdict.detail}`, code: 'forbidden', reason: verdict.reason }, undefined);
+  }
+
+  // Already archived by this same bot — retry-safe without an
+  // Idempotency-Key, same noop convention as PATCH /projects/:id. (A human
+  // RESTORING it in the meantime does not land here: that logs a `restore`
+  // by someone else, which botRemovable refuses above.)
+  if (before.archivedAt) {
+    return jsonResponse(200, { project: { id: before.id, name: before.name }, archived: true, archivedAt: before.archivedAt, noop: true }, undefined);
+  }
+
+  const now = new Date().toISOString();
+  const batchId = uuid();
+  const after: Project = { ...before, archivedAt: now, updatedAt: now, updatedBy: who.displayName };
+  // `archive` is its OWN action with no `changes` map — exactly how the
+  // browser board logs a human archive (activityForPatch in src/lib/board.ts
+  // skips archivedAt/deletedAt: "logged as their own actions"). So
+  // reverseFromActivity, which only understands a `changes` diff, cannot
+  // reverse it — revertBatch handles the lifecycle actions explicitly instead.
+  const activity: Activity = { id: uuid(), projectId: id, actor: who.displayName, action: 'archive', batchId, source: 'api', at: now };
+
+  const merged = await applyToBoard(store, { projects: [after as never], activity: [activity as never] });
+  if (!merged) return err(503, 'conflict, retry');
+  await recordIdempotency(store, idemKey, batchId, Date.parse(now));
+  console.log(JSON.stringify({ at: now, endpoint: 'bot', op: 'archive', id: id.slice(0, 8), by: who.username, batchId: batchId.slice(0, 8) }));
+  // Light shape on purpose: an archived row is no longer a `GET /board` row,
+  // so returning a full serialized row would describe something the board
+  // does not show.
+  return jsonResponse(200, { project: { id: after.id, name: after.name }, archived: true, archivedAt: now, batchId }, undefined);
+}
+
 // ---- POST /projects/:id/updates ---------------------------------------------
 
 async function addUpdate(store: Store, req: Request, id: string, who: BotIdentity): Promise<Response> {
@@ -669,11 +747,38 @@ async function editUpdate(store: Store, req: Request, projectId: string, updateI
 
 // ---- POST /changes/:batchId/revert ------------------------------------------
 
+// What this route can reverse. `update` is the original (field diffs, via
+// reverseFromActivity). The three LIFECYCLE actions joined on 2026-11-30 so a
+// bot can undo its own `create` — "reverting a create archives the project",
+// per the ask — and then undo that archive again.
+//
+// Still deliberately absent: `update-post` / `update-edit` / `update-delete`.
+// Those are thread posts, not board state; the bot already has
+// `PATCH /projects/:id/updates/:updateId` for its own notes.
+const REVERSIBLE_ACTIONS = new Set(['update', 'create', 'archive', 'restore']);
+
+/** What reverting a lifecycle entry turns into. */
+const LIFECYCLE_INVERSE: Record<string, 'archive' | 'restore'> = {
+  create: 'archive', // reverting "the bot added this row" = filing it away
+  archive: 'restore',
+  restore: 'archive',
+};
+
+/** Refused outright, as opposed to `conflicts` (= skipped because it moved on). */
+interface BlockedRevert {
+  projectId: string;
+  action: string;
+  reason: string;
+  detail: string;
+}
+
 async function revertBatch(store: Store, batchId: string, who: BotIdentity): Promise<Response> {
   const board = await readBoard(store);
   const labels = board.labels as unknown as Label[];
   const projects = board.projects as unknown as Project[];
-  const entries = (board.activity as unknown as Activity[]).filter((a) => a.batchId === batchId && a.action === 'update');
+  const activity = board.activity as unknown as Activity[];
+  const updates = (board.updates ?? []) as unknown as UpdateLike[];
+  const entries = activity.filter((a) => a.batchId === batchId && REVERSIBLE_ACTIONS.has(a.action ?? ''));
   if (entries.length === 0) return err(404, 'no reversible changes for that batch');
 
   const now = new Date().toISOString();
@@ -682,10 +787,63 @@ async function revertBatch(store: Store, batchId: string, who: BotIdentity): Pro
   const newActivity: Activity[] = [];
   const reverted: string[] = [];
   const conflicts: { projectId: string; fields: string[] }[] = [];
+  const blocked: BlockedRevert[] = [];
 
   for (const entry of entries) {
     const p = projects.find((x) => x.id === entry.projectId);
-    if (!p) continue;
+    // A permanently-deleted row is gone everywhere else; un-archiving or
+    // re-archiving it here would be writing to a tombstone.
+    if (!p || p.deletedAt) continue;
+
+    // --- lifecycle entries (create / archive / restore) ---
+    if (entry.action !== 'update') {
+      // Scoped to THIS token's own API actions, unlike the `update` path
+      // below, which has always reversed anyone's logged field change.
+      // Widening that to lifecycle would hand the bot the power to un-archive
+      // rows a human deliberately filed away, or re-archive rows a human
+      // deliberately brought back — a new and much louder capability than
+      // "undo a value". Not granted.
+      if (entry.actor !== who.displayName || entry.source !== 'api') {
+        blocked.push({
+          projectId: p.id,
+          action: entry.action ?? '',
+          reason: 'not_own_action',
+          detail: `${entry.actor ?? 'someone else'} did that outside this API — only the actor can revert it`,
+        });
+        continue;
+      }
+      // Reverting a `create` is the same destructive act as
+      // `DELETE /projects/:id`, so it answers to the SAME eligibility rule.
+      // Without this, the 403 on that route is bypassable by anyone holding a
+      // token: just revert the create batch instead.
+      if (entry.action === 'create') {
+        const verdict = botRemovable(p, activity, updates, who.displayName);
+        if (!verdict.ok) {
+          blocked.push({ projectId: p.id, action: 'create', reason: verdict.reason, detail: verdict.detail });
+          continue;
+        }
+      }
+      const target = LIFECYCLE_INVERSE[entry.action ?? ''];
+      const alreadyThere = target === 'archive' ? !!p.archivedAt : !p.archivedAt;
+      if (alreadyThere) {
+        // Same contract as a field that changed since: skipped, reported,
+        // never clobbered. `archivedAt` IS the field that moved on.
+        conflicts.push({ projectId: p.id, fields: ['archivedAt'] });
+        continue;
+      }
+      const after: Project =
+        target === 'archive'
+          ? { ...p, archivedAt: now, updatedAt: now, updatedBy: who.displayName }
+          : { ...p, archivedAt: undefined, updatedAt: now, updatedBy: who.displayName };
+      changedProjects.push(after);
+      // No `changes` map — the lifecycle actions are their own event, exactly
+      // as the browser board logs them (see removeProject above).
+      newActivity.push({ id: uuid(), projectId: p.id, actor: who.displayName, action: target, batchId: newBatch, source: 'api', at: now });
+      reverted.push(p.id);
+      continue;
+    }
+
+    // --- field diffs (unchanged behaviour) ---
     const { patch, conflicts: c } = reverseFromActivity(entry, p, labels);
     if (c.length) conflicts.push({ projectId: p.id, fields: c });
     if (Object.keys(patch).length === 0) continue;
@@ -697,10 +855,13 @@ async function revertBatch(store: Store, batchId: string, who: BotIdentity): Pro
   }
 
   if (changedProjects.length === 0) {
-    return jsonResponse(200, { batchId: newBatch, reverted: [], conflicts, note: 'nothing reverted — every field changed since' }, undefined);
+    const note = blocked.length
+      ? 'nothing reverted — see `blocked`'
+      : 'nothing reverted — every field changed since';
+    return jsonResponse(200, { batchId: newBatch, reverted: [], conflicts, blocked, note }, undefined);
   }
   const merged = await applyToBoard(store, { projects: changedProjects as never[], activity: newActivity as never[] });
   if (!merged) return err(503, 'conflict, retry');
   console.log(JSON.stringify({ at: now, endpoint: 'bot', op: 'revert', of: batchId.slice(0, 8), into: newBatch.slice(0, 8), by: who.username }));
-  return jsonResponse(200, { batchId: newBatch, reverted, conflicts }, undefined);
+  return jsonResponse(200, { batchId: newBatch, reverted, conflicts, blocked }, undefined);
 }
