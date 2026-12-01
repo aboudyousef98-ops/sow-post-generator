@@ -915,4 +915,67 @@ describe('outgoing webhook payload shapes', () => {
     await patch('/projects/p1', { stars: 4 });
     expect(sendWebhookMock).not.toHaveBeenCalled();
   });
+
+  // project.archived (Aboud 2026-12-01) — without it SOW Bot hears about a
+  // creation and never hears the row went away, so it can keep refreshing a
+  // project that no longer exists.
+  it('project.archived on DELETE: {project: {id, name, status}, archivedAt, actor}', async () => {
+    const board = await readBoard();
+    board.labels.push({ id: 'status-new', columnKey: 'status', name: 'New project' });
+    await store.setJSON('board', board);
+    await seedBotProject('pw1', { project: { statusId: 'status-new' } });
+
+    const res = await del('/projects/pw1');
+    expect(res.status).toBe(200);
+    const archivedAt = (await res.json()).archivedAt;
+    expect(sendWebhookMock).toHaveBeenCalledTimes(1);
+    expect(sendWebhookMock).toHaveBeenCalledWith(store, 'project.archived', {
+      project: { id: 'pw1', name: 'Bot Row pw1', status: 'New project' },
+      archivedAt,
+      actor: 'SOW Bot - Aboud',
+    });
+  });
+
+  it('project.archived fires when a create batch is reverted — same event, same shape', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      const { project, batchId } = await (await post('/projects', { name: 'Reverted And Announced' })).json();
+      sendWebhookMock.mockReset(); // drop the project.created call
+      tick(2);
+      await post(`/changes/${batchId}/revert`, {});
+      expect(sendWebhookMock).toHaveBeenCalledTimes(1);
+      const [, event, data] = sendWebhookMock.mock.calls[0] as [unknown, string, Record<string, unknown>];
+      expect(event).toBe('project.archived');
+      expect(data).toMatchObject({ project: { id: project.id, name: 'Reverted And Announced' }, actor: 'SOW Bot - Aboud' });
+      expect(typeof data.archivedAt).toBe('string');
+    });
+  });
+
+  it('never announces an archive that did not happen — 403, 404 and the noop retry stay silent', async () => {
+    // 403: not the bot's project.
+    await del('/projects/p1');
+    expect(sendWebhookMock).not.toHaveBeenCalled();
+    // 404: no such project.
+    await del('/projects/nope');
+    expect(sendWebhookMock).not.toHaveBeenCalled();
+    // The real archive fires once...
+    await seedBotProject('pw2');
+    await del('/projects/pw2');
+    expect(sendWebhookMock).toHaveBeenCalledTimes(1);
+    // ...and the noop retry does not fire again.
+    await del('/projects/pw2');
+    expect(sendWebhookMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('a restore does NOT emit project.archived (and there is no project.restored)', async () => {
+    await onTicks(async (tick) => {
+      await seedBotProject('pw3');
+      tick(1);
+      const { batchId } = await (await del('/projects/pw3')).json();
+      sendWebhookMock.mockReset();
+      tick(2);
+      await post(`/changes/${batchId}/revert`, {}); // archive -> restore
+      expect(sendWebhookMock).not.toHaveBeenCalled();
+    });
+  });
 });

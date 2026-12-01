@@ -46,11 +46,15 @@ const PHRASES: [keyof Settings['defaults'], string][] = [
   ['homeowner', 'Homeowner Feedback'],
 ];
 
-// The two webhook events the Bot API can emit (item 18). Kept in one place so
-// the checkboxes and the save payload can't drift.
+// The webhook events the Bot API can emit (item 18). Kept in one place so the
+// checkboxes and the save payload can't drift — and MUST match EVENTS in
+// netlify/functions/botconfig.mts, which validates what this saves.
 const BOT_EVENTS: [string, string][] = [
   ['project.created', 'Project created'],
   ['project.status_changed', 'Project status changed'],
+  // 2026-12-01. Fires when the bot archives a project it created, via either
+  // DELETE /projects/:id or reverting its own create batch.
+  ['project.archived', 'Project archived'],
 ];
 
 function initials(name: string): string {

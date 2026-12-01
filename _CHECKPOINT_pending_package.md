@@ -2429,3 +2429,47 @@ row under "Show archived" and can Restore it rests on the bot writing the
 the browser board already writes — not on a click-through of the board.
 
 **Not deployed** — holding for "yalla deploy" per the standing protocol.
+
+---
+
+## 2026-12-01 — `project.archived` webhook event ✅ done, tested — PENDING
+
+**Ask (Aboud):** add it. "Without it, the bot never hears that a project went
+away, so it could keep trying to refresh a project that's been archived."
+
+**Fires** on a successful `DELETE /projects/:id`, and on a revert that archives
+(reverting a `create`) — the row disappears the same way, so it is the same
+event. Payload is the same light shape as `project.status_changed`:
+
+```
+{ project: { id, name, status }, archivedAt, actor }
+```
+
+**One payload builder** (`archivedPayload` in `bot.mts`), shared by both
+senders. Two senders drifting apart on one event is exactly what made
+`project.status_changed` unusable until the 2026-11-30 fix — not repeating it.
+
+**No `project.restored`.** A restore puts the row back into `GET /board`, which
+SOW Bot already polls, so it self-heals. An archive is the one direction where
+the row vanishes from the board and a stale id can be retried forever.
+
+**Never fires for a non-event:** emitted only after the write lands, so a 403,
+a 404 and the noop retry all stay silent. Pinned by tests.
+
+**⚠ It will not fire until it is ticked in Admin → Settings.** `sendWebhook`
+gates on `events.includes(...)`, and the saved production config lists only the
+two older events — adding a third to the code does not switch it on for a
+config that was already saved. After deploy: Admin → Settings → tick
+**Project archived** → Save. "Send test event" next to Save confirms delivery.
+
+Touched: `botconfig.mts` (`EVENTS` enum, so a PUT can save it),
+`src/components/SettingsTab.tsx` (`BOT_EVENTS`, draws the checkbox — the two
+lists must stay in sync and now say so in comments), `bot.mts` (builder + both
+senders), `botdocs.mts` (documented on the DELETE endpoint).
+
+5 new tests (bot.test.ts 62 → 67): the DELETE payload pinned field-for-field,
+the revert path emitting the same event, the 403/404/noop silence, and a
+restore emitting nothing. Full gate green: **99 files / 1856 tests**, `tsc`
+clean, `eslint --max-warnings 0` clean, `vite build` clean.
+
+**Not deployed** — still holding for "yalla deploy".

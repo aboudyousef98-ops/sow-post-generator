@@ -395,6 +395,15 @@ const html = `<!DOCTYPE html>
       <code>200</code> with <code>"noop": true</code>, so a retry is safe even without an
       <code>Idempotency-Key</code>.
     </p>
+    <p class="muted">
+      A successful archive also emits the outgoing <code>project.archived</code> webhook
+      &mdash; <code>{ project: { id, name, status }, archivedAt, actor }</code> &mdash; if that
+      event is enabled in <strong>Admin &rarr; Settings</strong>. Reverting a <code>create</code>
+      emits the same event, because the row disappears the same way. Nothing is emitted for a
+      <code>403</code>, a <code>404</code>, or a <code>noop</code> retry. There is no
+      <code>project.restored</code>: a restored row simply reappears in
+      <a href="#get-board">GET /board</a>.
+    </p>
     <h3>Response &mdash; 403 (not yours to remove)</h3>
     <p>
       Carries the usual <code>error</code>/<code>code</code>, plus a stable

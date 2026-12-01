@@ -15,13 +15,22 @@ export interface BotConfig {
   enabled: boolean;
   webhookUrl: string;
   webhookSecret: string;
-  /** Which events fire: 'project.created', 'project.status_changed'. */
+  /** Which events fire: 'project.created', 'project.status_changed', 'project.archived'. */
   events: string[];
   updatedAt: string;
   updatedBy: string;
 }
 
-const EVENTS = ['project.created', 'project.status_changed'] as const;
+// MUST stay in sync with BOT_EVENTS in src/components/SettingsTab.tsx — that
+// list draws the checkboxes, this one validates what they save.
+//
+// `project.archived` added 2026-12-01 (Aboud): without it the bot is told a
+// project was created and never told it went away, so it can sit there
+// refreshing a row that no longer exists. NOTE for anyone reading a saved
+// config: adding an event here does NOT switch it on for a config that was
+// already saved — sendWebhook gates on `events.includes(...)`, so a new event
+// stays off until someone ticks it in Admin → Settings and saves.
+const EVENTS = ['project.created', 'project.status_changed', 'project.archived'] as const;
 
 const PutSchema = z
   .object({

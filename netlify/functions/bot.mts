@@ -188,6 +188,22 @@ function changesFor(before: Project, patch: Record<string, unknown>, labels: Lab
   return changes;
 }
 
+/**
+ * The `project.archived` payload. ONE builder, deliberately: two senders
+ * drifting apart on a shared event is exactly the bug that made
+ * `project.status_changed` unusable for SOW Bot until 2026-11-30. Same light
+ * shape as that event — the id/name/status of the row that went away, not a
+ * full data dump; SOW Bot refetches with `GET /projects/:id` if it cares.
+ *
+ * There is no matching `project.restored`. A restore puts the row back into
+ * `GET /board`, which SOW Bot already polls, so it self-heals; an archive is
+ * the one direction where the row VANISHES from the board and a stale id can
+ * be retried forever (Aboud 2026-12-01).
+ */
+function archivedPayload(p: Project, labels: Label[], actor: string, archivedAt: string) {
+  return { project: { id: p.id, name: p.name, status: labelName(labels, p.statusId) }, archivedAt, actor };
+}
+
 function defaultStatusId(labels: Label[]): string | null {
   const status = labels.filter((l) => l.columnKey === 'status' && !l.archived);
   return (status.find((l) => l.isDefault) ?? status[0])?.id ?? null;
@@ -627,6 +643,7 @@ async function removeProject(store: Store, req: Request, id: string, who: BotIde
   if (prior) return jsonResponse(200, { idempotent: true, batchId: prior }, undefined);
 
   const board = await readBoard(store);
+  const labels = board.labels as unknown as Label[];
   const before = (board.projects as unknown as Project[]).find((p) => p.id === id);
   // A `deletedAt` tombstone reads as gone everywhere else in this app (and in
   // editUpdate above, for a deleted update) — so it reads as gone here too,
@@ -667,6 +684,9 @@ async function removeProject(store: Store, req: Request, id: string, who: BotIde
   const merged = await applyToBoard(store, { projects: [after as never], activity: [activity as never] });
   if (!merged) return err(503, 'conflict, retry');
   await recordIdempotency(store, idemKey, batchId, Date.parse(now));
+  // Only ever after the write landed — a 403, a 404 or the noop path above
+  // must not tell SOW Bot a row went away when it did not.
+  await sendWebhook(store, 'project.archived', archivedPayload(after, labels, who.displayName, now));
   console.log(JSON.stringify({ at: now, endpoint: 'bot', op: 'archive', id: id.slice(0, 8), by: who.username, batchId: batchId.slice(0, 8) }));
   // Light shape on purpose: an archived row is no longer a `GET /board` row,
   // so returning a full serialized row would describe something the board
@@ -788,6 +808,7 @@ async function revertBatch(store: Store, batchId: string, who: BotIdentity): Pro
   const reverted: string[] = [];
   const conflicts: { projectId: string; fields: string[] }[] = [];
   const blocked: BlockedRevert[] = [];
+  const archived: Project[] = [];
 
   for (const entry of entries) {
     const p = projects.find((x) => x.id === entry.projectId);
@@ -840,6 +861,10 @@ async function revertBatch(store: Store, batchId: string, who: BotIdentity): Pro
       // as the browser board logs them (see removeProject above).
       newActivity.push({ id: uuid(), projectId: p.id, actor: who.displayName, action: target, batchId: newBatch, source: 'api', at: now });
       reverted.push(p.id);
+      // Reverting a create archives the row, which is the same disappearance
+      // as DELETE /projects/:id — so it emits the same event. Queued, not
+      // sent: nothing is announced until applyToBoard below actually lands.
+      if (target === 'archive') archived.push(after);
       continue;
     }
 
@@ -862,6 +887,9 @@ async function revertBatch(store: Store, batchId: string, who: BotIdentity): Pro
   }
   const merged = await applyToBoard(store, { projects: changedProjects as never[], activity: newActivity as never[] });
   if (!merged) return err(503, 'conflict, retry');
+  for (const p of archived) {
+    await sendWebhook(store, 'project.archived', archivedPayload(p, labels, who.displayName, now));
+  }
   console.log(JSON.stringify({ at: now, endpoint: 'bot', op: 'revert', of: batchId.slice(0, 8), into: newBatch.slice(0, 8), by: who.username }));
   return jsonResponse(200, { batchId: newBatch, reverted, conflicts, blocked }, undefined);
 }
