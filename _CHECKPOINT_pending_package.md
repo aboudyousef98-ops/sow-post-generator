@@ -2892,3 +2892,37 @@ clean, **1908/1909 tests** — the single failure is the long-documented
 `App.integration` "autosaves notes typed BEFORE the customer name exists" load
 flake, which passes **31/31 in isolation** (re-confirmed this session). Not
 caused by this work.
+
+---
+
+## 2026-12-01 (cont.) — P0 fixes: phones un-bricked + Run SOW Bot route ✅ done, tested — PENDING
+
+**Phone outage (every phone, "The quota has been exceeded").** Measured live:
+caches at **7.19 MB** (board 3.81 + records 2.96 + ahjs 0.34) against iOS
+Safari's ~5 MB ceiling; not one `setItem` in `storage.ts` was wrapped, so the
+QuotaExceededError escaped mid-render into the error boundary. Desktop
+Chrome's ~10 MB cap is the only reason laptops survived. Two rules now:
+1. **A cache write may fail but may never throw** (`safeWrite`): on quota it
+   evicts the board cache (most re-fetchable, polled every 15 s) and retries
+   once; records — the team's drafts — are what eviction protects.
+2. **The board cache is trimmed at write time**: at most
+   `CACHE_ACTIVITY_CAP = 300` newest activity entries persisted locally (the
+   server keeps its full 5000; back in memory on first poll). Cuts ~2 MB.
+Honest residual: records at 2.96 MB keeps total near the iOS line — phones now
+*work* (online), but a future records purge/virtualisation is still owed.
+8 new tests (`storage.quota.test.ts`), incl. jsdom instance-spy gotcha.
+
+**Run SOW Bot (never worked).** `netlify.toml` had NO redirect for
+`/api/:token/run-sow-bot` — the function shipped 2026-11-27, env vars set, but
+the browser's path fell through to the SPA fallback (404 + index.html), so the
+button never once reached the server. Proof: direct function path returned
+403 (guard alive), token path returned 404. One redirect block added, with a
+comment that every new browser-facing function needs its block — no catch-all.
+
+### Also pending in this package (banked earlier today, 4 commits)
+- `f3909c1` Users table ··· row menu + requirement banners start collapsed
+- `7baa008` Board header: 8 action pills → one grouped ··· menu (+ botUsers lib, 31 tests, routes NOT wired)
+- `73c76f4` Reviewer/assignee column in every section + joins Columns menu
+- `adeb168` Team-defined columns: field model + 8-type catalogue (no UI wiring)
+
+Full gate at each step; final: **105 files / 1979 tests**, tsc, eslint, build clean.

@@ -1,0 +1,1194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>SOW Bot card — restructure proposal (2 options)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap" />
+<style>
+  /* ============================================================
+     The app's real tokens, copied from src/theme.css — so what you
+     see here is the colour and type the live card actually uses.
+     ============================================================ */
+  :root {
+    --dyn-navy: #043d4f;
+    --dyn-teal: #05bec0;
+    --dyn-ink: #1a1a1a;
+    --dyn-text: #3b3b3b;
+    --dyn-muted: #767676;
+    --dyn-line: #eef1f2;
+    --dyn-border: #e3e8ea;
+    --dyn-border-strong: #dfe5e7;
+    --dyn-bg: #f4f6f7;
+    --dyn-subtle: #fafbfb;
+    --dyn-teal-soft: #f0fbfb;
+    --dyn-teal-line: #bfeceb;
+    --dyn-warn-bg: #fff8dc;
+    --dyn-warn-ink: #8a6d00;
+    --dyn-surface: #ffffff;
+    --dyn-danger: #c62828;
+    --dyn-ok-bg: #e7f1e0;
+    --dyn-ok-ink: #4b772b;
+    --radius-pill: 100px;
+    --radius-card: 12px;
+    --radius-input: 8px;
+    --font-sans: 'Figtree', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: var(--font-sans);
+    color: var(--dyn-text);
+    background: #e9edee;
+    font-size: 14px;
+  }
+
+  /* ---------- page chrome ---------- */
+  .page-head {
+    background: var(--dyn-navy);
+    color: #fff;
+    padding: 16px 24px 18px;
+  }
+  .page-head h1 { margin: 0 0 4px; font-size: 18px; color: #fff; }
+  .page-head p { margin: 0; font-size: 13px; color: #c3dde3; max-width: 980px; line-height: 1.5; }
+
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 24px;
+    background: var(--dyn-surface);
+    border-bottom: 1px solid var(--dyn-border);
+    position: sticky;
+    top: 0;
+    z-index: 5;
+  }
+  .controls .lbl { font-size: 12px; font-weight: 700; color: var(--dyn-navy); }
+  .seg { display: flex; gap: 4px; }
+  .seg button {
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    padding: 6px 12px;
+    min-height: 32px;
+    border: 1px solid var(--dyn-border);
+    background: var(--dyn-surface);
+    color: var(--dyn-text);
+    border-radius: var(--radius-pill);
+    cursor: pointer;
+  }
+  .seg button[aria-pressed='true'] {
+    background: var(--dyn-navy);
+    border-color: var(--dyn-navy);
+    color: #fff;
+  }
+  .sample-note { font-size: 12px; color: var(--dyn-muted); }
+
+  /* ---------- the three drawers ---------- */
+  .lanes {
+    display: flex;
+    gap: 20px;
+    padding: 20px 24px 40px;
+    align-items: flex-start;
+    overflow-x: auto;
+  }
+  .lane { flex: 0 0 auto; width: 560px; }   /* the REAL drawer width: min(560px, 100vw) */
+  .lane-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 8px; }
+  .lane-head h2 { margin: 0; font-size: 14px; color: var(--dyn-navy); }
+  .lane-head .tag {
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: var(--radius-pill);
+    background: #dfe5e7;
+    color: #4a5a5e;
+  }
+  .lane.is-current .tag { background: #f0d9d9; color: #8d3a3a; }
+  .lane.is-opt .tag { background: var(--dyn-teal-line); color: #06696a; }
+  .lane-sub { font-size: 12px; color: #5a6a6e; margin: 0 0 10px; line-height: 1.45; min-height: 34px; }
+
+  .measure {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    font-size: 11.5px;
+    font-weight: 600;
+    margin-bottom: 8px;
+  }
+  .measure .num { font-variant-numeric: tabular-nums; }
+  .bar { flex: 1; height: 6px; border-radius: 3px; background: #dfe5e7; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--dyn-navy); }
+  .lane.is-current .bar i { background: var(--dyn-danger); }
+  .lane.is-opt .bar i { background: var(--dyn-ok-ink); }
+
+  /* the drawer itself — fixed 700px scroll area ≈ a 1280x800 laptop */
+  .drawer {
+    background: var(--dyn-surface);
+    border: 1px solid var(--dyn-border-strong);
+    border-radius: var(--radius-card);
+    box-shadow: -4px 0 18px rgba(4, 61, 79, 0.1);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    height: 700px;
+  }
+  .drawer-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 18px 10px;
+    border-bottom: 1px solid var(--dyn-line);
+    flex: 0 0 auto;
+  }
+  .drawer-head h3 { margin: 0; font-size: 15px; color: var(--dyn-ink); }
+  .drawer-head .x { border: 0; background: none; font: inherit; font-size: 18px; color: var(--dyn-muted); cursor: pointer; }
+  .drawer-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 8px 18px;
+    border-bottom: 1px solid var(--dyn-line);
+    font-size: 12px;
+    color: var(--dyn-muted);
+    flex: 0 0 auto;
+  }
+  .drawer-scroll { flex: 1 1 auto; overflow-y: auto; padding: 12px 16px 16px; }
+  .drawer-foot {
+    flex: 0 0 auto;
+    border-top: 1px solid var(--dyn-line);
+    padding: 10px 16px 12px;
+    background: var(--dyn-subtle);
+  }
+  .drawer-foot textarea {
+    width: 100%;
+    font: inherit;
+    font-size: 13px;
+    border: 1px solid var(--dyn-border);
+    border-radius: var(--radius-input);
+    padding: 8px 10px;
+    resize: none;
+  }
+
+  /* the human thread below the card — the thing the card competes with */
+  .thread-sep {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 14px 0 8px;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--dyn-muted);
+  }
+  .thread-sep::after { content: ''; flex: 1; height: 1px; background: var(--dyn-line); }
+  .upd-item { padding: 10px 0; border-bottom: 1px solid var(--dyn-line); }
+  .upd-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+  .upd-avatar {
+    inline-size: 24px;
+    block-size: 24px;
+    border-radius: 50%;
+    background: var(--dyn-navy);
+    color: #fff;
+    font-size: 10px;
+    font-weight: 700;
+    display: grid;
+    place-items: center;
+    flex: 0 0 auto;
+  }
+  .upd-who { font-size: 13px; color: var(--dyn-ink); }
+  .upd-when { font-size: 11.5px; color: var(--dyn-muted); }
+  .upd-item p { margin: 0; font-size: 13px; line-height: 1.5; }
+  .upd-stub {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--dyn-muted);
+    font-style: italic;
+  }
+
+  /* ============================================================
+     SHARED card bits — head is identical in all three, because the
+     head is not the problem.
+     ============================================================ */
+  .sowbot-card {
+    border: 1px solid var(--dyn-teal-line);
+    border-radius: var(--radius-card);
+    overflow: hidden;
+    margin-bottom: 4px;
+    padding-bottom: 12px;
+  }
+  .sowbot-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 10px 14px;
+    background: var(--dyn-teal-soft);
+  }
+  .sb-avatar {
+    inline-size: 24px;
+    block-size: 24px;
+    border-radius: 50%;
+    background: var(--dyn-teal);
+    color: #023; /* stand-in for the real avatar PNG */
+    font-size: 10px;
+    font-weight: 700;
+    display: grid;
+    place-items: center;
+    flex: 0 0 auto;
+    box-shadow: 0 0 0 3px rgba(5, 190, 192, 0.16);
+  }
+  .sowbot-name { font-size: 13.5px; font-weight: 700; color: var(--dyn-navy); }
+  .sowbot-updated { margin-left: auto; font-size: 12px; color: #6d6d6d; white-space: nowrap; }
+  .sowbot-copy-btn {
+    border: none;
+    background: none;
+    cursor: pointer;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--dyn-navy);
+    padding: 4px 8px;
+    border-radius: var(--radius-pill);
+    white-space: nowrap;
+  }
+  .sowbot-copy-btn:hover { background: var(--dyn-subtle); }
+  .link-btn-ro {
+    display: inline-flex;
+    align-items: center;
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 2px 8px;
+    margin: 2px 4px 2px 0;
+    border: 1px solid var(--dyn-border);
+    border-radius: var(--radius-pill);
+    color: var(--dyn-navy);
+    text-decoration: none;
+    white-space: nowrap;
+    background: #fff;
+  }
+  .link-btn-ro:hover { background: var(--dyn-subtle); }
+
+  /* ============================================================
+     CURRENT — a faithful rebuild of src/board/SowBotCard.tsx
+     ============================================================ */
+  .sowbot-strip { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 10px 14px 0; list-style: none; }
+  .sowbot-chip { font-size: 11px; font-weight: 600; padding: 4px 10px; border-radius: var(--radius-pill); white-space: nowrap; cursor: default; }
+  .sowbot-chip-ok { background: var(--dyn-ok-bg); color: var(--dyn-ok-ink); }
+  .sowbot-chip-pending { background: var(--dyn-warn-bg); color: var(--dyn-warn-ink); }
+  .sowbot-chip-blocked { background: #f8e5e5; color: var(--dyn-danger); }
+  .sowbot-chip-unknown { background: var(--dyn-subtle); color: #6d6d6d; }
+  .sowbot-body {
+    max-block-size: calc(6 * 1.5em);
+    overflow: hidden;
+    mask-image: linear-gradient(to bottom, #000 calc(100% - 1.4em), transparent);
+    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 1.4em), transparent);
+  }
+  .sowbot-body.open { max-block-size: none; overflow: visible; mask-image: none; -webkit-mask-image: none; }
+  .sowbot-more {
+    display: block;
+    margin: 6px 14px 0;
+    border: none;
+    background: none;
+    cursor: pointer;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--dyn-navy);
+    padding: 4px 8px;
+    border-radius: var(--radius-pill);
+  }
+  .sowbot-more:hover { background: var(--dyn-subtle); }
+  .sowbot-callout { margin: 10px 14px 0; padding: 8px 10px; border-radius: var(--radius-input); font-size: 13px; }
+  .sowbot-callout.danger { background: #f8e5e5; color: var(--dyn-danger); }
+  .sowbot-callout.danger strong { display: block; margin-bottom: 2px; }
+  .sowbot-callout.ok { background: var(--dyn-ok-bg); color: var(--dyn-ok-ink); }
+  .sowbot-fields { margin: 10px 14px 0; display: grid; grid-template-columns: minmax(120px, auto) 1fr; gap: 6px 10px; }
+  .sowbot-field { display: contents; }
+  .sowbot-field dt { font-size: 12.5px; font-weight: 600; color: var(--dyn-navy); }
+  .sowbot-field dd { margin: 0; font-size: 13px; line-height: 1.45; }
+  .sowbot-empty-summary { margin: 10px 14px 0; font-size: 13px; color: var(--dyn-muted); }
+
+  /* ============================================================
+     OPTION 1 — TRIAGE. One verdict, the flags, three headline
+     facts, one named disclosure. No chips. Colour only on problems.
+     ============================================================ */
+  .t-verdict {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 10px 14px 0;
+    padding: 7px 10px;
+    border-radius: var(--radius-input);
+    font-size: 13.5px;
+    font-weight: 700;
+  }
+  .t-verdict.bad { background: #f8e5e5; color: var(--dyn-danger); }
+  .t-verdict.good { background: var(--dyn-ok-bg); color: var(--dyn-ok-ink); }
+  .t-verdict.none { background: var(--dyn-subtle); color: #5c5c5c; border: 1px solid var(--dyn-border); }
+  .t-verdict .glyph { font-size: 14px; line-height: 1; }
+
+  .t-verdict-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 10px 14px 0;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--dyn-danger);
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+  }
+  .t-verdict-line .glyph { font-size: 13px; }
+  .t-flags { list-style: none; margin: 6px 14px 0; padding: 0; }
+  .t-flag {
+    padding: 0 0 0 10px;
+    border-inline-start: 3px solid var(--dyn-danger);
+    margin-bottom: 8px;
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  .t-flag.warn { border-inline-start-color: var(--dyn-warn-ink); }
+  .t-flag b { color: var(--dyn-ink); }
+  .t-flag .txt { color: var(--dyn-text); }
+
+  .t-answer {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 14px;
+    margin: 10px 14px 0;
+    padding-top: 9px;
+    border-top: 1px solid var(--dyn-line);
+    font-size: 13px;
+  }
+  .t-answer .k { font-size: 11px; font-weight: 700; color: var(--dyn-muted); text-transform: uppercase; letter-spacing: 0.3px; margin-inline-end: 5px; }
+  .t-answer .v { color: var(--dyn-ink); font-weight: 600; }
+  .t-answer .v.dim { color: var(--dyn-muted); font-weight: 400; }
+
+  .t-disc {
+    display: block;
+    width: calc(100% - 28px);
+    text-align: start;
+    margin: 10px 14px 0;
+    padding: 7px 10px;
+    border: 1px solid var(--dyn-border);
+    border-radius: var(--radius-input);
+    background: var(--dyn-subtle);
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--dyn-navy);
+    cursor: pointer;
+    min-height: 34px;
+  }
+  .t-disc:hover { background: #f2f6f7; }
+  .t-disc .caret { display: inline-block; margin-inline-end: 6px; transition: transform 140ms ease-out; }
+  .t-disc[aria-expanded='true'] .caret { transform: rotate(90deg); }
+  .t-disc .gap { font-weight: 400; color: var(--dyn-muted); }
+
+  .t-rest { margin: 8px 14px 0; }
+  .t-row {
+    display: flex;
+    gap: 10px;
+    padding: 3px 0;
+    font-size: 12.5px;
+    line-height: 1.5;
+    border-bottom: 1px solid var(--dyn-line);
+  }
+  .t-row:last-child { border-bottom: 0; }
+  .t-row .k { flex: 0 0 132px; color: var(--dyn-muted); font-weight: 600; }
+  .t-row .v { flex: 1 1 auto; color: var(--dyn-ink); min-width: 0; }
+  .t-gapline { margin: 8px 14px 0; font-size: 12.5px; color: var(--dyn-muted); line-height: 1.5; }
+
+  /* ============================================================
+     OPTION 2 — FACT SHEET. Nothing hidden: an alert band, then one
+     line per answered field in two columns, then one gap line.
+     No chips, no Show more, no mask.
+     ============================================================ */
+  .f-band { margin: 10px 14px 0; border-radius: var(--radius-input); overflow: hidden; }
+  .f-band .f-alert {
+    display: flex;
+    gap: 8px;
+    padding: 7px 10px;
+    font-size: 13px;
+    line-height: 1.45;
+    background: #f8e5e5;
+    color: var(--dyn-danger);
+    border-bottom: 1px solid rgba(198, 40, 40, 0.18);
+  }
+  .f-band .f-alert:last-child { border-bottom: 0; }
+  .f-band .f-alert.warn { background: var(--dyn-warn-bg); color: var(--dyn-warn-ink); border-bottom-color: rgba(138, 109, 0, 0.18); }
+  .f-band .f-alert .glyph { flex: 0 0 auto; font-size: 13px; }
+  .f-band .f-alert b { display: block; color: inherit; }
+  .f-clear {
+    margin: 10px 14px 0;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--dyn-ok-ink);
+  }
+  .f-clear.none { color: #5c5c5c; }
+
+  .f-grid {
+    margin: 10px 14px 0;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    column-gap: 18px;
+  }
+  .f-cell {
+    display: flex;
+    gap: 6px;
+    align-items: baseline;
+    padding: 3px 0;
+    border-bottom: 1px solid var(--dyn-line);
+    font-size: 12.5px;
+    line-height: 1.5;
+    min-width: 0;
+  }
+  .f-cell .k { flex: 0 0 auto; color: var(--dyn-muted); font-weight: 600; }
+  .f-cell .v {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: var(--dyn-ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .f-cell.wide { grid-column: 1 / -1; }
+  .f-cell.wide .v { white-space: normal; }
+  .f-gap { margin: 9px 14px 0; font-size: 12.5px; color: var(--dyn-muted); line-height: 1.5; }
+  .f-gap b { font-weight: 600; color: #5c5c5c; }
+
+  .visually-hidden {
+    position: absolute;
+    width: 1px; height: 1px;
+    padding: 0; margin: -1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  /* ---------- the written notes under the lanes ---------- */
+  .notes {
+    background: var(--dyn-surface);
+    border-top: 1px solid var(--dyn-border);
+    padding: 24px 24px 48px;
+  }
+  .notes-inner { max-width: 1100px; }
+  .notes h2 { font-size: 16px; color: var(--dyn-navy); margin: 0 0 10px; }
+  .notes h3 { font-size: 13.5px; color: var(--dyn-navy); margin: 22px 0 6px; }
+  .notes p, .notes li { font-size: 13.5px; line-height: 1.6; }
+  .notes ul { margin: 0 0 0 18px; padding: 0; }
+  .notes table { border-collapse: collapse; margin-top: 8px; font-size: 13px; width: 100%; max-width: 860px; }
+  .notes th, .notes td { text-align: start; padding: 7px 10px; border-bottom: 1px solid var(--dyn-line); vertical-align: top; }
+  .notes th { color: var(--dyn-navy); font-size: 12px; text-transform: uppercase; letter-spacing: 0.3px; }
+  .notes code { background: var(--dyn-subtle); border: 1px solid var(--dyn-border); border-radius: 4px; padding: 1px 5px; font-size: 12px; }
+  .ask { background: var(--dyn-warn-bg); border: 1px solid #f0e0a8; border-radius: var(--radius-input); padding: 12px 14px; margin-top: 14px; }
+  .ask strong { color: #6b5500; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .t-disc .caret { transition: none; }
+  }
+</style>
+</head>
+<body>
+
+<div class="page-head">
+  <h1>SOW Bot card — two restructures to pick from</h1>
+  <p>
+    The pinned card at the top of a project's Updates drawer (<code style="color:#9fe8e9">src/board/SowBotCard.tsx</code>).
+    Rendered at the real drawer width (560px) inside a 700px-tall scroll area — about what a 1280&times;800 laptop gives you —
+    with two real human updates underneath, so you can see how much of the thread each version leaves on screen.
+    Nothing here is wired to the app; it is a mockup to verify before any code changes.
+  </p>
+</div>
+
+<div class="controls">
+  <span class="lbl">Sample note:</span>
+  <div class="seg" id="seg" role="group" aria-label="Which project's note to show"></div>
+  <span class="sample-note" id="sampleNote"></span>
+  <span style="flex:1"></span>
+  <span class="lbl">Show:</span>
+  <div class="seg" id="viewSeg" role="group" aria-label="Which versions to show side by side">
+    <button type="button" data-view="all" aria-pressed="true">All three</button>
+    <button type="button" data-view="opts" aria-pressed="false">The two options only</button>
+  </div>
+</div>
+
+<div class="lanes" id="lanes"></div>
+
+<div class="notes">
+  <div class="notes-inner">
+    <h2>Why the card is confusing — the diagnosis, from the code</h2>
+    <ul>
+      <li><strong>Every field is drawn two or three times.</strong> The chip strip lists all 9&ndash;12 fields, the
+        <code>&lt;dl&gt;</code> below lists the answered ones again, and <em>Not yet available:&nbsp;…</em> lists the
+        empty ones a third time. Three passes over the same data, so your eye never knows where the answer lives.</li>
+      <li><strong>Green does not mean "fine" — it means "there is text here."</strong>
+        <code>classifyField</code> ends in <code>return 'ok'</code>, so <em>AHJ / utility: Harris County</em> gets the
+        same green as <em>Solrite verification: Passed</em>. Six meaningless green chips drown the one red one. That is
+        exactly the "can't tell what's wrong vs fine" problem.</li>
+      <li><strong>Colour is the only carrier.</strong> The chips have no icon and no visible state word — the state is in
+        a <code>title</code> tooltip and an <code>sr-only</code> span. Red/green alone fails the app's own accessibility bar.</li>
+      <li><strong>The chips do nothing.</strong> <code>cursor: default</code>, no click, no jump to the field. They look
+        interactive, cost two rows of height, and pay back a tooltip.</li>
+      <li><strong>The 6-line clamp cuts blind.</strong> <em>Show more</em> never says what is behind it, so the one fact
+        you opened the drawer for may be below a gradient mask with no label.</li>
+      <li><strong>A date is painted as an alarm.</strong> <em>Install date on Hold</em> classifies as
+        <code>blocked</code>, so a perfectly normal date gets a red chip.</li>
+    </ul>
+
+    <h2>What both options do the same way</h2>
+    <ul>
+      <li>Delete the chip strip. Each field appears <strong>once</strong>.</li>
+      <li>Colour is spent only on problems: Blockers, Slack-vs-board, an SF <em>drift</em>. Facts are plain text.</li>
+      <li>Every coloured thing carries a glyph and a word, never colour alone.</li>
+      <li>Empty fields collapse to one quiet line — a gap is worth one mention, not a grey chip <em>and</em> a list entry.</li>
+      <li><em>Install date on Hold</em> becomes a fact, not an alarm.</li>
+      <li>Head row, <em>Copy note</em>, the duplicate badge, and the raw post in the thread below are untouched.</li>
+    </ul>
+
+    <h2>How the two differ</h2>
+    <table>
+      <thead><tr><th>&nbsp;</th><th>Option 1 — Triage</th><th>Option 2 — Fact sheet</th></tr></thead>
+      <tbody>
+        <tr><td><strong>Leads with</strong></td><td>One verdict line: <em>2 things need attention</em> / <em>No blockers</em> / <em>Blockers not checked yet</em></td><td>A red alert band when there is something wrong, nothing when there isn't</td></tr>
+        <tr><td><strong>The long tail</strong></td><td>Behind one toggle that <em>names its contents</em>: "5 more fields &middot; 3 not yet available"</td><td>Always on screen — two columns, one line per field</td></tr>
+        <tr><td><strong>Long values</strong></td><td>Wrap in full once expanded</td><td>Clipped to one line with a tooltip (full text is in the raw note below)</td></tr>
+        <tr><td><strong>Clicks to the answer</strong></td><td>0 for status / install date / blockers, 1 for the rest</td><td>0 for everything</td></tr>
+        <tr><td><strong>Shortest</strong></td><td>Yes — see the measured heights above</td><td>Taller than 1, far shorter than today</td></tr>
+        <tr><td><strong>Risk</strong></td><td>The three headline facts are a <em>choice</em>; pick wrong and people expand every time</td><td>A long sentence (Latest Slack activity) loses its tail to an ellipsis</td></tr>
+      </tbody>
+    </table>
+
+    <div class="ask">
+      <strong>One decision I need either way.</strong> Option 1 pins three facts above the fold:
+      <em>Status</em>, <em>Install date</em>, <em>AHJ / utility</em>. That is my guess at what you open the drawer for.
+      If it is really <em>Survey / SVT</em> or <em>Latest Slack activity</em>, say so — it is a one-line change, but it
+      decides whether the card answers you without a click.
+    </div>
+
+    <h3>If you pick one</h3>
+    <ul>
+      <li>Both are a rewrite of <code>SowBotCard.tsx</code>'s render only — the parser (<code>sowBotNotes.ts</code>)
+        keeps its 12 fields and its <code>present</code> flag. The one parser change either way:
+        <code>classifyField</code> stops returning green for plain facts and returns a new <code>fact</code> state, so
+        "answered" and "fine" stop being the same word.</li>
+      <li><code>SowBotCard.test.tsx</code> asserts the chip strip (9 chips, state classes) — those tests get rewritten
+        to assert the new structure, not deleted.</li>
+      <li>Per this repo's rule, the current card gets copied to <code>_versions/</code> before the edit, and it lands in
+        <code>_CHECKPOINT_pending_package.md</code> rather than shipping on its own.</li>
+    </ul>
+  </div>
+</div>
+
+<script>
+/* =================================================================
+   Sample notes. Values and shapes are modelled on SOW Bot's real
+   posts (see the FULL_NOTE fixture in SowBotCard.test.tsx and the
+   20-project dry run: Pre-Design empty on 17/20, Install date on 16).
+   state: 'blocked' | 'pending' | 'ok' | 'unknown'
+   absent: the bot never wrote that bullet at all
+   ================================================================= */
+var SLACK = 'https://workspace.slack.com/archives/C01/p1733040000';
+var SF = 'https://dynamic.my.salesforce.com/a0X000001';
+
+/* The 12 fields in the parser's order, so "absent" is explicit. */
+function F(key, label, value, state, links) {
+  return { key: key, label: label, value: value || '', present: value != null, state: state, links: links || [] };
+}
+
+var SAMPLES = [
+  {
+    id: 'typical',
+    btn: 'Typical project',
+    note: '9 of 12 bullets written — the shape 17 of 20 projects had in the dry run.',
+    project: 'Torres, Anthony',
+    meta: ['Working on it', 'Reviewer: Omar Rajab', 'Designed Nov 28'],
+    updated: 'Dec 1, 2026, 9:12 AM',
+    fields: [
+      F('status', 'Status', 'Working on it', 'pending'),
+      F('installDate', 'Install date', '12/05/2026', 'ok'),
+      F('blockers', 'Blockers', 'None found', 'ok'),
+      F('slackBoardConflict', 'Slack vs board', null, 'ok'),
+      F('productionShade', 'Production / shade', 'Tree trim required on the south plane (≈12% annual loss)', 'ok'),
+      F('surveySvt', 'Survey / SVT', 'Completed', 'ok'),
+      F('preDesignAnalysis', 'Pre-Design Analysis', 'Not posted yet', 'unknown'),
+      F('solriteVerification', 'Solrite verification', 'Not found', 'unknown'),
+      F('ahjUtility', 'AHJ / utility', 'Harris County / CenterPoint Energy', 'ok'),
+      F('sfCheck', 'SF check', null, 'unknown'),
+      F('installDateOnHold', 'Install date on Hold', null, 'ok'),
+      F('latestSlackActivity', 'Latest Slack activity', 'Omar Rajab confirmed the trench depth is 24" per the utility spec.', 'ok', [SLACK])
+    ]
+  },
+  {
+    id: 'messy',
+    btn: 'Worst case (on hold)',
+    note: 'Every conditional bullet written, three real problems — the tallest the card ever gets.',
+    project: 'Mitchell, Sarah',
+    meta: ['On hold', 'Reviewer: Khaled Mattar', 'Designed —'],
+    updated: 'Dec 1, 2026, 8:40 AM',
+    fields: [
+      F('status', 'Status', 'On hold', 'blocked'),
+      F('installDate', 'Install date', 'Not found', 'unknown'),
+      F('blockers', 'Blockers', 'Waiting on the AHJ to confirm the permit. Solrite layout does not match the SVT roof planes.', 'blocked', [SLACK]),
+      F('slackBoardConflict', 'Slack vs board', 'Board says "Working on it"; the Slack thread says the customer postponed to January.', 'blocked', [SLACK]),
+      F('productionShade', 'Production / shade', 'Panel count dropped 16 → 14 after the shade study.', 'ok'),
+      F('surveySvt', 'Survey / SVT', 'Completed', 'ok'),
+      F('preDesignAnalysis', 'Pre-Design Analysis', 'Not posted yet', 'unknown'),
+      F('solriteVerification', 'Solrite verification', 'Not found', 'unknown'),
+      F('ahjUtility', 'AHJ / utility', 'Harris County / CenterPoint Energy', 'ok'),
+      F('sfCheck', 'SF check', 'Drifted — Salesforce shows 14 modules, the board shows 16.', 'blocked', [SF]),
+      F('installDateOnHold', 'Install date on Hold', '01/12/2027 per Slack; nothing in Salesforce yet.', 'blocked'),
+      F('latestSlackActivity', 'Latest Slack activity', 'Omar Rajab confirmed the trench depth is 24" per the utility spec.', 'ok', [SLACK])
+    ]
+  },
+  {
+    id: 'sparse',
+    btn: 'Barely anything',
+    note: 'Two bullets. The Blockers bullet was never written — "not checked", not "all clear".',
+    project: 'Hahn, Gregory',
+    meta: ['Ready to submit', 'Reviewer: —', 'Designed Nov 30'],
+    updated: 'Dec 1, 2026, 7:55 AM',
+    fields: [
+      F('status', 'Status', 'Ready to submit', 'ok'),
+      F('installDate', 'Install date', null, 'unknown'),
+      F('blockers', 'Blockers', null, 'unknown'),
+      F('slackBoardConflict', 'Slack vs board', null, 'ok'),
+      F('productionShade', 'Production / shade', null, 'unknown'),
+      F('surveySvt', 'Survey / SVT', null, 'unknown'),
+      F('preDesignAnalysis', 'Pre-Design Analysis', null, 'unknown'),
+      F('solriteVerification', 'Solrite verification', null, 'unknown'),
+      F('ahjUtility', 'AHJ / utility', null, 'unknown'),
+      F('sfCheck', 'SF check', null, 'unknown'),
+      F('installDateOnHold', 'Install date on Hold', null, 'ok'),
+      F('latestSlackActivity', 'Latest Slack activity', 'Khaled Mattar uploaded the revised SVT.', 'ok', [SLACK])
+    ]
+  }
+];
+
+/* The three fields the live card drops entirely when the bullet is absent. */
+var CONDITIONAL = { slackBoardConflict: 1, sfCheck: 1, installDateOnHold: 1 };
+/* Option 1's above-the-fold facts — the open decision. */
+var HEADLINE = ['status', 'installDate', 'ahjUtility'];
+
+function el(tag, cls, text) {
+  var n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text != null) n.textContent = text;
+  return n;
+}
+function linkLabel(url) {
+  if (url.indexOf('slack.com') > -1) return 'Slack ↗';
+  if (url.indexOf('force.com') > -1) return 'Salesforce ↗';
+  return 'Open ↗';
+}
+function links(field) {
+  var frag = document.createDocumentFragment();
+  field.links.forEach(function (u) {
+    var a = el('a', 'link-btn-ro', linkLabel(u));
+    a.href = u; a.target = '_blank'; a.rel = 'noopener noreferrer';
+    frag.appendChild(a);
+  });
+  return frag;
+}
+/** First clause of a value, for the one-line headline slots. */
+function shortValue(v) {
+  var cut = v.split(/[;.]\s|\s—\s/)[0].trim();
+  return cut.length > 34 ? cut.slice(0, 33).trim() + '…' : cut;
+}
+function byKey(s, k) {
+  for (var i = 0; i < s.fields.length; i++) if (s.fields[i].key === k) return s.fields[i];
+  return null;
+}
+
+/* ---------- the shared head ---------- */
+function head(s) {
+  var h = el('div', 'sowbot-head');
+  h.appendChild(el('span', 'sb-avatar', 'SB'));
+  h.appendChild(el('strong', 'sowbot-name', 'SOW Bot'));
+  var up = el('span', 'sowbot-updated', 'Updated ' + s.updated + ' Amman');
+  h.appendChild(up);
+  h.appendChild(el('button', 'sowbot-copy-btn', 'Copy note'));
+  return h;
+}
+
+/* =================================================================
+   A — CURRENT (faithful rebuild)
+   ================================================================= */
+function renderCurrent(s) {
+  var card = el('article', 'sowbot-card');
+  card.setAttribute('aria-label', 'SOW Bot notes');
+  card.appendChild(head(s));
+
+  var visible = s.fields.filter(function (f) { return !CONDITIONAL[f.key] || f.present; });
+
+  var strip = el('ul', 'sowbot-strip');
+  strip.setAttribute('aria-label', 'Field status');
+  visible.forEach(function (f) {
+    var li = el('li', 'sowbot-chip sowbot-chip-' + f.state, f.label);
+    li.title = f.value || 'No data';
+    li.appendChild(el('span', 'visually-hidden', ' — ' + f.state));
+    strip.appendChild(li);
+  });
+  card.appendChild(strip);
+
+  var body = el('div', 'sowbot-body');
+
+  var blockers = byKey(s, 'blockers');
+  if (blockers.state === 'blocked') {
+    var c = el('div', 'sowbot-callout danger');
+    c.appendChild(el('strong', null, 'Blockers'));
+    c.appendChild(el('span', null, blockers.value));
+    c.appendChild(links(blockers));
+    body.appendChild(c);
+  } else if (blockers.present) {
+    var ok = el('div', 'sowbot-callout ok');
+    var b = el('strong', null, 'All clear');
+    ok.appendChild(b);
+    ok.appendChild(document.createTextNode(' — no blockers reported.'));
+    body.appendChild(ok);
+  }
+
+  var conflict = byKey(s, 'slackBoardConflict');
+  if (conflict.state === 'blocked') {
+    var cc = el('div', 'sowbot-callout danger');
+    cc.appendChild(el('strong', null, 'Slack vs board'));
+    cc.appendChild(el('span', null, conflict.value));
+    cc.appendChild(links(conflict));
+    body.appendChild(cc);
+  }
+
+  var plain = visible.filter(function (f) { return f.key !== 'blockers' && f.key !== 'slackBoardConflict'; });
+  var detail = plain.filter(function (f) { return f.state !== 'unknown'; });
+  var hold = byKey(s, 'installDateOnHold');
+  var empty = plain.filter(function (f) {
+    return f.state === 'unknown' && !(f.key === 'installDate' && hold && hold.present);
+  });
+
+  var dl = el('dl', 'sowbot-fields');
+  detail.forEach(function (f) {
+    var wrap = el('div', 'sowbot-field');
+    wrap.appendChild(el('dt', null, f.label));
+    var dd = el('dd');
+    dd.appendChild(document.createTextNode(f.present && f.value ? f.value : '—'));
+    dd.appendChild(links(f));
+    wrap.appendChild(dd);
+    dl.appendChild(wrap);
+  });
+  body.appendChild(dl);
+
+  if (empty.length) {
+    body.appendChild(el('p', 'sowbot-empty-summary', 'Not yet available: ' + empty.map(function (f) { return f.label; }).join(', ')));
+  }
+  card.appendChild(body);
+
+  var more = el('button', 'sowbot-more', 'Show more');
+  more.setAttribute('aria-expanded', 'false');
+  more.addEventListener('click', function () {
+    var open = body.classList.toggle('open');
+    more.setAttribute('aria-expanded', String(open));
+    more.textContent = open ? 'Show less' : 'Show more';
+    remeasure();
+  });
+  card.appendChild(more);
+  /* The live card hides this button when nothing is clipped (useClipped).
+     Checked in remeasure() rather than once on build — a one-shot
+     requestAnimationFrame ran before the webfont settled and hid the button
+     while the body was still clipped, which made the current design look
+     more broken than it is. */
+  return card;
+}
+
+/* =================================================================
+   B — OPTION 1: TRIAGE
+   ================================================================= */
+function flagsOf(s) {
+  var out = [];
+  var b = byKey(s, 'blockers');
+  if (b.state === 'blocked') out.push({ label: 'Blockers', f: b, level: 'bad' });
+  var c = byKey(s, 'slackBoardConflict');
+  if (c.present && c.state === 'blocked') out.push({ label: 'Slack vs board', f: c, level: 'bad' });
+  var sf = byKey(s, 'sfCheck');
+  if (sf.present && (sf.state === 'blocked' || sf.state === 'pending')) {
+    out.push({ label: 'SF check', f: sf, level: sf.state === 'blocked' ? 'bad' : 'warn' });
+  }
+  return out;
+}
+
+function renderTriage(s) {
+  var card = el('article', 'sowbot-card');
+  card.setAttribute('aria-label', 'SOW Bot notes');
+  card.appendChild(head(s));
+
+  var flags = flagsOf(s);
+  var blockers = byKey(s, 'blockers');
+
+  /* 1. the verdict — glyph + word + colour, never colour alone.
+        When there ARE flags, the filled box is dropped: three red rows with
+        bold labels already say "three things are wrong", and repeating it in
+        a box above them is the same duplication this restructure exists to
+        remove. The count survives as a one-line header on the list. When
+        there are NO flags the verdict IS the whole card's answer, so it keeps
+        the box. */
+  var v;
+  if (flags.length) {
+    v = el('p', 't-verdict-line');
+    v.appendChild(el('span', 'glyph', '⚠'));
+    v.appendChild(el('span', null, flags.length === 1 ? '1 thing needs attention' : flags.length + ' things need attention'));
+    v.setAttribute('role', 'status');
+    card.appendChild(v);
+  } else if (blockers.present) {
+    v = el('div', 't-verdict good');
+    v.appendChild(el('span', 'glyph', '✓'));
+    v.appendChild(el('span', null, 'No blockers'));
+    v.setAttribute('role', 'status');
+    card.appendChild(v);
+  } else {
+    v = el('div', 't-verdict none');
+    v.appendChild(el('span', 'glyph', '–'));
+    v.appendChild(el('span', null, 'Blockers not checked yet'));
+    v.setAttribute('role', 'status');
+    card.appendChild(v);
+  }
+
+  /* 2. the flags themselves, in full, never collapsed */
+  if (flags.length) {
+    var ul = el('ul', 't-flags');
+    flags.forEach(function (fl) {
+      var li = el('li', 't-flag' + (fl.level === 'warn' ? ' warn' : ''));
+      li.appendChild(el('b', null, fl.label + ' — '));
+      li.appendChild(el('span', 'txt', fl.f.value));
+      li.appendChild(links(fl.f));
+      ul.appendChild(li);
+    });
+    card.appendChild(ul);
+  }
+
+  /* 3. the three facts you open the drawer for, one line.
+        A headline slot is one line, so a value that is a SENTENCE (the Hold
+        note writes "01/12/2027 per Slack; nothing in Salesforce yet.") is cut
+        at its first clause, with the whole thing kept in the tooltip and
+        repeated in full in the expanded list below. */
+  var holdUsed = false;
+  var ans = el('div', 't-answer');
+  HEADLINE.forEach(function (k) {
+    var f = byKey(s, k);
+    var hold = byKey(s, 'installDateOnHold');
+    var val = f.present && f.value && f.state !== 'unknown' ? f.value : null;
+    var full = val;
+    if (k === 'installDate' && !val && hold && hold.present) {
+      full = hold.value;
+      val = shortValue(hold.value) + ' (Hold)';
+      holdUsed = true;
+    }
+    var span = el('span');
+    span.appendChild(el('span', 'k', f.label));
+    var v = el('span', 'v' + (val ? '' : ' dim'), val || 'not posted');
+    if (full && full !== val) v.title = full;
+    span.appendChild(v);
+    ans.appendChild(span);
+  });
+  card.appendChild(ans);
+
+  /* 4. one disclosure that NAMES what is behind it */
+  var shown = {};
+  HEADLINE.forEach(function (k) { shown[k] = 1; });
+  flags.forEach(function (fl) { shown[fl.f.key] = 1; });
+  shown.blockers = 1;
+  /* only hidden if the headline actually used it — a note that carries BOTH
+     an install date and a Hold date must not silently lose the Hold one */
+  if (holdUsed) shown.installDateOnHold = 1;
+
+  var rest = s.fields.filter(function (f) {
+    if (shown[f.key]) return false;
+    if (CONDITIONAL[f.key] && !f.present) return false;
+    return f.present && f.state !== 'unknown';
+  });
+  var gaps = s.fields.filter(function (f) {
+    if (shown[f.key]) return false;
+    if (CONDITIONAL[f.key] && !f.present) return false;
+    return f.state === 'unknown';
+  });
+
+  if (rest.length || gaps.length) {
+    var disc = el('button', 't-disc');
+    disc.setAttribute('aria-expanded', 'false');
+    var caret = el('span', 'caret', '▸');
+    disc.appendChild(caret);
+    disc.appendChild(document.createTextNode(rest.length + (rest.length === 1 ? ' more field' : ' more fields')));
+    if (gaps.length) disc.appendChild(el('span', 'gap', '  ·  ' + gaps.length + ' not yet available'));
+    card.appendChild(disc);
+
+    var panel = el('div', 't-rest');
+    panel.hidden = true;
+    rest.forEach(function (f) {
+      var row = el('div', 't-row');
+      row.appendChild(el('span', 'k', f.label));
+      var vv = el('span', 'v');
+      vv.appendChild(document.createTextNode(f.value));
+      vv.appendChild(links(f));
+      row.appendChild(vv);
+      panel.appendChild(row);
+    });
+    if (gaps.length) {
+      panel.appendChild(el('p', 't-gapline', 'Not posted yet: ' + gaps.map(function (f) { return f.label; }).join(' · ')));
+    }
+    card.appendChild(panel);
+
+    disc.addEventListener('click', function () {
+      panel.hidden = !panel.hidden;
+      disc.setAttribute('aria-expanded', String(!panel.hidden));
+      remeasure();
+    });
+  }
+  return card;
+}
+
+/* =================================================================
+   C — OPTION 2: FACT SHEET
+   ================================================================= */
+function renderFactSheet(s) {
+  var card = el('article', 'sowbot-card');
+  card.setAttribute('aria-label', 'SOW Bot notes');
+  card.appendChild(head(s));
+
+  var flags = flagsOf(s);
+  var blockers = byKey(s, 'blockers');
+
+  if (flags.length) {
+    var band = el('div', 'f-band');
+    band.setAttribute('role', 'status');
+    flags.forEach(function (fl) {
+      var row = el('div', 'f-alert' + (fl.level === 'warn' ? ' warn' : ''));
+      row.appendChild(el('span', 'glyph', fl.level === 'warn' ? '!' : '⚠'));
+      var txt = el('div');
+      txt.appendChild(el('b', null, fl.label));
+      txt.appendChild(document.createTextNode(fl.f.value));
+      txt.appendChild(links(fl.f));
+      row.appendChild(txt);
+      band.appendChild(row);
+    });
+    card.appendChild(band);
+  } else if (blockers.present) {
+    card.appendChild(el('p', 'f-clear', '✓  No blockers'));
+  } else {
+    card.appendChild(el('p', 'f-clear none', '–  Blockers not checked yet'));
+  }
+
+  /* every answered fact, one line each, two columns */
+  var facts = s.fields.filter(function (f) {
+    if (f.key === 'blockers' || f.key === 'slackBoardConflict' || f.key === 'sfCheck') return false;
+    if (CONDITIONAL[f.key] && !f.present) return false;
+    return f.present && f.state !== 'unknown';
+  });
+  /* the one field that is a sentence, not a value — it gets the full width */
+  var WIDE = { latestSlackActivity: 1, productionShade: 1 };
+
+  var grid = el('div', 'f-grid');
+  facts.filter(function (f) { return !WIDE[f.key]; }).forEach(function (f) {
+    var cell = el('div', 'f-cell');
+    cell.appendChild(el('span', 'k', f.label));
+    var vv = el('span', 'v', f.value);
+    vv.title = f.value;
+    cell.appendChild(vv);
+    grid.appendChild(cell);
+  });
+  facts.filter(function (f) { return WIDE[f.key]; }).forEach(function (f) {
+    var cell = el('div', 'f-cell wide');
+    cell.appendChild(el('span', 'k', f.label));
+    var vv = el('span', 'v');
+    vv.appendChild(document.createTextNode(f.value));
+    vv.appendChild(links(f));
+    cell.appendChild(vv);
+    grid.appendChild(cell);
+  });
+  if (facts.length) card.appendChild(grid);
+
+  var gaps = s.fields.filter(function (f) {
+    if (CONDITIONAL[f.key] && !f.present) return false;
+    if (f.key === 'blockers') return false;
+    var hold = byKey(s, 'installDateOnHold');
+    if (f.key === 'installDate' && hold && hold.present) return false;
+    return f.state === 'unknown';
+  });
+  if (gaps.length) {
+    var p = el('p', 'f-gap');
+    p.appendChild(el('b', null, 'Not posted yet — '));
+    p.appendChild(document.createTextNode(gaps.map(function (f) { return f.label; }).join(' · ')));
+    card.appendChild(p);
+  }
+  return card;
+}
+
+/* =================================================================
+   drawer scaffolding + measurement
+   ================================================================= */
+var LANES = [
+  { id: 'current', cls: 'is-current', title: 'Current', tag: 'live today',
+    sub: 'Chip strip for all 12 fields, then the same fields again as a list, then the empty ones a third time — inside a 6-line clamp.',
+    render: renderCurrent },
+  { id: 'triage', cls: 'is-opt', title: 'Option 1 — Triage', tag: 'shortest',
+    sub: 'One verdict line, the problems in full, three pinned facts, and one toggle that says what is behind it.',
+    render: renderTriage },
+  { id: 'fact', cls: 'is-opt', title: 'Option 2 — Fact sheet', tag: 'nothing hidden',
+    sub: 'A red band only when something is wrong, then every answered field on one line each in two columns. No Show more.',
+    render: renderFactSheet }
+];
+
+var DRAWER_SCROLL_H = 700 - 46 - 37 - 28 - 62; /* head + meta + padding + composer ≈ usable px */
+var current = SAMPLES[0];
+
+function humanThread() {
+  var frag = document.createDocumentFragment();
+  var sep = el('div', 'thread-sep', '3 updates');
+  frag.appendChild(sep);
+
+  var stub = el('div', 'upd-item');
+  var h0 = el('div', 'upd-head');
+  h0.appendChild(el('span', 'upd-avatar', 'SB'));
+  h0.appendChild(el('strong', 'upd-who', 'SOW Bot - Aboud'));
+  h0.appendChild(el('span', 'upd-when', '2h ago · edited 20m ago'));
+  stub.appendChild(h0);
+  stub.appendChild(el('p', 'upd-stub', 'SOW Bot notes — shown in full above ↑'));
+  frag.appendChild(stub);
+
+  var people = [
+    { who: 'Omar Rajab', ini: 'OR', when: '4h ago', text: 'Trench depth confirmed at 24". I can start the single-line diagram once the AHJ comes back.' },
+    { who: 'Khaled Mattar', ini: 'KM', when: 'yesterday', text: 'Revised SVT is uploaded. Roof planes on the north side changed, so the Solrite layout needs a second look before submission.' }
+  ];
+  people.forEach(function (p) {
+    var it = el('div', 'upd-item');
+    var h = el('div', 'upd-head');
+    h.appendChild(el('span', 'upd-avatar', p.ini));
+    h.appendChild(el('strong', 'upd-who', p.who));
+    h.appendChild(el('span', 'upd-when', p.when));
+    it.appendChild(h);
+    it.appendChild(el('p', null, p.text));
+    frag.appendChild(it);
+  });
+  return frag;
+}
+
+var view = 'all';
+
+function buildLanes() {
+  var host = document.getElementById('lanes');
+  host.textContent = '';
+  LANES.filter(function (L) { return view === 'all' || L.id !== 'current'; }).forEach(function (L) {
+    var lane = el('section', 'lane ' + L.cls);
+
+    var lh = el('div', 'lane-head');
+    lh.appendChild(el('h2', null, L.title));
+    lh.appendChild(el('span', 'tag', L.tag));
+    lane.appendChild(lh);
+    lane.appendChild(el('p', 'lane-sub', L.sub));
+
+    var m = el('div', 'measure');
+    var num = el('span', 'num');
+    num.id = 'm-' + L.id;
+    m.appendChild(num);
+    var bar = el('div', 'bar');
+    var fill = el('i');
+    fill.id = 'bar-' + L.id;
+    bar.appendChild(fill);
+    m.appendChild(bar);
+    lane.appendChild(m);
+
+    var d = el('div', 'drawer');
+    var dh = el('div', 'drawer-head');
+    dh.appendChild(el('h3', null, current.project));
+    dh.appendChild(el('button', 'x', '✕'));
+    d.appendChild(dh);
+
+    var meta = el('div', 'drawer-meta');
+    current.meta.forEach(function (t) { meta.appendChild(el('span', null, t)); });
+    d.appendChild(meta);
+
+    var scroll = el('div', 'drawer-scroll');
+    var card = L.render(current);
+    card.id = 'card-' + L.id;
+    scroll.appendChild(card);
+    scroll.appendChild(humanThread());
+    d.appendChild(scroll);
+
+    var foot = el('div', 'drawer-foot');
+    var ta = el('textarea');
+    ta.rows = 2;
+    ta.placeholder = 'Write an update…';
+    ta.setAttribute('aria-label', 'Write an update');
+    foot.appendChild(ta);
+    d.appendChild(foot);
+
+    lane.appendChild(d);
+    host.appendChild(lane);
+  });
+  remeasure();
+}
+
+/* Honest comparison: today you cannot read a single field without pressing
+   Show more, so the resting height is only half the story. Each lane reports
+   what it costs closed AND open, and the bar is drawn at the OPEN height —
+   that is the height you actually pay to read the note. */
+function remeasure() {
+  requestAnimationFrame(function () {
+    LANES.forEach(function (L) {
+      var card = document.getElementById('card-' + L.id);
+      var out = document.getElementById('m-' + L.id);
+      var fill = document.getElementById('bar-' + L.id);
+      if (!card || !out) return;
+      var closed = Math.round(card.getBoundingClientRect().height);
+
+      /* open everything this card can open, measure, put it back */
+      var body = card.querySelector('.sowbot-body');
+      var panel = card.querySelector('.t-rest');
+      var wasOpenBody = body ? body.classList.contains('open') : null;
+      var wasHidden = panel ? panel.hidden : null;
+      if (body) body.classList.add('open');
+      if (panel) panel.hidden = false;
+      var open = Math.round(card.getBoundingClientRect().height);
+      if (body && !wasOpenBody) body.classList.remove('open');
+      if (panel && wasHidden) panel.hidden = true;
+
+      var pct = Math.min(100, Math.round((open / DRAWER_SCROLL_H) * 100));
+      out.textContent = open > closed
+        ? closed + 'px closed → ' + open + 'px open · ' + pct + '% of the drawer'
+        : closed + 'px · ' + pct + '% of the drawer';
+      fill.style.width = pct + '%';
+    });
+  });
+}
+
+function buildSeg() {
+  var seg = document.getElementById('seg');
+  seg.textContent = '';
+  SAMPLES.forEach(function (s) {
+    var b = el('button', null, s.btn);
+    b.setAttribute('aria-pressed', String(s.id === current.id));
+    b.addEventListener('click', function () {
+      current = s;
+      buildSeg();
+      buildLanes();
+      document.getElementById('sampleNote').textContent = s.note;
+    });
+    seg.appendChild(b);
+  });
+}
+
+[].forEach.call(document.querySelectorAll('#viewSeg button'), function (b) {
+  b.addEventListener('click', function () {
+    view = b.getAttribute('data-view');
+    [].forEach.call(document.querySelectorAll('#viewSeg button'), function (o) {
+      o.setAttribute('aria-pressed', String(o === b));
+    });
+    buildLanes();
+  });
+});
+
+buildSeg();
+document.getElementById('sampleNote').textContent = current.note;
+buildLanes();
+window.addEventListener('resize', remeasure);
+</script>
+</body>
+</html>

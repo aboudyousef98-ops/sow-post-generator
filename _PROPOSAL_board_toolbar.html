@@ -1,0 +1,548 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Board toolbar — restructure proposal</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap" />
+<style>
+  :root{
+    --dyn-navy:#043d4f; --dyn-teal:#05bec0; --dyn-orange:#f98f30; --dyn-yellow:#fcdf5e;
+    --dyn-ink:#1a1a1a; --dyn-text:#3b3b3b; --dyn-muted:#767676;
+    --dyn-line:#eef1f2; --dyn-border:#e3e8ea; --dyn-border-strong:#dfe5e7; --dyn-bg:#f4f6f7;
+    --dyn-subtle:#fafbfb; --dyn-teal-soft:#f0fbfb; --dyn-teal-line:#bfeceb;
+    --dyn-warn-bg:#fff8dc; --dyn-warn-ink:#8a6d00; --dyn-surface:#fff; --dyn-danger:#c62828;
+    --radius-pill:100px; --radius-card:12px; --radius-input:8px;
+    --font-sans:'Figtree','Helvetica Neue',Helvetica,Arial,sans-serif;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:var(--font-sans);color:var(--dyn-text);background:#e9edee;font-size:14px}
+
+  .page-head{background:var(--dyn-navy);color:#fff;padding:16px 24px 18px}
+  .page-head h1{margin:0 0 4px;font-size:18px;color:#fff}
+  .page-head p{margin:0;font-size:13px;color:#c3dde3;max-width:1000px;line-height:1.55}
+
+  .controls{display:flex;gap:10px;align-items:center;padding:12px 24px;background:var(--dyn-surface);
+    border-bottom:1px solid var(--dyn-border);position:sticky;top:0;z-index:20}
+  .controls .lbl{font-size:12px;font-weight:700;color:var(--dyn-navy)}
+  .seg{display:flex;gap:4px}
+  .seg button{font:inherit;font-size:12.5px;font-weight:600;padding:6px 12px;min-height:32px;
+    border:1px solid var(--dyn-border);background:var(--dyn-surface);color:var(--dyn-text);
+    border-radius:var(--radius-pill);cursor:pointer}
+  .seg button[aria-pressed='true']{background:var(--dyn-navy);border-color:var(--dyn-navy);color:#fff}
+  .count{font-size:12px;color:var(--dyn-muted)}
+
+  .stage{padding:22px 24px 40px}
+  .frame{background:var(--dyn-bg);border:1px solid var(--dyn-border-strong);border-radius:var(--radius-card);
+    overflow:hidden;max-width:1400px}
+  .frame-label{display:flex;align-items:baseline;gap:10px;margin:0 0 8px;max-width:1400px}
+  .frame-label h2{margin:0;font-size:14px;color:var(--dyn-navy)}
+  .frame-label .tag{font-size:10.5px;font-weight:700;padding:2px 8px;border-radius:var(--radius-pill)}
+  .tag.bad{background:#f0d9d9;color:#8d3a3a}
+  .tag.good{background:var(--dyn-teal-line);color:#06696a}
+  .frame-note{font-size:12.5px;color:#5a6a6e;margin:0 0 12px;max-width:1000px;line-height:1.5}
+
+  /* ---------- shared app chrome ---------- */
+  .list-head{display:flex;align-items:baseline;gap:10px;padding:14px 16px 10px;background:var(--dyn-surface)}
+  .list-head h1{margin:0;font-size:20px;color:var(--dyn-ink)}
+  .list-head .muted{font-size:12.5px;color:var(--dyn-muted)}
+  .grow{flex:1}
+  .btn{font:inherit;font-size:13px;font-weight:600;border:1px solid var(--dyn-border);background:var(--dyn-surface);
+    color:var(--dyn-text);border-radius:var(--radius-pill);padding:6px 13px;min-height:34px;cursor:pointer;white-space:nowrap}
+  .btn:hover{background:var(--dyn-subtle)}
+  .btn.small{font-size:12px;padding:5px 11px;min-height:30px}
+  .btn.primary{background:var(--dyn-orange);border-color:var(--dyn-orange);color:#fff}
+  .btn.primary:hover{background:#ea8125}
+  .btn.on{background:var(--dyn-teal-soft);border-color:var(--dyn-teal-line);color:#06696a}
+
+  .board-card{background:var(--dyn-surface);border-top:1px solid var(--dyn-line)}
+  .rows{padding:0 16px 14px}
+  .grid-head,.grid-row{display:grid;grid-template-columns:2fr 1.2fr 1.1fr 1fr .8fr;gap:10px;
+    padding:8px 2px;align-items:center;font-size:13px;border-bottom:1px solid var(--dyn-line)}
+  .grid-head{font-size:11px;font-weight:700;color:var(--dyn-navy);text-transform:uppercase;letter-spacing:.3px}
+  .pill{display:inline-block;font-size:11px;font-weight:700;padding:2px 9px;border-radius:var(--radius-pill);
+    background:var(--dyn-teal-soft);color:#06696a}
+  .section-head{display:flex;align-items:center;gap:8px;padding:12px 2px 6px;font-size:13px;font-weight:700;color:var(--dyn-navy)}
+  .section-head .n{font-size:11px;background:var(--dyn-teal);color:#023;border-radius:var(--radius-pill);padding:1px 8px;font-weight:700}
+
+  /* ---------- BEFORE: the three rows, as they are today ---------- */
+  .old-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 16px;background:var(--dyn-surface)}
+  .old-row.first{padding-top:4px}
+  .old-sep{height:1px;background:var(--dyn-line);margin:0 16px}
+  .old-search{font:inherit;font-size:13px;padding:7px 12px;border:1px solid var(--dyn-border);
+    border-radius:var(--radius-input);width:230px}
+  .old-date{font:inherit;font-size:12.5px;padding:5px 8px;border:1px solid var(--dyn-border);border-radius:var(--radius-input)}
+  select{font:inherit;font-size:12.5px;padding:5px 8px;border:1px solid var(--dyn-border);border-radius:var(--radius-input)}
+
+  /* ---------- AFTER ---------- */
+  .tb{display:flex;align-items:center;gap:10px;padding:10px 16px;background:var(--dyn-surface);flex-wrap:wrap}
+  /* Views are mutually exclusive, so they are drawn as one control with one
+     selection — not five identical pills that happen to behave that way. */
+  .views{display:inline-flex;background:var(--dyn-bg);border:1px solid var(--dyn-border);border-radius:var(--radius-pill);padding:3px}
+  .views button{font:inherit;font-size:12.5px;font-weight:600;border:0;background:none;color:var(--dyn-text);
+    padding:6px 13px;min-height:30px;border-radius:var(--radius-pill);cursor:pointer;white-space:nowrap}
+  .views button[aria-pressed='true']{background:var(--dyn-surface);color:var(--dyn-navy);
+    box-shadow:0 1px 3px rgba(4,61,79,.14)}
+  .views button:hover[aria-pressed='false']{color:var(--dyn-navy)}
+
+  .search-wrap{position:relative;display:inline-flex;align-items:center}
+  .search-wrap .ico{position:absolute;inset-inline-start:11px;font-size:13px;color:var(--dyn-muted);pointer-events:none}
+  .search{font:inherit;font-size:13px;padding:7px 12px 7px 32px;border:1px solid var(--dyn-border);
+    border-radius:var(--radius-input);width:260px;min-height:34px}
+  .search:focus{outline:2px solid var(--dyn-teal);outline-offset:1px}
+  .search-hint{font-size:11px;color:var(--dyn-muted);margin-inline-start:8px}
+
+  .filter-btn .badge{display:inline-grid;place-items:center;min-inline-size:18px;block-size:18px;
+    margin-inline-start:6px;border-radius:var(--radius-pill);background:var(--dyn-navy);color:#fff;
+    font-size:11px;font-weight:700;padding:0 5px}
+  .menu-wrap{position:relative}
+  .panel{position:absolute;inset-inline-end:0;top:calc(100% + 6px);z-index:30;background:var(--dyn-surface);
+    border:1px solid var(--dyn-border-strong);border-radius:var(--radius-input);
+    box-shadow:0 12px 32px rgba(4,61,79,.18);padding:6px;min-inline-size:230px}
+  .panel .grp{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;
+    color:var(--dyn-muted);padding:8px 10px 4px}
+  .panel button{display:flex;width:100%;align-items:center;gap:8px;background:none;border:0;text-align:start;
+    padding:8px 10px;border-radius:6px;cursor:pointer;font:inherit;font-size:13px;font-weight:600;color:var(--dyn-navy)}
+  .panel button:hover{background:rgba(5,190,192,.08)}
+  .panel hr{border:0;border-top:1px solid var(--dyn-line);margin:5px 4px}
+  .panel label{display:flex;align-items:center;gap:9px;padding:7px 10px;border-radius:6px;font-size:13px;cursor:pointer}
+  .panel label:hover{background:rgba(5,190,192,.08)}
+  .panel .row2{display:flex;gap:8px;padding:6px 10px 2px;align-items:center;font-size:12.5px}
+  .panel .foot{display:flex;gap:8px;padding:8px 10px 4px;border-top:1px solid var(--dyn-line);margin-top:4px}
+
+  /* The active-filter chips only exist when something is filtered — which is
+     also the proof that the board is narrowed, replacing today's separate
+     "Filter on — clear" chip. */
+  .chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:0 16px 10px;background:var(--dyn-surface)}
+  .chip{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;
+    background:var(--dyn-teal-soft);border:1px solid var(--dyn-teal-line);color:#06696a;
+    border-radius:var(--radius-pill);padding:4px 6px 4px 11px}
+  .chip button{border:0;background:none;cursor:pointer;color:#06696a;font:inherit;font-size:13px;
+    line-height:1;padding:2px 4px;border-radius:50%}
+  .chip button:hover{background:rgba(6,105,106,.12)}
+  .chips .clear{font-size:12px;font-weight:600;color:var(--dyn-navy);background:none;border:0;cursor:pointer;
+    text-decoration:underline;padding:4px 6px}
+
+  .metrics{display:flex;gap:26px;flex-wrap:wrap;max-width:1400px;margin:14px 0 0}
+  .metric{font-size:12.5px;color:#5a6a6e}
+  .metric b{display:block;font-size:20px;color:var(--dyn-navy);line-height:1.2}
+
+  .notes{background:var(--dyn-surface);border-top:1px solid var(--dyn-border);padding:24px 24px 48px;margin-top:26px}
+  .notes-inner{max-width:1050px}
+  .notes h2{font-size:16px;color:var(--dyn-navy);margin:0 0 10px}
+  .notes h3{font-size:13.5px;color:var(--dyn-navy);margin:20px 0 6px}
+  .notes p,.notes li{font-size:13.5px;line-height:1.6}
+  .notes ul{margin:0 0 0 18px;padding:0}
+  .notes table{border-collapse:collapse;margin-top:8px;font-size:13px;width:100%}
+  .notes th,.notes td{text-align:start;padding:7px 10px;border-bottom:1px solid var(--dyn-line);vertical-align:top}
+  .notes th{color:var(--dyn-navy);font-size:12px;text-transform:uppercase;letter-spacing:.3px}
+  .notes code{background:var(--dyn-subtle);border:1px solid var(--dyn-border);border-radius:4px;padding:1px 5px;font-size:12px}
+  .ask{background:var(--dyn-warn-bg);border:1px solid #f0e0a8;border-radius:var(--radius-input);padding:12px 14px;margin-top:14px}
+  .visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+  @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+
+<div class="page-head">
+  <h1>Board toolbar — one row instead of three</h1>
+  <p>
+    Today the board header carries <strong>22 controls across 3 rows</strong>, and almost all of them are the same
+    grey pill — whether they switch a <em>view</em>, narrow the <em>data</em>, or fire an <em>action</em>. Flip between
+    Before and After below. The table underneath is a stand-in, just enough to show how much vertical space the header
+    takes before any project is visible.
+  </p>
+</div>
+
+<div class="controls">
+  <span class="lbl">Show:</span>
+  <div class="seg" id="verSeg" role="group" aria-label="Which version to show">
+    <button type="button" data-v="before" aria-pressed="false">Before — today</button>
+    <button type="button" data-v="after" aria-pressed="true">After — proposed</button>
+  </div>
+  <span class="count" id="verCount"></span>
+</div>
+
+<div class="stage">
+  <div class="frame-label" id="frameLabel"></div>
+  <p class="frame-note" id="frameNote"></p>
+  <div class="frame" id="frame"></div>
+
+  <div class="metrics" id="metrics"></div>
+</div>
+
+<div class="notes">
+  <div class="notes-inner">
+    <h2>The one idea</h2>
+    <p>
+      The toolbar is not too big because it has too many features — every one of those 22 controls is used. It is too
+      big because <strong>three different kinds of control are drawn identically</strong>. "Mine" switches which rows
+      you are looking at. "Hide cancelled" narrows them. "Export board" writes a file. All three are the same grey
+      pill, side by side, so the row can only be read by reading every label.
+    </p>
+    <p>So the proposal sorts by <em>kind</em>, and gives each kind the shape it actually is:</p>
+    <table>
+      <thead><tr><th>Kind</th><th>Today</th><th>Proposed</th><th>Why that shape</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><strong>Views</strong><br />All active, Mine, Needs scheduling, Scheduled, Needs attention</td>
+          <td>5 identical pills</td>
+          <td>One <strong>segmented control</strong>, one selection</td>
+          <td>They are mutually exclusive. A control with one visible selection says that; five look-alike pills do
+            not — today nothing stops two of them reading as "both on".</td>
+        </tr>
+        <tr>
+          <td><strong>Filters</strong><br />Coordinator, Status, Design/Schedule, My projects, Unrated + install soon,
+            Show archived, Hide cancelled, Redesign, + Possible, Designed from/to</td>
+          <td>10 controls, always on screen</td>
+          <td>One <strong>Filter</strong> button with a count, plus removable chips <em>only when something is set</em></td>
+          <td>A filter you have not set does not need to be on screen; a filter you <em>have</em> set needs to be
+            impossible to miss. The chips do that better than a pill that merely looks "on", and they replace today's
+            separate <em>"Filter on — clear"</em> chip entirely.</td>
+        </tr>
+        <tr>
+          <td><strong>Actions</strong><br />Ask the board, Automations, Permissions, Paste from Slack, Import from
+            Salesforce, Run SOW Bot, Export board, Columns</td>
+          <td>8 pills in their own row</td>
+          <td>One <strong>⋯</strong> menu, grouped — plus <em>+ New project</em> kept as the single primary button</td>
+          <td>These are things you do occasionally and deliberately. Grouping them (Data · Automation · Setup) also
+            stops <em>Import from Salesforce</em> sitting one pixel from <em>Export board</em>.</td>
+        </tr>
+        <tr>
+          <td><strong>Ask the board</strong></td>
+          <td>Its own pill</td>
+          <td>Folded into the search box</td>
+          <td>"Search projects…" and "Ask the board" are the same gesture — type a question about the board. Two boxes
+            for one intent is the split worth closing.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>What this costs</h3>
+    <ul>
+      <li><strong>Run SOW Bot and Export board become two clicks.</strong> That is the real trade. If Run SOW Bot turns
+        out to be a daily action once it actually works, it should be promoted back out next to <em>+ New project</em> —
+        tell me and I will.</li>
+      <li><strong>Auto-sort and Group by move into the ⋯ menu.</strong> Auto-sort is team-wide and admin-only, so it is
+        rarely touched — but it changes the board for everyone, so its current state still has to be visible somewhere.
+        In the mock it stays legible inside the menu; if you would rather it stayed on the surface, it is a small
+        change.</li>
+      <li>Nothing is removed. Every one of the 22 controls is still reachable.</li>
+    </ul>
+
+    <div class="ask">
+      <strong>Two things I want your call on before any code.</strong>
+      <ol style="margin:8px 0 0 18px">
+        <li>Is <em>Run SOW Bot</em> a daily action (keep it on the surface) or an occasional one (menu is fine)?</li>
+        <li><em>Auto-sort by status</em> — surface or menu? It is the one setting in there that changes what the whole
+          team sees.</li>
+      </ol>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ---------------------------------------------------------------- data */
+var VIEWS = ['All active', 'Mine', 'Needs scheduling', 'Scheduled', 'Needs attention'];
+
+/* Exactly the controls the live board carries today, read off BoardTab.tsx. */
+var TODAY = {
+  views: VIEWS,
+  filters: ['Coordinator ▾', 'Status ▾', 'Design/Schedule ▾', 'My projects', 'Unrated + install soon',
+            'Show archived', 'Hide cancelled', 'Redesign: Confirmed', '+ Possible'],
+  actions: ['💬 Ask the board', '⚡ Automations', '🔒 Permissions', '📋 Paste from Slack',
+            'Import from Salesforce', 'Run SOW Bot', 'Export board', 'Columns ▾']
+};
+
+var ROWS = [
+  ['Torres, Anthony', 'Working on it', 'Omar Rajab', 'Nov 28', '12/05'],
+  ['Mitchell, Sarah', 'Hold', 'Khaled Mattar', '—', '—'],
+  ['Garza, Johnny', 'Installation Review', 'Omar Rajab', 'Oct 14', '11/13'],
+  ['Hahn, Gregory', 'Pending Review', '—', 'Nov 30', '—'],
+  ['Evans, Lolita', 'New project', '—', 'Nov 30', '—']
+];
+
+var state = { version: 'after', view: 0, filterOpen: false, menuOpen: false,
+  chips: [{ k: 'Coordinator', v: 'Omar Rajab' }, { k: 'Redesign', v: 'Confirmed' }] };
+
+function el(t, c, x) { var n = document.createElement(t); if (c) n.className = c; if (x != null) n.textContent = x; return n; }
+
+/* ---------------------------------------------------------------- table */
+function table() {
+  var wrap = el('div', 'board-card');
+  var rows = el('div', 'rows');
+  var sec = el('div', 'section-head');
+  sec.appendChild(el('span', null, 'Active Projects'));
+  sec.appendChild(el('span', 'n', String(ROWS.length)));
+  rows.appendChild(sec);
+  var head = el('div', 'grid-head');
+  ['Project', 'Status', 'Coordinator', 'Designed', 'Install'].forEach(function (h) { head.appendChild(el('span', null, h)); });
+  rows.appendChild(head);
+  ROWS.forEach(function (r) {
+    var row = el('div', 'grid-row');
+    row.appendChild(el('span', null, r[0]));
+    var st = el('span'); st.appendChild(el('span', 'pill', r[1])); row.appendChild(st);
+    row.appendChild(el('span', null, r[2]));
+    row.appendChild(el('span', null, r[3]));
+    row.appendChild(el('span', null, r[4]));
+    rows.appendChild(row);
+  });
+  wrap.appendChild(rows);
+  return wrap;
+}
+
+function listHead() {
+  var h = el('div', 'list-head');
+  h.appendChild(el('h1', null, 'Board'));
+  h.appendChild(el('span', 'muted', '31 of 31 active projects'));
+  h.appendChild(el('span', 'grow'));
+  h.appendChild(el('button', 'btn primary', '+ New project'));
+  return h;
+}
+
+/* ---------------------------------------------------------------- BEFORE */
+function renderBefore() {
+  var f = document.createDocumentFragment();
+  f.appendChild(listHead());
+
+  var r1 = el('div', 'old-row first');
+  TODAY.views.forEach(function (v, i) {
+    var b = el('button', 'btn small' + (i === 0 ? ' on' : ''), v);
+    r1.appendChild(b);
+  });
+  r1.appendChild(el('span', 'grow'));
+  r1.appendChild(el('button', 'btn small on', 'Auto-sort by status ✓'));
+  var gb = el('span', null, 'Group by ');
+  gb.style.fontSize = '12.5px'; gb.style.color = 'var(--dyn-muted)';
+  var sel = el('select'); ['No grouping', 'Coordinator', 'Status'].forEach(function (o) { sel.appendChild(el('option', null, o)); });
+  gb.appendChild(sel);
+  r1.appendChild(gb);
+  f.appendChild(r1);
+  f.appendChild(el('div', 'old-sep'));
+
+  var r2 = el('div', 'old-row');
+  var s = el('input', 'old-search'); s.placeholder = 'Search projects…'; s.setAttribute('aria-label', 'Search projects');
+  r2.appendChild(s);
+  TODAY.filters.forEach(function (x) { r2.appendChild(el('button', 'btn small', x)); });
+  var d = el('span', null, 'Designed ');
+  d.style.fontSize = '12.5px'; d.style.color = 'var(--dyn-muted)';
+  var d1 = el('input', 'old-date'); d1.type = 'date'; d1.setAttribute('aria-label', 'Designed from');
+  var d2 = el('input', 'old-date'); d2.type = 'date'; d2.setAttribute('aria-label', 'Designed to');
+  d.appendChild(d1); d.appendChild(document.createTextNode(' – ')); d.appendChild(d2);
+  r2.appendChild(d);
+  f.appendChild(r2);
+
+  var r3 = el('div', 'old-row');
+  r3.appendChild(el('span', 'grow'));
+  TODAY.actions.forEach(function (x) { r3.appendChild(el('button', 'btn small', x)); });
+  f.appendChild(r3);
+
+  f.appendChild(table());
+  return f;
+}
+
+/* ---------------------------------------------------------------- AFTER */
+function filterPanel() {
+  var p = el('div', 'panel');
+  p.setAttribute('role', 'dialog');
+  p.setAttribute('aria-label', 'Filters');
+  p.appendChild(el('div', 'grp', 'Who / what'));
+  [['Coordinator', 'Omar Rajab'], ['Status', 'Any'], ['Design / Schedule', 'Any']].forEach(function (f) {
+    var row = el('div', 'row2');
+    row.appendChild(el('span', null, f[0]));
+    row.appendChild(el('span', 'grow'));
+    var sel = el('select'); sel.setAttribute('aria-label', f[0]);
+    [f[1], 'Any'].forEach(function (o) { sel.appendChild(el('option', null, o)); });
+    row.appendChild(sel);
+    p.appendChild(row);
+  });
+  p.appendChild(el('hr'));
+  p.appendChild(el('div', 'grp', 'Narrow to'));
+  [['My projects', false], ['Unrated + installing within 7 days', false],
+   ['Redesign: Confirmed', true], ['…also include Possible redesigns', false]].forEach(function (c) {
+    var l = el('label');
+    var i = document.createElement('input'); i.type = 'checkbox'; i.checked = c[1];
+    l.appendChild(i); l.appendChild(document.createTextNode(c[0]));
+    p.appendChild(l);
+  });
+  p.appendChild(el('hr'));
+  p.appendChild(el('div', 'grp', 'Include'));
+  [['Show archived', false], ['Hide cancelled', true]].forEach(function (c) {
+    var l = el('label');
+    var i = document.createElement('input'); i.type = 'checkbox'; i.checked = c[1];
+    l.appendChild(i); l.appendChild(document.createTextNode(c[0]));
+    p.appendChild(l);
+  });
+  p.appendChild(el('hr'));
+  p.appendChild(el('div', 'grp', 'Designed between'));
+  var dr = el('div', 'row2');
+  var a = el('input', 'old-date'); a.type = 'date'; a.setAttribute('aria-label', 'Designed from');
+  var b = el('input', 'old-date'); b.type = 'date'; b.setAttribute('aria-label', 'Designed to');
+  dr.appendChild(a); dr.appendChild(document.createTextNode('–')); dr.appendChild(b);
+  p.appendChild(dr);
+  var foot = el('div', 'foot');
+  var clr = el('button', null, 'Clear all'); foot.appendChild(clr);
+  p.appendChild(foot);
+  return p;
+}
+
+function actionsPanel() {
+  var p = el('div', 'panel');
+  p.setAttribute('role', 'menu');
+  var groups = [
+    ['Data', ['📋 Paste from Slack', 'Import from Salesforce', 'Export board']],
+    ['Automation', ['Run SOW Bot', '⚡ Automations']],
+    ['Setup', ['Columns…', '🔒 Permissions', 'Group by: No grouping', 'Auto-sort by status ✓ (team-wide)']]
+  ];
+  groups.forEach(function (g, i) {
+    if (i) p.appendChild(el('hr'));
+    p.appendChild(el('div', 'grp', g[0]));
+    g[1].forEach(function (x) {
+      var b = el('button', null, x);
+      b.type = 'button'; b.setAttribute('role', 'menuitem');
+      p.appendChild(b);
+    });
+  });
+  return p;
+}
+
+function renderAfter() {
+  var f = document.createDocumentFragment();
+  f.appendChild(listHead());
+
+  var tb = el('div', 'tb');
+  var views = el('div', 'views');
+  views.setAttribute('role', 'group');
+  views.setAttribute('aria-label', 'View');
+  VIEWS.forEach(function (v, i) {
+    var b = el('button', null, v);
+    b.type = 'button';
+    b.setAttribute('aria-pressed', String(i === state.view));
+    b.addEventListener('click', function () { state.view = i; draw(); });
+    views.appendChild(b);
+  });
+  tb.appendChild(views);
+  tb.appendChild(el('span', 'grow'));
+
+  var sw = el('div', 'search-wrap');
+  sw.appendChild(el('span', 'ico', '🔍'));
+  var inp = el('input', 'search');
+  inp.placeholder = 'Search projects, or ask the board…';
+  inp.setAttribute('aria-label', 'Search projects or ask the board');
+  sw.appendChild(inp);
+  tb.appendChild(sw);
+
+  /* Filter */
+  var fw = el('div', 'menu-wrap');
+  var fb = el('button', 'btn filter-btn');
+  fb.type = 'button';
+  fb.setAttribute('aria-expanded', String(state.filterOpen));
+  fb.appendChild(document.createTextNode('Filter'));
+  if (state.chips.length) {
+    var badge = el('span', 'badge', String(state.chips.length));
+    badge.appendChild(el('span', 'visually-hidden', ' filters active'));
+    fb.appendChild(badge);
+  }
+  fb.addEventListener('click', function () { state.filterOpen = !state.filterOpen; state.menuOpen = false; draw(); });
+  fw.appendChild(fb);
+  if (state.filterOpen) fw.appendChild(filterPanel());
+  tb.appendChild(fw);
+
+  /* ⋯ actions */
+  var mw = el('div', 'menu-wrap');
+  var mb = el('button', 'btn');
+  mb.type = 'button';
+  mb.setAttribute('aria-haspopup', 'menu');
+  mb.setAttribute('aria-expanded', String(state.menuOpen));
+  mb.setAttribute('aria-label', 'Board actions');
+  mb.textContent = '···';
+  mb.style.fontWeight = '700';
+  mb.style.letterSpacing = '.06em';
+  mb.addEventListener('click', function () { state.menuOpen = !state.menuOpen; state.filterOpen = false; draw(); });
+  mw.appendChild(mb);
+  if (state.menuOpen) mw.appendChild(actionsPanel());
+  tb.appendChild(mw);
+
+  f.appendChild(tb);
+
+  /* Active-filter chips — present ONLY when something is filtered. */
+  if (state.chips.length) {
+    var ch = el('div', 'chips');
+    ch.appendChild(el('span', 'search-hint', 'Filtered:'));
+    state.chips.forEach(function (c, i) {
+      var chip = el('span', 'chip');
+      chip.appendChild(document.createTextNode(c.k + ': ' + c.v));
+      var x = el('button', null, '✕');
+      x.type = 'button';
+      x.setAttribute('aria-label', 'Remove filter ' + c.k + ' ' + c.v);
+      x.addEventListener('click', function () { state.chips.splice(i, 1); draw(); });
+      chip.appendChild(x);
+      ch.appendChild(chip);
+    });
+    var clear = el('button', 'clear', 'Clear all');
+    clear.type = 'button';
+    clear.addEventListener('click', function () { state.chips = []; draw(); });
+    ch.appendChild(clear);
+    f.appendChild(ch);
+  }
+
+  f.appendChild(table());
+  return f;
+}
+
+/* ---------------------------------------------------------------- shell */
+function draw() {
+  var frame = document.getElementById('frame');
+  frame.textContent = '';
+  frame.appendChild(state.version === 'before' ? renderBefore() : renderAfter());
+
+  var lab = document.getElementById('frameLabel');
+  lab.textContent = '';
+  var h = el('h2', null, state.version === 'before' ? 'Before — the board header today' : 'After — one row');
+  lab.appendChild(h);
+  lab.appendChild(el('span', 'tag ' + (state.version === 'before' ? 'bad' : 'good'),
+    state.version === 'before' ? '22 controls · 3 rows' : '4 controls · 1 row'));
+  document.getElementById('frameNote').textContent = state.version === 'before'
+    ? 'Views, filters and actions are all the same grey pill. The row can only be read by reading every label — and the three kinds are interleaved, so "Hide cancelled" sits beside "Import from Salesforce".'
+    : 'Views became one segmented control. The ten filters became one Filter button with a count, and what is actually set shows as removable chips. The eight actions became one grouped ··· menu. Click Filter and ··· — they work.';
+
+  document.getElementById('verCount').textContent = state.version === 'before'
+    ? 'today: 22 controls, 3 rows'
+    : 'proposed: 4 controls, 1 row (+ chips only when filtered)';
+
+  [].forEach.call(document.querySelectorAll('#verSeg button'), function (b) {
+    b.setAttribute('aria-pressed', String(b.getAttribute('data-v') === state.version));
+  });
+
+  /* measured, after paint */
+  requestAnimationFrame(function () {
+    var headerPx = 0;
+    var card = frame.querySelector('.board-card');
+    if (card) headerPx = Math.round(card.getBoundingClientRect().top - frame.getBoundingClientRect().top);
+    var m = document.getElementById('metrics');
+    m.textContent = '';
+    [[headerPx + 'px', 'header height before the first project row'],
+     [state.version === 'before' ? '22' : '4', 'controls on the surface'],
+     [state.version === 'before' ? '3' : '1', 'rows of chrome']].forEach(function (x) {
+      var d = el('div', 'metric');
+      d.appendChild(el('b', null, x[0]));
+      d.appendChild(document.createTextNode(x[1]));
+      m.appendChild(d);
+    });
+  });
+}
+
+[].forEach.call(document.querySelectorAll('#verSeg button'), function (b) {
+  b.addEventListener('click', function () {
+    state.version = b.getAttribute('data-v');
+    state.filterOpen = false; state.menuOpen = false;
+    draw();
+  });
+});
+document.addEventListener('keydown', function (e) {
+  if (e.key === 'Escape' && (state.filterOpen || state.menuOpen)) { state.filterOpen = false; state.menuOpen = false; draw(); }
+});
+draw();
+</script>
+</body>
+</html>

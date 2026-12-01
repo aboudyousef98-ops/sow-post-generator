@@ -84,6 +84,17 @@
   to = "/.netlify/functions/extrawork"
   status = 200
 
+# "Run SOW Bot" board button (2026-11-27). This block was MISSING until
+# 2026-12-01: the function shipped and its env vars were set, but without a
+# redirect the path the browser calls fell through to the SPA fallback and
+# returned index.html with a 404 — so the button never once reached the
+# server, and the failure read as "SOW Bot didn't respond". Every new
+# browser-facing function needs its block here; there is no catch-all.
+[[redirects]]
+  from = "/api/:token/run-sow-bot"
+  to = "/.netlify/functions/run-sow-bot"
+  status = 200
+
 # Bot API (Aboud 2026-11-23) — the BEARER lane. A splat, because the router
 # inside bot.mts handles /api/bot/v1/<anything>. The :token rules above never
 # match these (they are 4+ segments), so order is not load-bearing.

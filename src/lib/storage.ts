@@ -216,6 +216,60 @@ function read<T>(key: string): T | null {
   }
 }
 
+// ---- Quota-safe writes (Aboud, 2026-12-01) ----------------------------------
+//
+// On 2026-12-01 the app was dead on every phone: the caches had grown to
+// 7.19 MB (board 3.81, records 2.96) against iOS Safari's ~5 MB ceiling, and
+// not one setItem in this file was wrapped — the QuotaExceededError escaped
+// mid-render and the error boundary swallowed the whole app. Desktop Chrome's
+// ~10 MB cap is the only reason laptops survived.
+//
+// Two rules now:
+//  1. A cache write may FAIL but may never THROW. The server is the source of
+//     truth and the in-memory state is intact, so a failed cache write only
+//     costs offline durability — the app keeps working online.
+//  2. If a write fails, evict the board cache and retry once. The board is the
+//     most re-fetchable store (polled every 15 s), and the thing we must not
+//     lose to a full disk is RECORDS — the team's drafts. In-memory board
+//     edits still PUT to the server on the next sync either way.
+
+/** True when the write landed; false means "cache skipped", never an error. */
+export function safeWrite(key: string, json: string): boolean {
+  try {
+    localStorage.setItem(key, json);
+    return true;
+  } catch {
+    try {
+      localStorage.removeItem(KEY_BOARD);
+      localStorage.setItem(key, json);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+/**
+ * How much activity history the LOCAL cache keeps. The server caps the log at
+ * 5000 entries (~2 MB as UTF-16 — the single biggest reason phones died); the
+ * cache only needs enough to cover entries written offline and not yet synced,
+ * which are by definition the newest. The full log still lives on the server
+ * and is back in memory on the first poll after load.
+ */
+export const CACHE_ACTIVITY_CAP = 300;
+
+function trimCachedActivity(board: BoardState): BoardState {
+  if (board.activity.length <= CACHE_ACTIVITY_CAP) return board;
+  // Keep the newest N by `at`, preserving the array's original order.
+  const keep = new Set(
+    [...board.activity]
+      .sort((a, b) => (a.at < b.at ? 1 : -1))
+      .slice(0, CACHE_ACTIVITY_CAP)
+      .map((a) => a.id),
+  );
+  return { ...board, activity: board.activity.filter((a) => keep.has(a.id)) };
+}
+
 export function loadRecords(): PostRecord[] {
   const arr = read<PostRecord[]>(KEY_RECORDS);
   return Array.isArray(arr) ? arr.map((r) => migrateRecord(migrate(r))) : [];
@@ -235,7 +289,7 @@ export function saveRecords(records: PostRecord[]): void {
   const onDisk = read<PostRecord[]>(KEY_RECORDS);
   const base = Array.isArray(onDisk) ? onDisk : [];
   const merged = mergeRecords(base, records).records;
-  localStorage.setItem(KEY_RECORDS, JSON.stringify(merged));
+  safeWrite(KEY_RECORDS, JSON.stringify(merged));
 }
 
 /**
@@ -283,7 +337,7 @@ export function loadSettings(): Settings {
 }
 
 export function saveSettings(settings: Settings): void {
-  localStorage.setItem(KEY_SETTINGS, JSON.stringify(settings));
+  safeWrite(KEY_SETTINGS, JSON.stringify(settings));
 }
 
 export function loadCurrentId(): string | null {
@@ -310,7 +364,9 @@ export function loadBoard(): BoardState {
 export function saveBoard(board: BoardState): void {
   const onDisk = read<BoardState>(KEY_BOARD);
   const base = onDisk && Array.isArray(onDisk.projects) ? mergeBoard(emptyBoard(), onDisk) : emptyBoard();
-  localStorage.setItem(KEY_BOARD, JSON.stringify(mergeBoard(base, board)));
+  // Trimmed BEFORE stringify — the full log stays in memory and on the server;
+  // only the cache carries less. See CACHE_ACTIVITY_CAP above.
+  safeWrite(KEY_BOARD, JSON.stringify(trimCachedActivity(mergeBoard(base, board))));
 }
 
 // ---- Extra Work cache -------------------------------------------------------
@@ -329,7 +385,7 @@ export function saveExtraWork(state: ExtraWorkState): void {
   const onDisk = read<ExtraWorkState>(KEY_EXTRAWORK);
   const base =
     onDisk && Array.isArray(onDisk.entries) ? mergeExtraWork(emptyExtraWork(), onDisk) : emptyExtraWork();
-  localStorage.setItem(KEY_EXTRAWORK, JSON.stringify(mergeExtraWork(base, state)));
+  safeWrite(KEY_EXTRAWORK, JSON.stringify(mergeExtraWork(base, state)));
 }
 
 export function loadAhjs(): Ahj[] {
@@ -338,7 +394,7 @@ export function loadAhjs(): Ahj[] {
 }
 
 export function saveAhjs(ahjs: Ahj[]): void {
-  localStorage.setItem(KEY_AHJS, JSON.stringify(ahjs));
+  safeWrite(KEY_AHJS, JSON.stringify(ahjs));
 }
 
 export function buildExport(settings: Settings, records: PostRecord[], ahjs: Ahj[] = []): ExportFile {
