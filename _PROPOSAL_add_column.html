@@ -1,0 +1,565 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Add column — picker design</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap" />
+<style>
+  :root{
+    --dyn-navy:#043d4f;--dyn-teal:#05bec0;--dyn-orange:#f98f30;--dyn-yellow:#fcdf5e;
+    --dyn-ink:#1a1a1a;--dyn-text:#3b3b3b;--dyn-muted:#767676;--dyn-line:#eef1f2;
+    --dyn-border:#e3e8ea;--dyn-border-strong:#dfe5e7;--dyn-bg:#f4f6f7;--dyn-subtle:#fafbfb;
+    --dyn-teal-soft:#f0fbfb;--dyn-teal-line:#bfeceb;--dyn-warn-bg:#fff8dc;--dyn-warn-ink:#8a6d00;
+    --dyn-surface:#fff;--dyn-danger:#c62828;--dyn-ok-bg:#e7f1e0;--dyn-ok-ink:#4b772b;
+    --level-1:#6baa3d;--level-2:#f2b32b;--level-3:#e8792b;--level-4:#c1121f;
+    --radius-pill:100px;--radius-card:12px;--radius-input:8px;
+    --font-sans:'Figtree','Helvetica Neue',Helvetica,Arial,sans-serif;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:var(--font-sans);color:var(--dyn-text);background:#e9edee;font-size:14px}
+  .page-head{background:var(--dyn-navy);color:#fff;padding:16px 24px 18px}
+  .page-head h1{margin:0 0 4px;font-size:18px;color:#fff}
+  .page-head p{margin:0;font-size:13px;color:#c3dde3;max-width:1000px;line-height:1.55}
+
+  .stage{padding:22px 24px 10px}
+  .hint{font-size:12.5px;color:#5a6a6e;margin:0 0 14px}
+  .board{background:var(--dyn-surface);border:1px solid var(--dyn-border-strong);
+    border-radius:var(--radius-card);max-width:1180px;overflow:visible}
+  table{border-collapse:collapse;width:100%}
+  th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--dyn-line);font-size:13px}
+  th{font-size:11px;font-weight:700;color:var(--dyn-navy);text-transform:uppercase;letter-spacing:.3px;
+    background:var(--dyn-subtle)}
+  th.addcol{width:52px;text-align:center;padding:4px}
+  .pill{display:inline-block;font-size:11px;font-weight:700;padding:2px 9px;border-radius:var(--radius-pill);
+    background:var(--dyn-teal-soft);color:#06696a}
+
+  .btn{font:inherit;font-size:13px;font-weight:600;border:1px solid var(--dyn-border);background:var(--dyn-surface);
+    color:var(--dyn-text);border-radius:var(--radius-pill);padding:7px 14px;min-height:36px;cursor:pointer}
+  .btn:hover{background:var(--dyn-subtle)}
+  .btn.primary{background:var(--dyn-orange);border-color:var(--dyn-orange);color:#fff}
+  .btn.primary:disabled{background:#f3d3b4;border-color:#f3d3b4;cursor:not-allowed}
+  .btn.ghost{border:0;background:none;color:var(--dyn-navy);text-decoration:underline;padding:4px 6px;min-height:28px}
+  /* Every control keeps a visible ring — including inside the panel (WCAG 2.2:
+     focus must stay visible AND unobscured). */
+  :focus-visible{outline:2px solid var(--dyn-teal);outline-offset:2px;border-radius:6px}
+
+  .addcol-btn{inline-size:30px;block-size:30px;border-radius:50%;border:1px dashed var(--dyn-dash,#c9d3d6);
+    background:none;color:var(--dyn-navy);font-size:16px;line-height:1;cursor:pointer;display:grid;place-items:center}
+  .addcol-btn:hover{background:var(--dyn-teal-soft);border-style:solid;border-color:var(--dyn-teal-line)}
+
+  /* ---------------- the panel ---------------- */
+  .anchor{position:relative}
+  .panel{position:absolute;inset-inline-end:0;top:calc(100% + 8px);z-index:40;inline-size:360px;
+    background:var(--dyn-surface);border:1px solid var(--dyn-border-strong);border-radius:var(--radius-card);
+    box-shadow:0 18px 44px rgba(4,61,79,.22);overflow:hidden;
+    /* The panel is anchored INSIDE a <th>, so without this it inherits the
+       header cell's uppercase, centring, letter-spacing and 700 weight —
+       every label in the form rendered as a shouty centred header. Caught in
+       the mock, which is what the mock is for. In the real board this must
+       live on the component, not be assumed from the surrounding table. */
+    text-transform:none;text-align:start;letter-spacing:normal;font-weight:400;
+    font-size:14px;color:var(--dyn-text)}
+  .panel-head{display:flex;align-items:center;gap:8px;padding:12px 14px 10px;border-bottom:1px solid var(--dyn-line)}
+  .panel-head h3{margin:0;font-size:14px;color:var(--dyn-ink)}
+  .panel-head .x{margin-inline-start:auto;border:0;background:none;font-size:17px;color:var(--dyn-muted);cursor:pointer;
+    inline-size:28px;block-size:28px;border-radius:50%}
+  .panel-head .x:hover{background:var(--dyn-subtle)}
+  .panel-search{padding:10px 14px}
+  .panel-search input{width:100%;font:inherit;font-size:13px;padding:8px 11px;min-height:38px;
+    border:1px solid var(--dyn-border);border-radius:var(--radius-input)}
+  .panel-body{max-block-size:368px;overflow-y:auto;padding:0 8px 8px}
+  .grp{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;color:var(--dyn-muted);
+    padding:10px 8px 4px}
+  .grp .blurb{display:block;text-transform:none;letter-spacing:0;font-weight:400;font-size:11.5px;color:#8a8a8a;
+    margin-top:2px}
+  .type{display:flex;align-items:flex-start;gap:10px;width:100%;background:none;border:0;text-align:start;
+    padding:9px 8px;border-radius:8px;cursor:pointer;font:inherit;min-height:44px}
+  .type:hover,.type.cursor{background:var(--dyn-teal-soft)}
+  .type .ico{flex:0 0 auto;inline-size:30px;block-size:30px;border-radius:8px;display:grid;place-items:center;
+    background:var(--dyn-bg);color:var(--dyn-navy);font-size:13px;font-weight:700}
+  .type .tx{min-width:0}
+  .type .nm{display:block;font-size:13.5px;font-weight:600;color:var(--dyn-ink)}
+  .type .ht{display:block;font-size:11.5px;color:var(--dyn-muted);line-height:1.4;margin-top:1px}
+  .empty{padding:18px 10px;font-size:12.5px;color:var(--dyn-muted)}
+
+  /* step 2 */
+  .cfg{padding:12px 14px 4px}
+  .chosen{display:flex;align-items:center;gap:9px;background:var(--dyn-teal-soft);border:1px solid var(--dyn-teal-line);
+    border-radius:var(--radius-input);padding:8px 10px;margin-bottom:12px}
+  .chosen .ico{inline-size:26px;block-size:26px;border-radius:7px;display:grid;place-items:center;background:#fff;
+    color:var(--dyn-navy);font-size:12px;font-weight:700}
+  .chosen b{font-size:13px;color:var(--dyn-ink)}
+  .chosen .btn.ghost{margin-inline-start:auto}
+  label.f{display:block;font-size:12px;font-weight:700;color:var(--dyn-navy);margin:0 0 4px}
+  .cfg input[type=text],.cfg textarea{width:100%;font:inherit;font-size:13px;padding:8px 11px;min-height:38px;
+    border:1px solid var(--dyn-border);border-radius:var(--radius-input)}
+  .cfg textarea{min-height:56px;resize:vertical}
+  .fieldrow{margin-bottom:12px}
+  .sub{font-size:11.5px;color:var(--dyn-muted);margin:4px 0 0;line-height:1.45}
+  .opts{display:flex;flex-direction:column;gap:6px;margin-top:6px}
+  .opt{display:flex;align-items:center;gap:7px}
+  .opt input[type=text]{flex:1;min-height:34px;padding:6px 10px}
+  .tone{inline-size:26px;block-size:26px;border-radius:50%;border:2px solid transparent;cursor:pointer;padding:0}
+  .tone[aria-pressed='true']{border-color:var(--dyn-navy)}
+  .opt .rm{border:0;background:none;color:var(--dyn-muted);cursor:pointer;font-size:15px;
+    inline-size:28px;block-size:28px;border-radius:50%}
+  .opt .rm:hover{background:#f8e5e5;color:var(--dyn-danger)}
+  .panel-foot{display:flex;align-items:center;gap:8px;padding:12px 14px;border-top:1px solid var(--dyn-line);
+    background:var(--dyn-subtle)}
+  .panel-foot .why{font-size:11.5px;color:var(--dyn-warn-ink);flex:1;line-height:1.35}
+  .preview{margin:0 14px 12px;border:1px dashed var(--dyn-border-strong);border-radius:var(--radius-input);
+    padding:9px 11px;background:var(--dyn-surface)}
+  .preview .cap{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;color:var(--dyn-muted);
+    display:block;margin-bottom:6px}
+  .preview .hdr{font-size:11px;font-weight:700;color:var(--dyn-navy);text-transform:uppercase;letter-spacing:.3px}
+  .preview .cell{font-size:13px;margin-top:4px;color:var(--dyn-ink)}
+  .tag{display:inline-block;font-size:11px;font-weight:700;padding:2px 9px;border-radius:var(--radius-pill);margin-inline-end:4px}
+  .t-grey{background:#eef1f2;color:#5c5c5c}.t-green{background:var(--dyn-ok-bg);color:var(--dyn-ok-ink)}
+  .t-amber{background:var(--dyn-warn-bg);color:var(--dyn-warn-ink)}.t-red{background:#f8e5e5;color:var(--dyn-danger)}
+  .t-teal{background:var(--dyn-teal-soft);color:#06696a}.t-navy{background:#e4ecee;color:var(--dyn-navy)}
+
+  .notes{background:var(--dyn-surface);border-top:1px solid var(--dyn-border);padding:24px 24px 48px;margin-top:22px}
+  .notes-inner{max-width:1050px}
+  .notes h2{font-size:16px;color:var(--dyn-navy);margin:0 0 10px}
+  .notes h3{font-size:13.5px;color:var(--dyn-navy);margin:20px 0 6px}
+  .notes p,.notes li{font-size:13.5px;line-height:1.6}
+  .notes ul{margin:0 0 0 18px;padding:0}
+  .notes table{max-width:900px}
+  .notes td,.notes th{border-bottom:1px solid var(--dyn-line)}
+  .notes code{background:var(--dyn-subtle);border:1px solid var(--dyn-border);border-radius:4px;padding:1px 5px;font-size:12px}
+  .ask{background:var(--dyn-warn-bg);border:1px solid #f0e0a8;border-radius:var(--radius-input);padding:12px 14px;margin-top:14px}
+  .visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+  @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+
+<div class="page-head">
+  <h1>Add column — the picker</h1>
+  <p>
+    Click the dashed <strong>+</strong> at the end of the header row. Two steps on purpose: pick a <em>type</em>, then
+    configure it — a single form with every type's options at once is the "overwhelm upfront" anti-pattern, and the
+    options differ per type anyway. Type to filter, ↑/↓ to move, Enter to pick, Esc to close.
+  </p>
+</div>
+
+<div class="stage">
+  <p class="hint">The board below is a stand-in. Everything in the panel works — try <strong>Status</strong> (label editor) and <strong>Number</strong> (unit).</p>
+  <div class="board">
+    <table>
+      <thead>
+        <tr id="headRow">
+          <th>Project</th><th>Status</th><th>SOW coordinator</th><th>Reviewer</th>
+          <th class="addcol anchor" id="anchorCell">
+            <button type="button" class="addcol-btn" id="addBtn"
+              aria-haspopup="dialog" aria-expanded="false" aria-label="Add a column" title="Add a column">+</button>
+          </th>
+        </tr>
+      </thead>
+      <tbody id="bodyRows"></tbody>
+    </table>
+  </div>
+</div>
+
+<div class="notes">
+  <div class="notes-inner">
+    <h2>The research, and what I kept from it</h2>
+    <p>
+      monday.com ships roughly <strong>40</strong> column types, grouped in its Column Center as
+      <em>Essentials</em>, <em>Super useful</em>, <em>AI-powered</em> and <em>Team Power-Ups</em>. Copying that list
+      would be a mistake here, and not for effort reasons: <strong>every type is a permanent tax</strong> — the board
+      export, the bot API (<code>serializeRow</code>), the mobile board, the permissions screen and the activity log all
+      have to understand each one, forever.
+    </p>
+    <p>So I dropped the ones this app structurally cannot honour, and said why:</p>
+    <table>
+      <thead><tr><th>monday type</th><th>Verdict here</th></tr></thead>
+      <tbody>
+        <tr><td>Connect boards, Mirror, Dependency, Subtasks</td><td><strong>No</strong> — all need a multi-board / parent-child data model. This app has one board of flat rows.</td></tr>
+        <tr><td>Formula</td><td><strong>No</strong> — needs an expression engine and a dependency graph. A real feature on its own, and the first thing that breaks on a rename.</td></tr>
+        <tr><td>The 12 AI types (Summarize, Sentiment, Extract…)</td><td><strong>No</strong> — each is a product. "Ask the board" is already this app's AI surface.</td></tr>
+        <tr><td>Files, Doc, Link, Location, Country, World clock, Timeline, Week, Hour, Time tracking, Vote, Progress, Button</td><td><strong>Not yet</strong> — each needs storage or a widget the app does not have. Link and Files are the two worth doing next.</td></tr>
+        <tr><td>Auto number, Item ID, Creation log, Last updated</td><td><strong>Already exist</strong> — the activity log and <code>updatedAt</code> cover these. A column would duplicate them.</td></tr>
+        <tr><td>Text, Long text, Numbers, Date, Status, Dropdown, Checkbox, People</td><td><strong>Yes — the eight built here.</strong> Each one renders and edits with components this app already has, and exports to one spreadsheet cell with no new convention.</td></tr>
+      </tbody>
+    </table>
+
+    <h3>No library needed — and that is the finding</h3>
+    <p>
+      I looked for a drop-in. There isn't one worth taking: the app already runs
+      <strong>TanStack Table v8</strong>, whose own docs cover exactly this case — generate
+      <code>ColumnDef[]</code> at runtime from a serializable schema. The official pattern is the one used here:
+      build the defs inside a <code>useMemo</code> keyed on the schema, use <code>accessorFn</code> + explicit
+      <code>id</code> (not <code>accessorKey</code>, which cannot type arbitrary keys), and keep the per-type cell
+      renderers in a module-level registry so they stay referentially stable. Adding a grid library instead would mean
+      two table engines in one screen.
+    </p>
+    <p>
+      <strong>The memoisation point is not optional</strong> — TanStack audits the <code>columns</code> array each
+      render, so an inline array causes an infinite re-render loop. That is the one real footgun in this feature.
+    </p>
+
+    <h3>Where the data goes — the part that decided the design</h3>
+    <p>
+      The board blob's top-level <code>PutSchema</code> is <code>.strict()</code>: a key the client sends and the
+      server does not declare <strong>400s every board save</strong> — which is what cost 37 hours of silent write
+      failure on 2026-10-17. But a project ROW (<code>Stamped</code>) is <code>.loose()</code>. So:
+    </p>
+    <ul>
+      <li><strong>Values</strong> live on the project row under the field's id (<code>f_8a3b21c9</code>). No server
+        schema change at all, and the existing last-write-wins row merge already covers them.</li>
+      <li><strong>Definitions</strong> need one new top-level key, <code>fields</code>, added as
+        <code>.optional().default([])</code> — the same pattern, for the same hard-won reason, as
+        <code>updates</code>, <code>prefs</code>, <code>automations</code>, <code>requests</code> and
+        <code>columnPerms</code>.</li>
+      <li>Field ids are prefixed <code>f_</code> so a team column can never shadow a built-in one.</li>
+      <li>Removing a column is a <strong>tombstone</strong>, not a delete — the values stay on the rows, so an
+        accidental removal is undoable instead of destroying a month of data.</li>
+    </ul>
+
+    <h3>Decisions in the picker worth naming</h3>
+    <ul>
+      <li><strong>Two steps, but the type stays visible</strong> with a <em>Change</em> link in step 2 — picking a type
+        is never a trap you have to cancel out of.</li>
+      <li><strong>The Add button never goes dead silently.</strong> When it is disabled the footer says why ("Give the
+        column a name", "Add at least one label") — a greyed button with no reason is the thing people click twice and
+        then give up on.</li>
+      <li><strong>A live preview</strong> of the resulting header and one cell, because the difference between Status
+        and Tags is invisible from the names alone.</li>
+      <li><strong>Colours are the app's own six tones</strong>, not a hex picker. A freehand picker guarantees a board
+        where red means "fine" on one column and "blocked" on the next.</li>
+      <li>Duplicate names are refused; blank names are refused. A duplicate is confusing, a blank header is
+        unclickable.</li>
+    </ul>
+
+    <div class="ask">
+      <strong>Two calls for you before I wire this to the board.</strong>
+      <ol style="margin:8px 0 0 18px">
+        <li><strong>Who may add a column?</strong> Built so far: admins <em>and</em> coordinators, per your ask. A
+          coordinator can then add a column the whole team sees — fine, or admin-only?</li>
+        <li><strong>Who may <em>remove</em> one?</strong> I would make removal admin-only even though adding is not:
+          a removal hides data from everyone at once, and that asymmetry is deliberate.</li>
+      </ol>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ------------------------------------------------------------------ catalog */
+var CATALOG = [
+  { group:'Essentials', blurb:'The four that cover almost everything.', types:[
+    { type:'text',   label:'Text',   icon:'Aa', hint:'One line. Names, references, short notes.' },
+    { type:'select', label:'Status', icon:'◉',  hint:'One of a fixed set of labels, each with a colour.' },
+    { type:'number', label:'Number', icon:'#',  hint:'A figure, with an optional unit like kW or $.' },
+    { type:'date',   label:'Date',   icon:'▦',  hint:'A real date — sorts and filters as one.' }
+  ]},
+  { group:'More', blurb:'When one of the four does not fit.', types:[
+    { type:'longText',    label:'Long text', icon:'¶', hint:'A paragraph. Truncated in the cell, full text on hover.' },
+    { type:'multiSelect', label:'Tags',      icon:'⬡', hint:'Any number of labels at once.' },
+    { type:'checkbox',    label:'Checkbox',  icon:'☑', hint:'Done or not. Nothing in between.' },
+    { type:'people',      label:'Person',    icon:'☺', hint:'Someone from the team roster.' }
+  ]}
+];
+var TONES = ['grey','green','amber','red','teal','navy'];
+var ROWS = [
+  ['Torres, Anthony','Working on it','Omar Rajab','Omar Rajab'],
+  ['Mitchell, Sarah','Hold','Khaled Mattar','Khaled Mattar'],
+  ['Garza, Johnny','Installation Review','Omar Rajab','Omar Rajab']
+];
+
+var state = { open:false, step:1, q:'', cursor:0, type:null, label:'', desc:'', unit:'', options:[], added:[] };
+
+function el(t,c,x){var n=document.createElement(t);if(c)n.className=c;if(x!=null)n.textContent=x;return n}
+function typeMeta(t){
+  for(var i=0;i<CATALOG.length;i++){var f=CATALOG[i].types.filter(function(x){return x.type===t});if(f.length)return f[0]}
+  return null;
+}
+function filtered(){
+  var q=state.q.trim().toLowerCase();
+  return CATALOG.map(function(g){
+    return { group:g.group, blurb:g.blurb, types:g.types.filter(function(t){
+      return !q || t.label.toLowerCase().indexOf(q)>-1 || t.hint.toLowerCase().indexOf(q)>-1 || t.type.toLowerCase().indexOf(q)>-1;
+    })};
+  }).filter(function(g){return g.types.length});
+}
+function flatTypes(){ return filtered().reduce(function(a,g){return a.concat(g.types)},[]) }
+
+/** Mirrors validateField() in src/lib/boardFields.ts, so the mock refuses what the real one refuses. */
+function invalidReason(){
+  if(!state.label.trim()) return 'Give the column a name.';
+  if(state.label.trim().length>40) return 'Keep the name under 40 characters.';
+  var dupe=state.added.concat([{label:'Project'},{label:'Status'},{label:'SOW coordinator'},{label:'Reviewer'}])
+    .some(function(f){return f.label.trim().toLowerCase()===state.label.trim().toLowerCase()});
+  if(dupe) return 'There is already a column called “'+state.label.trim()+'”.';
+  if((state.type==='select'||state.type==='multiSelect') && !state.options.filter(function(o){return o.label.trim()}).length)
+    return 'Add at least one label for this column to choose from.';
+  return null;
+}
+
+/* ------------------------------------------------------------------ render */
+function renderRows(){
+  var tb=document.getElementById('bodyRows'); tb.textContent='';
+  ROWS.forEach(function(r){
+    var tr=el('tr');
+    tr.appendChild(el('td',null,r[0]));
+    var st=el('td'); st.appendChild(el('span','pill',r[1])); tr.appendChild(st);
+    tr.appendChild(el('td',null,r[2]));
+    tr.appendChild(el('td',null,r[3]));
+    state.added.forEach(function(f){ tr.appendChild(el('td',null,'—')) });
+    tr.appendChild(el('td'));
+    tb.appendChild(tr);
+  });
+}
+function renderHead(){
+  var row=document.getElementById('headRow');
+  // keep the 4 built-ins + the anchor cell, re-insert added columns before the anchor
+  [].slice.call(row.querySelectorAll('th.added')).forEach(function(th){th.remove()});
+  var anchor=document.getElementById('anchorCell');
+  state.added.forEach(function(f){
+    var th=el('th','added',f.label);
+    th.title=(f.desc||'')+(f.desc?' · ':'')+typeMeta(f.type).label;
+    row.insertBefore(th,anchor);
+  });
+}
+
+function typeList(){
+  var body=el('div','panel-body');
+  body.setAttribute('role','listbox');
+  body.setAttribute('aria-label','Column type');
+  var groups=filtered();
+  if(!groups.length){ body.appendChild(el('p','empty','Nothing matches “'+state.q+'”.')); return body }
+  var idx=0;
+  groups.forEach(function(g){
+    var h=el('div','grp',g.group);
+    h.appendChild(el('span','blurb',g.blurb));
+    body.appendChild(h);
+    g.types.forEach(function(t){
+      var my=idx++;
+      var b=el('button','type'+(my===state.cursor?' cursor':''));
+      b.type='button'; b.setAttribute('role','option');
+      b.setAttribute('aria-selected',String(my===state.cursor));
+      b.appendChild(el('span','ico',t.icon));
+      var tx=el('span','tx');
+      tx.appendChild(el('span','nm',t.label));
+      tx.appendChild(el('span','ht',t.hint));
+      b.appendChild(tx);
+      b.addEventListener('click',function(){ pick(t.type) });
+      b.addEventListener('mousemove',function(){ if(state.cursor!==my){state.cursor=my;draw()} });
+      body.appendChild(b);
+    });
+  });
+  return body;
+}
+
+function optionRows(){
+  var wrap=el('div','opts');
+  state.options.forEach(function(o,i){
+    var row=el('div','opt');
+    var inp=document.createElement('input'); inp.type='text'; inp.value=o.label;
+    inp.setAttribute('aria-label','Label '+(i+1));
+    inp.placeholder='Label '+(i+1);
+    inp.addEventListener('input',function(){ state.options[i].label=inp.value; refreshFoot() });
+    row.appendChild(inp);
+    TONES.forEach(function(tone){
+      var b=el('button','tone t-'+tone);
+      b.type='button';
+      b.setAttribute('aria-pressed',String(o.tone===tone));
+      b.setAttribute('aria-label',tone);
+      b.title=tone;
+      b.addEventListener('click',function(){ state.options[i].tone=tone; draw() });
+      row.appendChild(b);
+    });
+    var rm=el('button','rm','✕'); rm.type='button'; rm.setAttribute('aria-label','Remove label '+(i+1));
+    rm.addEventListener('click',function(){ state.options.splice(i,1); draw() });
+    row.appendChild(rm);
+    wrap.appendChild(row);
+  });
+  var add=el('button','btn ghost','+ Add label'); add.type='button';
+  add.addEventListener('click',function(){
+    state.options.push({ id:'o'+(state.options.length+1), label:'', tone:TONES[state.options.length%TONES.length] });
+    draw();
+  });
+  wrap.appendChild(add);
+  return wrap;
+}
+
+function previewBox(){
+  var p=el('div','preview');
+  p.appendChild(el('span','cap','Preview'));
+  p.appendChild(el('div','hdr',(state.label.trim()||'Column name').toUpperCase()));
+  var cell=el('div','cell');
+  var t=state.type;
+  if(t==='select'){
+    var first=state.options.filter(function(o){return o.label.trim()})[0];
+    if(first){ var s=el('span','tag t-'+first.tone,first.label); cell.appendChild(s) } else cell.textContent='—';
+  }else if(t==='multiSelect'){
+    var any=state.options.filter(function(o){return o.label.trim()}).slice(0,2);
+    if(any.length){ any.forEach(function(o){ cell.appendChild(el('span','tag t-'+o.tone,o.label)) }) } else cell.textContent='—';
+  }else if(t==='checkbox'){ cell.textContent='☑ Yes';
+  }else if(t==='number'){ cell.textContent='8.20'+(state.unit.trim()?' '+state.unit.trim():'');
+  }else if(t==='date'){ cell.textContent='12/05/2026';
+  }else if(t==='people'){ cell.textContent='Omar Rajab';
+  }else if(t==='longText'){ cell.textContent='Tree trim required on the south plane…';
+  }else{ cell.textContent='Example value' }
+  p.appendChild(cell);
+  return p;
+}
+
+function configure(){
+  var wrap=document.createDocumentFragment();
+  var cfg=el('div','cfg');
+  var meta=typeMeta(state.type);
+
+  var chosen=el('div','chosen');
+  chosen.appendChild(el('span','ico',meta.icon));
+  var b=el('b',null,meta.label); chosen.appendChild(b);
+  var change=el('button','btn ghost','Change'); change.type='button';
+  change.addEventListener('click',function(){ state.step=1; draw() });
+  chosen.appendChild(change);
+  cfg.appendChild(chosen);
+
+  var r1=el('div','fieldrow');
+  var l1=el('label','f','Column name'); l1.htmlFor='fName'; r1.appendChild(l1);
+  var i1=document.createElement('input'); i1.type='text'; i1.id='fName'; i1.value=state.label;
+  i1.placeholder='e.g. Roof material';
+  i1.addEventListener('input',function(){ state.label=i1.value; refreshFoot(); refreshPreview() });
+  r1.appendChild(i1);
+  cfg.appendChild(r1);
+
+  if(state.type==='number'){
+    var r2=el('div','fieldrow');
+    var l2=el('label','f','Unit (optional)'); l2.htmlFor='fUnit'; r2.appendChild(l2);
+    var i2=document.createElement('input'); i2.type='text'; i2.id='fUnit'; i2.value=state.unit;
+    i2.placeholder='kW, $, modules…';
+    i2.addEventListener('input',function(){ state.unit=i2.value; refreshPreview() });
+    r2.appendChild(i2);
+    r2.appendChild(el('p','sub','Shown after the figure in the cell, and in the export header.'));
+    cfg.appendChild(r2);
+  }
+
+  if(state.type==='select'||state.type==='multiSelect'){
+    var r3=el('div','fieldrow');
+    r3.appendChild(el('label','f',state.type==='select'?'Labels to choose from':'Tags to choose from'));
+    r3.appendChild(optionRows());
+    r3.appendChild(el('p','sub','Colours are the board’s own six tones, so red means the same thing on every column.'));
+    cfg.appendChild(r3);
+  }
+
+  var r4=el('div','fieldrow');
+  var l4=el('label','f','Description (optional)'); l4.htmlFor='fDesc'; r4.appendChild(l4);
+  var i4=document.createElement('textarea'); i4.id='fDesc'; i4.value=state.desc;
+  i4.placeholder='What this column is for — shown when someone hovers the header.';
+  i4.addEventListener('input',function(){ state.desc=i4.value });
+  r4.appendChild(i4);
+  cfg.appendChild(r4);
+
+  wrap.appendChild(cfg);
+  wrap.appendChild(previewBox());
+  return wrap;
+}
+
+function foot(){
+  var f=el('div','panel-foot');
+  var why=el('span','why'); why.id='footWhy';
+  f.appendChild(why);
+  var cancel=el('button','btn','Cancel'); cancel.type='button';
+  cancel.addEventListener('click',close);
+  f.appendChild(cancel);
+  var add=el('button','btn primary','Add column'); add.type='button'; add.id='footAdd';
+  add.addEventListener('click',function(){
+    if(invalidReason()) return;
+    state.added.push({ label:state.label.trim(), type:state.type, desc:state.desc.trim(),
+      options:state.options.slice(), unit:state.unit.trim() });
+    close(); renderHead(); renderRows();
+  });
+  f.appendChild(add);
+  return f;
+}
+function refreshFoot(){
+  var why=document.getElementById('footWhy'); var add=document.getElementById('footAdd');
+  if(!why||!add) return;
+  var r=invalidReason();
+  // A disabled button that does not say WHY is the thing people click twice
+  // and then abandon.
+  why.textContent=r||'';
+  add.disabled=!!r;
+}
+function refreshPreview(){
+  var old=document.querySelector('.preview'); if(!old) return;
+  old.replaceWith(previewBox());
+}
+
+function draw(){
+  var anchor=document.getElementById('anchorCell');
+  var existing=anchor.querySelector('.panel'); if(existing) existing.remove();
+  var btn=document.getElementById('addBtn');
+  btn.setAttribute('aria-expanded',String(state.open));
+  if(!state.open) return;
+
+  var panel=el('div','panel');
+  panel.setAttribute('role','dialog');
+  panel.setAttribute('aria-modal','false');
+  panel.setAttribute('aria-label','Add a column');
+
+  var head=el('div','panel-head');
+  head.appendChild(el('h3',null,state.step===1?'Add a column':'Configure column'));
+  var x=el('button','x','✕'); x.type='button'; x.setAttribute('aria-label','Close');
+  x.addEventListener('click',close);
+  head.appendChild(x);
+  panel.appendChild(head);
+
+  if(state.step===1){
+    var s=el('div','panel-search');
+    var si=document.createElement('input'); si.type='text'; si.id='typeSearch';
+    si.placeholder='Search column types…';
+    si.setAttribute('aria-label','Search column types');
+    si.value=state.q;
+    si.addEventListener('input',function(){ state.q=si.value; state.cursor=0; draw();
+      var n=document.getElementById('typeSearch'); if(n){n.focus();n.setSelectionRange(n.value.length,n.value.length)} });
+    s.appendChild(si);
+    panel.appendChild(s);
+    panel.appendChild(typeList());
+  }else{
+    panel.appendChild(configure());
+    panel.appendChild(foot());
+  }
+
+  anchor.appendChild(panel);
+  if(state.step===1){ var si2=document.getElementById('typeSearch'); if(si2) si2.focus() }
+  else { var fn=document.getElementById('fName'); if(fn) fn.focus(); refreshFoot() }
+}
+
+function pick(t){
+  state.type=t; state.step=2;
+  state.options=(t==='select'||t==='multiSelect')
+    ? [{id:'o1',label:'',tone:'grey'},{id:'o2',label:'',tone:'green'}] : [];
+  draw();
+}
+function open(){ state.open=true; state.step=1; state.q=''; state.cursor=0; state.label=''; state.desc=''; state.unit=''; draw() }
+function close(){
+  state.open=false; draw();
+  // Focus returns to the trigger, so a keyboard user is not dumped at the top.
+  document.getElementById('addBtn').focus();
+}
+
+document.getElementById('addBtn').addEventListener('click',function(){ state.open?close():open() });
+document.addEventListener('keydown',function(e){
+  if(!state.open) return;
+  if(e.key==='Escape'){ e.preventDefault(); close(); return }
+  if(state.step!==1) return;
+  var list=flatTypes();
+  if(e.key==='ArrowDown'){ e.preventDefault(); state.cursor=Math.min(list.length-1,state.cursor+1); draw(); var a=document.getElementById('typeSearch'); if(a)a.focus() }
+  if(e.key==='ArrowUp'){ e.preventDefault(); state.cursor=Math.max(0,state.cursor-1); draw(); var b2=document.getElementById('typeSearch'); if(b2)b2.focus() }
+  if(e.key==='Enter'&&list[state.cursor]){ e.preventDefault(); pick(list[state.cursor].type) }
+});
+document.addEventListener('mousedown',function(e){
+  if(!state.open) return;
+  var anchor=document.getElementById('anchorCell');
+  if(!anchor.contains(e.target)) close();
+});
+
+renderRows();
+</script>
+</body>
+</html>
