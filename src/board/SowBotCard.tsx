@@ -6,6 +6,7 @@
 import { useState } from 'react';
 import RichText from '../components/RichText';
 import { BARE_URL_RE, formatAmmanTime, parseSowBotNotes, type FieldKey, type FieldState } from '../lib/sowBotNotes';
+import SowBotAvatar from './SowBotAvatar';
 import type { ProjectUpdate } from './types';
 import { useClipped } from './useClipped';
 
@@ -126,9 +127,7 @@ export default function SowBotCard({ update, duplicate }: { update: ProjectUpdat
 
   const head = (
     <div className="sowbot-head">
-      <span className="sowbot-avatar" aria-hidden="true">
-        SB
-      </span>
+      <SowBotAvatar />
       <strong className="sowbot-name">SOW Bot</strong>
       {duplicate && (
         <span

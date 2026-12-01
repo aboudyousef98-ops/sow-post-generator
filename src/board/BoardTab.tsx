@@ -139,6 +139,7 @@ import PermissionsModal, { type TeamMember } from './PermissionsModal';
 import { canEditColumn, HIDEABLE_COLUMNS, isColumnHidden, MANAGEABLE_COLUMNS, setPerm } from '../lib/columnPerms';
 import { isReadyOrDoneLabel, isWorkingLabel, openRequestsFor } from '../lib/requests';
 import { runSowBot } from '../lib/api';
+import SowBotAvatar from './SowBotAvatar';
 import EditLabelsModal from './EditLabelsModal';
 import ImportModal, { type ImportRequest } from './ImportModal';
 import Popover from './Popover';
@@ -2976,9 +2977,11 @@ export default function BoardTab({
               className="btn small secondary"
               onClick={() => runSowBotFor([])}
               disabled={sowBotBusy}
+              aria-busy={sowBotBusy}
               title="Ask SOW Bot to write notes now for every in-scope project that doesn't have one yet"
             >
-              Run SOW Bot
+              <SowBotAvatar thinking={sowBotBusy} />
+              {sowBotBusy ? 'Running…' : 'Run SOW Bot'}
             </button>
           )}
           {/* Export the whole board (Aboud 2026-11-17) — for daily assignment
@@ -3281,9 +3284,11 @@ export default function BoardTab({
               className="btn small secondary"
               onClick={() => runSowBotFor(picked)}
               disabled={sowBotBusy}
+              aria-busy={sowBotBusy}
               title="Ask SOW Bot to write notes now for just these projects"
             >
-              Run SOW Bot
+              <SowBotAvatar thinking={sowBotBusy} />
+              {sowBotBusy ? 'Running…' : 'Run SOW Bot'}
             </button>
           )}
           {/* The bulk bar could change three fields but remove nothing, so

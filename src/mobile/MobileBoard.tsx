@@ -38,6 +38,8 @@ import {
   updateCounts,
   updatesFor,
 } from '../lib/updates';
+import { isSowBotAuthor } from '../lib/sowBotNotes';
+import SowBotAvatar from '../board/SowBotAvatar';
 import type { NoteGate, ProjectUpdate, UpdateKind } from '../board/types';
 import RichText from '../components/RichText';
 import BottomSheet from './BottomSheet';
@@ -671,6 +673,10 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
             {updatesFor(board.updates, target.id).map((u) => (
               <div key={u.id} className="m-upd-item">
                 <div className="m-upd-head">
+                  {/* Mobile never had an initials bubble here, so the bot's
+                      face is ADDED rather than swapped in — the one surface
+                      where a human author still shows name-only. */}
+                  {isSowBotAuthor(u.by) && <SowBotAvatar className="m-sb-avatar" />}
                   <strong>{u.by}</strong>
                   <span className="m-upd-when">{relativeTime(u.at)}</span>
                   {u.kind !== 'note' && (

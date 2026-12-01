@@ -18,6 +18,7 @@ import { deleteUpdate, editUpdate, newReply, newUpdate, threadRoots } from '../l
 import type { ProjectPatch } from '../lib/board';
 import type { InstallFeedback } from '../types';
 import InstallFeedbackCard from './InstallFeedbackCard';
+import { AuthorAvatar } from './SowBotAvatar';
 import SowBotCard from './SowBotCard';
 import type { BoardProject, ProjectRequest, ProjectUpdate, UpdateKind } from './types';
 import { useBodyScrollLock } from './useBodyScrollLock';
@@ -189,7 +190,7 @@ export default function UpdatesPanel({
   const body = (u: ProjectUpdate) => (
     <>
       <div className="upd-item-head">
-        <span className="upd-avatar">{initials(u.by)}</span>
+        <AuthorAvatar by={u.by} initials={initials(u.by)} className="upd-avatar" />
         <strong className="upd-who">{u.by}</strong>
         {/* When it was edited, not just that it was. SOW Bot rewrites its own
             note in place, so "· edited" alone left the thread and the pinned

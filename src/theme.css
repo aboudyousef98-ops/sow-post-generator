@@ -7749,21 +7749,6 @@ tr:hover .board-label-cell.empty {
   padding: 10px 14px;
   background: var(--dyn-teal-soft);
 }
-.sowbot-avatar {
-  width: 22px;
-  height: 22px;
-  flex: 0 0 22px;
-  border-radius: 50%;
-  /* --dyn-teal-ink darkened ~30% toward black: the token alone is only
-     3.1:1 against white text, short of the 4.5:1 floor at this size. */
-  background: #047273;
-  color: #fff;
-  font-size: 9.5px;
-  font-weight: 700;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
 .sowbot-name {
   font-size: 13.5px;
   color: var(--dyn-navy);
@@ -7902,6 +7887,134 @@ tr:hover .board-label-cell.empty {
 .rich-link-short {
   text-decoration-style: dotted;
   text-underline-offset: 2px;
+}
+
+/* ---- SOW Bot avatar (Aboud 2026-12-01) ------------------------------------
+   Occupies exactly the 24px round slot the initials bubble it replaces did,
+   so no thread, card or log row reflows. The tinted disc is the same teal
+   that already marks the bot's note card as automated — the one colour in
+   this app that means "a machine wrote this".
+
+   The art is a wide stadium shape inside a 512 square (content box 469x365),
+   which `object-fit: contain` scales to 24x18.7 — its extreme left and right
+   tips land exactly ON the 12px circle and its corners fall inside it, so the
+   round mask never actually cuts the drawing. */
+.sb-avatar {
+  inline-size: 24px;
+  block-size: 24px;
+  flex: 0 0 24px;
+  border-radius: 50%;
+  background: var(--dyn-teal-soft);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  /* The glow lives here (box-shadow); the float lives on .sb-avatar-face and
+     the look-at-cursor lean on the <img>. One transform owner per element, so
+     the CSS animation and the JS lean never overwrite each other. */
+  animation: sb-glow 3s ease-in-out infinite;
+}
+.sb-avatar-face {
+  inline-size: 100%;
+  block-size: 100%;
+  display: block;
+  animation: sb-float 3s ease-in-out infinite;
+  will-change: transform;
+}
+.sb-avatar img {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: contain;
+  display: block;
+  /* Decorative: the author's name sits next to it as real text. */
+  user-select: none;
+  /* Eases the lean so a flicked cursor does not snap the head about. The
+     transform itself is written by useSowBotLook. */
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+@keyframes sb-float {
+  0%,
+  100% {
+    transform: translateY(1px);
+  }
+  50% {
+    transform: translateY(-1px);
+  }
+}
+/* 2px of travel total, split either side of rest, so the row's baseline does
+   not appear to sit low for half the cycle. */
+@keyframes sb-glow {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(4, 114, 115, 0);
+  }
+  50% {
+    box-shadow: 0 0 6px 1px rgba(4, 114, 115, 0.28);
+  }
+}
+
+/* "Thinking" — a SOW Bot request is in flight (the Run SOW Bot buttons).
+   Same two animations, ~3.4x faster, and the glow reaches further so the
+   state reads from across the board rather than only up close. */
+.sb-avatar.thinking {
+  animation-name: sb-glow-thinking;
+  animation-duration: 0.9s;
+}
+.sb-avatar.thinking .sb-avatar-face {
+  animation-duration: 0.9s;
+}
+@keyframes sb-glow-thinking {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(4, 114, 115, 0.15);
+  }
+  50% {
+    box-shadow: 0 0 9px 2px rgba(4, 114, 115, 0.55);
+  }
+}
+
+/* Inside a button (Run SOW Bot), the avatar is a 18px inline mark, not a
+   24px author slot. */
+.btn .sb-avatar {
+  inline-size: 18px;
+  block-size: 18px;
+  flex: 0 0 18px;
+  margin-inline-end: 6px;
+  vertical-align: -4px;
+}
+
+/* Mobile thread: tighter, because that row has no avatar column to fill —
+   the face is added beside a name, not swapped into a slot. */
+.m-sb-avatar {
+  inline-size: 18px;
+  block-size: 18px;
+  flex: 0 0 18px;
+}
+
+/* Someone who has asked the system to stop moving things gets a still
+   avatar — including the thinking state, which is a nice-to-have signal and
+   never the only one (the button also disables and relabels). */
+@media (prefers-reduced-motion: reduce) {
+  .sb-avatar,
+  .sb-avatar.thinking,
+  .sb-avatar-face {
+    animation: none;
+    transform: none;
+  }
+  /* The cursor lean is JS-written, so useSowBotLook declines to register at
+     all under this setting; this is the belt to that hook's braces, and also
+     kills the easing so nothing animates if a transform is ever set. */
+  .sb-avatar img {
+    transform: none;
+    transition: none;
+  }
+  /* The thinking state still has to be VISIBLE without motion, or reducing
+     motion would remove information rather than just movement. */
+  .sb-avatar.thinking {
+    box-shadow: 0 0 7px 2px rgba(4, 114, 115, 0.45);
+  }
 }
 
 .sowbot-strip {

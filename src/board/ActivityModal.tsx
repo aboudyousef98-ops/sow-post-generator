@@ -9,6 +9,8 @@
 
 import { fieldLabel } from '../lib/board';
 import { relativeTime } from '../lib/dates';
+import { isSowBotAuthor } from '../lib/sowBotNotes';
+import SowBotAvatar from './SowBotAvatar';
 import type { BoardActivity, BoardProject } from './types';
 
 const ACTION_TEXT: Record<BoardActivity['action'], string> = {
@@ -63,9 +65,13 @@ export default function ActivityModal({
             const changes = e.action === 'update' ? Object.entries(e.changes ?? {}) : [];
             return (
               <div key={e.id} className="act-row">
-                <span className="act-avatar" title={e.actor || 'Unknown'}>
-                  {initials(e.actor)}
-                </span>
+                {isSowBotAuthor(e.actor ?? '') ? (
+                  <SowBotAvatar />
+                ) : (
+                  <span className="act-avatar" title={e.actor || 'Unknown'}>
+                    {initials(e.actor)}
+                  </span>
+                )}
                 <div className="act-body">
                   <span className="act-who">{e.actor || 'Unknown'}</span>{' '}
                   {changes.length === 0 ? (

@@ -287,6 +287,40 @@ describe('Slack requests disclosure', () => {
   });
 });
 
+// The avatar reaching the real surfaces (2026-12-01) — the unit tests cover
+// the component; these check it is actually wired into the thread and the
+// pinned card, and that humans are untouched.
+describe('SOW Bot avatar in the drawer', () => {
+  it('replaces the initials bubble on the bot\'s thread post, and only the bot\'s', () => {
+    mount();
+    const thread = panel().querySelector('.upd-thread') as HTMLElement;
+    const botPost = screen.getByText(/SOW Bot notes — shown in full above/).closest('article') as HTMLElement;
+    expect(botPost.querySelector('.sb-avatar')).toBeTruthy();
+    expect(botPost.querySelector('.upd-avatar')).toBeNull();
+
+    // The three human updates keep their initials.
+    const humanBubbles = [...thread.querySelectorAll('.upd-avatar')].map((e) => e.textContent);
+    expect(humanBubbles).toEqual(expect.arrayContaining(['AY', 'OR', 'MR']));
+    expect(thread.querySelectorAll('.sb-avatar')).toHaveLength(1);
+  });
+
+  it('shows it on the pinned note card, with the tooltip', () => {
+    mount();
+    const card = screen.getByLabelText('SOW Bot notes');
+    const avatar = card.querySelector('.sb-avatar') as HTMLElement;
+    expect(avatar).toBeTruthy();
+    expect(avatar.getAttribute('title')).toBe('SOW Bot · SOW helper');
+    expect(avatar.querySelector('img')!.getAttribute('src')).toBe('/sow-bot-avatar.png');
+  });
+
+  it('is idle, not thinking, when nothing is running', () => {
+    mount();
+    const avatars = [...panel().querySelectorAll('.sb-avatar')];
+    expect(avatars.length).toBeGreaterThan(0);
+    expect(avatars.every((a) => !a.classList.contains('thinking'))).toBe(true);
+  });
+});
+
 // 5. Long URLs.
 describe('long Slack URLs', () => {
   it('renders as a destination label, with the real URL still on the link', () => {

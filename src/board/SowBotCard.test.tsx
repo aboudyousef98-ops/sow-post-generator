@@ -29,9 +29,13 @@ const bot = (text: string, at = '2026-11-26T15:30:00.000Z') => newUpdate('p1', t
 
 describe('SowBotCard — header', () => {
   it('shows the bot label, avatar, and the Amman-local timestamp', () => {
-    render(<SowBotCard update={bot(FULL_NOTE)} duplicate={false} />);
+    const { container } = render(<SowBotCard update={bot(FULL_NOTE)} duplicate={false} />);
     expect(screen.getByText('SOW Bot')).toBeTruthy();
-    expect(screen.getByText('SB')).toBeTruthy();
+    // The "SB" initials bubble became the real avatar on 2026-12-01.
+    const avatar = container.querySelector('.sb-avatar') as HTMLElement;
+    expect(avatar).toBeTruthy();
+    expect(avatar.getAttribute('title')).toBe('SOW Bot · SOW helper');
+    expect(screen.queryByText('SB')).toBeNull();
     expect(screen.getByText(/Updated Nov 26, 2026, 6:30 PM Amman/)).toBeTruthy();
   });
 

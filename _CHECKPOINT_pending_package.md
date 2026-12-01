@@ -2689,3 +2689,99 @@ skeleton still covers the load that precedes it.
 The design detector flags three `border-left/top: 3px solid` accents in
 `.ew-tile`, `.note-check-list li` and `.upd-search-quote`. All pre-existing,
 all in components outside this change. Left alone.
+
+---
+
+## 2026-12-01 — SOW Bot avatar ✅ done, tested — PENDING
+
+### The asset was not in the repo, and was not transparent
+
+`public/sow-bot-avatar.png` did not exist. The PNG attached in chat was
+512x512 as described, but its background was **opaque black** (corner pixel
+`srgba(0,0,0,1)`), not transparent — composited onto the app's light surfaces
+it would have been a black disc with a blue blob in it.
+
+Derived the transparent version the ask described rather than shipping that:
+a contiguous flood-fill from all four corners at 45% fuzz. Contiguous is the
+load-bearing word — **the bot's eyes are black too**, and a plain
+"make black transparent" would have punched holes through them. The eyes are
+enclosed by blue, so a flood fill from the edges cannot reach them. Verified
+after: corner alpha 0, blue opaque, both eyes still opaque black. 11.7 KB.
+
+**If you have the real transparent original, drop it in at the same path and
+nothing else changes** — every reference is to the path, not the pixels.
+
+### Where it appears
+
+One `SowBotAvatar` component, so the art/size/tooltip/animation cannot drift:
+
+| Surface | Before | Now |
+|---|---|---|
+| Updates thread post | `.upd-avatar` initials bubble | avatar |
+| Pinned note card header | "SB" bubble | avatar |
+| Change log (ActivityModal) | `.act-avatar` initials | avatar |
+| Mobile thread | name only, no bubble | avatar **added** at 18px |
+| Run SOW Bot buttons (x2) | text only | 18px avatar + "Running…" |
+
+Humans keep their initials everywhere. Matching is by `isSowBotAuthor`, which
+is prefix-based, so a rename to "SOW Bot - Khaled" keeps the face. The dead
+`.sowbot-avatar` CSS block was removed rather than left behind.
+
+### Animation
+
+- **Float** 3s, 2px total travel, split either side of rest so the row's
+  baseline does not read low for half the cycle.
+- **Glow** 3s soft teal pulse.
+- **Thinking** — the same two at 0.9s with a stronger glow, driven by the
+  existing `sowBotBusy` flag on both Run SOW Bot buttons.
+- **Looks at the cursor** (his follow-up ask, after seeing it in Chrome).
+
+Three elements, **one transform owner each**, which is why none of them fight:
+`.sb-avatar` owns the glow (box-shadow), `.sb-avatar-face` owns the float
+(translateY, CSS), the `<img>` owns the lean (transform, JS).
+
+**HEAD tilt, not eye tracking** — a size decision, not a shortcut. The avatar
+renders at 24px, where the eyes are ~2px across; moving a pupil inside one
+would be a sub-pixel change nobody can see. Leaning and tilting the whole head
+reads clearly at 24px and leaves the supplied artwork intact, instead of
+splitting the eyes into separate layers that a future redraw would have to
+keep in sync.
+
+**⚠ This breaks the original "CSS only" constraint, deliberately** — the
+cursor cannot be read from CSS. Float, glow and thinking are still pure CSS;
+only the lean is JS, and it is **still library-free**: ONE shared
+`pointermove` listener for the whole page (not one per avatar), coalesced into
+a single `requestAnimationFrame`, attached only while an avatar is mounted and
+removed when the last one unmounts.
+
+Measured live in Chrome: pointer far right → `translate(1.6px, 0) rotate(7deg)`,
+far left → `translate(-1.6px, 0) rotate(-7deg)`, below → `translate(0.08, 1.6)`,
+pointer leaves the window → transform cleared, float and glow still running.
+
+### prefers-reduced-motion
+
+All three CSS animations off, and `useSowBotLook` **declines to register the
+listener at all** — so reduced motion is not merely visually suppressed, the
+work is not done. It re-evaluates live if the OS setting changes, without a
+reload. The thinking state keeps a **static** glow: reducing motion must
+remove movement, not information.
+
+### Tests
+
+`SowBotAvatar.test.tsx` 19 tests (render, tooltip, who-gets-a-face including
+"Robert Sowinski" not matching, the CSS contract, the lean maths, the ±1.6px /
+±7deg clamp, reset-on-leave, one-shared-listener + teardown, reduced-motion
+opt-out). New `ActivityModal.test.tsx` (2) — that modal had no test file at
+all. Updated `SowBotCard.test.tsx`, which still asserted the old "SB" bubble.
+
+Full gate: **102 files / 1907 tests**, `tsc`, `eslint --max-warnings 0`,
+`vite build` clean; asset confirmed in `dist/`.
+
+One full-suite run showed `App.integration` "autosaves notes typed BEFORE the
+customer name exists" failing at 5.3s — **passes clean in isolation (31/31)**,
+and is the load flake already documented in this file. Not caused by this work.
+
+### Still reported, not fixed
+
+Same three pre-existing `border-left/top: 3px` accents in `.ew-tile`,
+`.note-check-list li`, `.upd-search-quote`. Outside this change.
