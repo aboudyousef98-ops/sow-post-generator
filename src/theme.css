@@ -9401,3 +9401,141 @@ tr:hover .board-label-cell.empty {
   background: #f8e5e5;
   color: var(--dyn-danger);
 }
+
+/* ---- Toolbar phase 2 (Aboud 2026-12-01): views / Filter / chips ----------- */
+/* The five views are one control with one selection — the raised white chip
+   inside a sunken rail, so "selected" is positional, not just a tint. */
+.board-views {
+  display: inline-flex;
+  gap: 2px;
+  background: var(--dyn-bg);
+  border: 1px solid var(--dyn-border);
+  border-radius: var(--radius-pill);
+  padding: 3px;
+}
+.board-views button {
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  border: 0;
+  background: none;
+  color: var(--dyn-text);
+  padding: 5px 12px;
+  min-block-size: 28px;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.board-views button:hover[aria-pressed='false'] {
+  color: var(--dyn-navy);
+}
+.board-views button[aria-pressed='true'] {
+  background: var(--dyn-surface);
+  color: var(--dyn-navy);
+  box-shadow: 0 1px 3px rgba(4, 61, 79, 0.14);
+}
+
+.board-filter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.board-filter-badge {
+  display: inline-grid;
+  place-items: center;
+  min-inline-size: 18px;
+  block-size: 18px;
+  border-radius: var(--radius-pill);
+  background: var(--dyn-navy);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 0 5px;
+}
+
+/* The Filter panel: the SAME controls that used to sprawl across the row,
+   stacked and grouped. They keep their classes, so their on-state styling
+   is untouched. */
+.board-filterpop {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 7px;
+  inline-size: 290px;
+  max-block-size: 440px;
+  overflow-y: auto;
+  padding: 2px;
+}
+.board-filterpop .btn {
+  justify-content: flex-start;
+  text-align: start;
+}
+.board-filterpop-grp {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  color: var(--dyn-muted);
+  padding: 6px 2px 0;
+}
+.board-filterpop .board-date-range {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.board-filterpop-foot {
+  border-block-start: 1px solid var(--dyn-line);
+  padding-block-start: 8px;
+  margin-block-start: 2px;
+}
+
+/* Active-filter chips — exist only when something is filtered, which is
+   itself the signal that the board is narrowed. */
+.board-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 0 2px 8px;
+}
+.board-chips-label {
+  font-size: 11.5px;
+  color: var(--dyn-muted);
+}
+.board-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--dyn-teal-soft);
+  border: 1px solid var(--dyn-teal-line);
+  color: #06696a;
+  border-radius: var(--radius-pill);
+  padding: 3px 5px 3px 10px;
+}
+.board-chip button {
+  border: 0;
+  background: none;
+  cursor: pointer;
+  color: #06696a;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 50%;
+}
+.board-chip button:hover {
+  background: rgba(6, 105, 106, 0.12);
+}
+.board-chips-clear {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--dyn-navy);
+  background: none;
+  border: 0;
+  cursor: pointer;
+  text-decoration: underline;
+  padding: 3px 6px;
+}

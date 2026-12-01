@@ -629,3 +629,74 @@ export function bandMove(
   // dropped.
   return positionForMove(band, oldIndex, newIndex > oldIndex ? newIndex + 1 : newIndex);
 }
+
+// ---- active-filter chips (Aboud 2026-12-01, toolbar phase 2) ----------------
+//
+// The ten filter controls moved behind one Filter button; what IS set shows as
+// removable chips under the toolbar. Each chip carries the patch that clears
+// exactly itself — so removing "Coordinator: Omar" cannot also clear the date
+// range, which is what a single "Filter on — clear" button forced before.
+// `search` is deliberately NOT a chip: the search box is its own visible,
+// clearable control right next to these.
+
+export interface FilterChip {
+  key: string;
+  label: string;
+  /** Applied over the current filters to remove just this chip. */
+  patch: Partial<Filters>;
+}
+
+export function filterChips(filters: Filters, labels: BoardLabel[]): FilterChip[] {
+  const chips: FilterChip[] = [];
+  const name = (id: string) => labelById(labels, id)?.name ?? id;
+
+  for (const c of filters.coordinators) {
+    chips.push({
+      key: `coord:${c}`,
+      label: `Coordinator: ${c}`,
+      patch: { coordinators: filters.coordinators.filter((x) => x !== c) },
+    });
+  }
+  for (const id of filters.statusIds) {
+    chips.push({
+      key: `status:${id}`,
+      label: `Status: ${name(id)}`,
+      patch: { statusIds: filters.statusIds.filter((x) => x !== id) },
+    });
+  }
+  for (const id of filters.phaseIds) {
+    chips.push({
+      key: `phase:${id}`,
+      label: `Design/Schedule: ${name(id)}`,
+      patch: { phaseIds: filters.phaseIds.filter((x) => x !== id) },
+    });
+  }
+  if (filters.mine) chips.push({ key: 'mine', label: 'My projects', patch: { mine: false } });
+  if (filters.unratedInstallSoon)
+    chips.push({ key: 'unrated-soon', label: 'Unrated + install soon', patch: { unratedInstallSoon: false } });
+  if (filters.showArchived) chips.push({ key: 'archived', label: 'Showing archived', patch: { showArchived: false } });
+  if (filters.hideCancelled)
+    chips.push({ key: 'hide-cancelled', label: 'Hiding cancelled', patch: { hideCancelled: false } });
+  if (filters.redesignConfirmed) {
+    chips.push({
+      key: 'redesign',
+      // "+ Possible" only matters while Confirmed is on, so it reads as one
+      // chip and clears as one chip — exactly how the pair behaves.
+      label: filters.redesignIncludePossible ? 'Redesign: Confirmed + Possible' : 'Redesign: Confirmed',
+      patch: { redesignConfirmed: false, redesignIncludePossible: false },
+    });
+  }
+  if (filters.dateFrom || filters.dateTo) {
+    chips.push({
+      key: 'designed',
+      label:
+        filters.dateFrom && filters.dateTo
+          ? `Designed ${filters.dateFrom} – ${filters.dateTo}`
+          : filters.dateFrom
+            ? `Designed from ${filters.dateFrom}`
+            : `Designed until ${filters.dateTo}`,
+      patch: { dateFrom: '', dateTo: '' },
+    });
+  }
+  return chips;
+}

@@ -17,6 +17,20 @@ import BoardTab from './BoardTab';
  * first. Written as a helper rather than inlined at ~15 call sites so the next
  * toolbar change is one edit, not fifteen.
  */
+
+/**
+ * Toolbar phase 2 (2026-12-01): the ten filter controls live behind one
+ * Filter button. Tests reach them by opening it first; the controls keep
+ * their old names and roles inside the panel.
+ */
+function openFilters(): void {
+  // By class, not accessible name: every column header also exposes its own
+  // per-column "Filter …" button, so a name query matches many. Idempotent —
+  // the trigger TOGGLES, and several tests click two filters in a row.
+  const btn = document.querySelector('.board-filter-btn') as HTMLElement;
+  if (btn.getAttribute('aria-expanded') !== 'true') fireEvent.click(btn);
+}
+
 function openBoardMenu(): void {
   fireEvent.click(screen.getByRole('button', { name: 'Board actions' }));
 }
@@ -304,6 +318,7 @@ describe('BoardTab', () => {
     // Archive again, then reveal via the filter toggle.
     fireEvent.click(screen.getByRole('button', { name: 'Row actions' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Archive' }));
+    openFilters();
     fireEvent.click(screen.getByRole('button', { name: 'Show archived' }));
     expect(screen.getByText('Martha Thompson')).toBeTruthy();
   });
@@ -388,6 +403,7 @@ describe('BoardTab', () => {
     setDate('Early Job', '2026-09-01');
     setDate('Late Job', '2026-10-20');
 
+    openFilters();
     fireEvent.change(screen.getByLabelText('Designed date from'), { target: { value: '2026-10-01' } });
     fireEvent.change(screen.getByLabelText('Designed date to'), { target: { value: '2026-10-31' } });
     expect(screen.queryByText('Early Job')).toBeNull();
@@ -445,6 +461,7 @@ describe('BoardTab', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Assign to me' }));
     openCoordPicker('Patrick Lingwall');
     fireEvent.click(screen.getByRole('option', { name: /Omar Rajab/ }));
+    openFilters();
     fireEvent.click(screen.getByRole('button', { name: 'My projects' }));
     expect(screen.getByText('Martha Thompson')).toBeTruthy();
     expect(screen.queryByText('Patrick Lingwall')).toBeNull();
@@ -520,6 +537,7 @@ describe('BoardTab — Tier 1', () => {
     expect(screen.getByText('3 of 3 active projects')).toBeTruthy();
     // "Show archived" WIDENS the set it is filtered from, so the total must
     // widen with it — otherwise this reads "4 of 3", an impossible count.
+    openFilters();
     fireEvent.click(screen.getByRole('button', { name: 'Show archived' }));
     expect(screen.getByText('Retired Row')).toBeTruthy();
     expect(screen.getByText('4 of 4 active projects')).toBeTruthy();
@@ -1929,6 +1947,7 @@ describe('Pre-Design hides archived rows, like Active Projects', () => {
 
   it('turning Show archived ON brings BOTH back — the filter is one rule, not per-section', () => {
     render(<Harness initial={withArchivedPredesign()} />);
+    openFilters();
     fireEvent.click(screen.getByText('Show archived'));
     expect(within(pdCard()).getByText('TEST - Grok CLR Request')).toBeTruthy();
     expect(screen.getByText('Archived Active')).toBeTruthy();
@@ -1963,13 +1982,18 @@ describe('BoardTab — 2026-11-23 features', () => {
     expect(screen.getByRole('button', { name: 'Anthony S Torres' })).toBeTruthy();
   });
 
-  it('item 10: the Filter-on chip appears while My projects is on and clears it', () => {
+  it('item 10, phase 2: an active filter shows as a NAMED chip whose ✕ clears exactly it', () => {
+    // The old blanket "Filter on — clear" became the chips row (2026-12-01):
+    // same guarantee — a narrowed board never reads as missing data — but the
+    // chip now SAYS what is filtered and clears only itself.
     render(<Harness initial={board([boardProject('A Row', 'p1')])} />);
-    expect(screen.queryByText(/Filter on — clear/)).toBeNull();
+    expect(document.querySelector('.board-chips')).toBeNull();
+    openFilters();
     fireEvent.click(screen.getByRole('button', { name: 'My projects' }));
-    const chip = screen.getByText(/Filter on — clear/);
-    fireEvent.click(chip);
-    expect(screen.queryByText(/Filter on — clear/)).toBeNull();
+    const chips = document.querySelector('.board-chips') as HTMLElement;
+    expect(within(chips).getByText('My projects')).toBeTruthy();
+    fireEvent.click(within(chips).getByRole('button', { name: /Remove filter My projects/ }));
+    expect(document.querySelector('.board-chips')).toBeNull();
   });
 });
 
@@ -2121,10 +2145,12 @@ describe('Redesign chip + filter (Aboud 2026-11-29)', () => {
       );
     expect(rowIds()).toEqual(expect.arrayContaining(['p-confirmed', 'p-possible', 'p-plain']));
 
+    openFilters();
     fireEvent.click(screen.getByRole('button', { name: 'Redesign: Confirmed' }));
     expect(rowIds()).toEqual(['p-confirmed']);
 
     // Toggling back off restores every row.
+    openFilters();
     fireEvent.click(screen.getByRole('button', { name: 'Redesign: Confirmed' }));
     expect(rowIds()).toEqual(expect.arrayContaining(['p-confirmed', 'p-possible', 'p-plain']));
   });
@@ -2136,14 +2162,17 @@ describe('Redesign chip + filter (Aboud 2026-11-29)', () => {
 
   it('"+ Possible" widens the Confirmed filter to also include Possible rows', () => {
     render(<Harness initial={withRedesign()} />);
+    openFilters();
     fireEvent.click(screen.getByRole('button', { name: 'Redesign: Confirmed' }));
     expect(rowIds()).toEqual(['p-confirmed']);
 
+    openFilters();
     fireEvent.click(screen.getByRole('button', { name: '+ Possible' }));
     expect(rowIds()).toEqual(expect.arrayContaining(['p-confirmed', 'p-possible']));
     expect(rowIds()).not.toContain('p-plain');
 
     // Inert on its own, with the primary filter off.
+    openFilters();
     fireEvent.click(screen.getByRole('button', { name: 'Redesign: Confirmed' }));
     expect(rowIds()).toEqual(expect.arrayContaining(['p-confirmed', 'p-possible', 'p-plain']));
   });

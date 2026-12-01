@@ -77,7 +77,7 @@ import {
   NO_FILTERS,
   agingState,
   agingTitle,
-  anyFilterActive,
+  filterChips,
   bandMove,
   groupProjects,
   installDateOf,
@@ -1069,6 +1069,12 @@ export default function BoardTab({
   // admin-only in the Columns menu, because a removal hides data from
   // everyone at once. That asymmetry is deliberate.
   const [addColOpen, setAddColOpen] = useState(false);
+  // Toolbar phase 2 (Aboud 2026-12-01): the ten filter controls live behind
+  // one Filter button; what is actually SET shows as per-chip-removable chips
+  // under the toolbar. filterChips lives in lib/boardViews so the chip rules
+  // are unit-tested without a DOM.
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const activeChips = useMemo(() => filterChips(filters, board.labels), [filters, board.labels]);
   const teamFields = useMemo(() => liveFields(board.fields), [board.fields]);
 
   const addField = (draft: FieldDraft) => {
@@ -2832,19 +2838,10 @@ export default function BoardTab({
             Column filters on — clear
           </button>
         )}
-        {/* Same idea for the standard filters (Mine / coordinator / status /
-            date / stale / unrated-soon): one obvious chip, always reachable,
-            so a narrowed board never reads as missing data (item 10). */}
-        {anyFilterActive(filters) && (
-          <button
-            type="button"
-            className="btn small board-colfilter-clear"
-            onClick={() => setFilters(NO_FILTERS)}
-            title="Clear every filter"
-          >
-            Filter on — clear
-          </button>
-        )}
+        {/* The old blanket "Filter on — clear" chip is gone (toolbar phase 2):
+            the chips row under the toolbar shows WHAT is filtered and clears
+            per-chip, which keeps the same guarantee — a narrowed board never
+            reads as missing data — with more information. */}
         <span style={{ flex: 1 }} />
         <button type="button" className="btn primary" onClick={() => addRef.current?.focus()}>
           + New project
@@ -2853,22 +2850,28 @@ export default function BoardTab({
 
       <div className="card list-card">
         <div className="board-presets">
-          {presets.map((v) => (
-            <button
-              key={v.id}
-              type="button"
-              className={`btn small secondary ${isPresetActive(filters, v) ? 'board-filter-on' : ''}`}
-              title={v.title}
-              onClick={() => {
-                setFilters({ ...NO_FILTERS, ...v.patch });
-                // Only presets that carry a sort touch it — the rest leave
-                // whatever column sort the user set alone.
-                if (v.sort) setSorting(v.sort);
-              }}
-            >
-              {v.label}
-            </button>
-          ))}
+          {/* The five views are mutually exclusive, so they are ONE control
+              with one visible selection (toolbar phase 2) — five identical
+              pills could read as independently combinable, which they never
+              were. A filter state matching no preset selects nothing. */}
+          <div className="board-views" role="group" aria-label="View">
+            {presets.map((v) => (
+              <button
+                key={v.id}
+                type="button"
+                aria-pressed={isPresetActive(filters, v)}
+                title={v.title}
+                onClick={() => {
+                  setFilters({ ...NO_FILTERS, ...v.patch });
+                  // Only presets that carry a sort touch it — the rest leave
+                  // whatever column sort the user set alone.
+                  if (v.sort) setSorting(v.sort);
+                }}
+              >
+                {v.label}
+              </button>
+            ))}
+          </div>
           <span style={{ flex: 1 }} />
           {/* Shared, not per-browser (Aboud 2026-11-05). Admin-only to change,
               because flipping it changes the board for the whole team — but
@@ -2913,6 +2916,27 @@ export default function BoardTab({
             value={filters.search}
             onChange={(e) => setFilters({ ...filters, search: e.target.value })}
           />
+          <Popover
+            open={filtersOpen}
+            onOpenChange={setFiltersOpen}
+            trigger={
+              <button
+                type="button"
+                className="btn small secondary board-filter-btn"
+                aria-expanded={filtersOpen}
+                title="Coordinator · Status · Design/Schedule · My projects · Unrated+soon · Archived · Cancelled · Redesign · Designed dates"
+              >
+                Filter
+                {activeChips.length > 0 && (
+                  <span className="board-filter-badge" aria-label={`${activeChips.length} filters active`}>
+                    {activeChips.length}
+                  </span>
+                )}
+              </button>
+            }
+          >
+            <div className="board-filterpop">
+              <div className="board-filterpop-grp">Who / what</div>
           <FilterSelect
             label="Coordinator"
             options={authors.map((a) => ({ id: a, name: a }))}
@@ -2931,6 +2955,7 @@ export default function BoardTab({
             selected={filters.phaseIds}
             onChange={(phaseIds) => setFilters({ ...filters, phaseIds })}
           />
+          <div className="board-filterpop-grp">Narrow to</div>
           <button
             type="button"
             className={`btn small secondary ${filters.mine ? 'board-filter-on' : ''}`}
@@ -2946,6 +2971,7 @@ export default function BoardTab({
           >
             Unrated + install soon
           </button>
+          <div className="board-filterpop-grp">Include</div>
           <button
             type="button"
             className={`btn small secondary ${filters.showArchived ? 'board-filter-on' : ''}`}
@@ -3007,6 +3033,19 @@ export default function BoardTab({
               </button>
             )}
           </span>
+              {activeChips.length > 0 && (
+                <div className="board-filterpop-foot">
+                  <button
+                    type="button"
+                    className="btn small secondary"
+                    onClick={() => setFilters({ ...NO_FILTERS, search: filters.search })}
+                  >
+                    Clear all filters
+                  </button>
+                </div>
+              )}
+            </div>
+          </Popover>
           <span style={{ flex: 1 }} />
           {/* The TOOLS group, collapsed into one ··· menu (Aboud 2026-12-01).
               Eight action pills had their own row and were drawn identically
@@ -3252,6 +3291,33 @@ export default function BoardTab({
             </Popover>
           )}
         </div>
+
+        {/* What is actually filtered, one removable chip each (phase 2). Only
+            rendered when something IS set, so the quiet state costs no row. */}
+        {activeChips.length > 0 && (
+          <div className="board-chips" role="status">
+            <span className="board-chips-label">Filtered:</span>
+            {activeChips.map((c) => (
+              <span key={c.key} className="board-chip">
+                {c.label}
+                <button
+                  type="button"
+                  aria-label={`Remove filter ${c.label}`}
+                  onClick={() => setFilters({ ...filters, ...c.patch })}
+                >
+                  ✕
+                </button>
+              </span>
+            ))}
+            <button
+              type="button"
+              className="board-chips-clear"
+              onClick={() => setFilters({ ...NO_FILTERS, search: filters.search })}
+            >
+              Clear all
+            </button>
+          </div>
+        )}
 
         {/* The main table collapses like its sibling sections (Aboud
             2026-11-15: "make it collapse like other groups"). A search forces
