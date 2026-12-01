@@ -164,6 +164,41 @@ function trimUrlTail(url: string): { href: string; tail: string } {
 
 type LinkSeg = { str: string } | { href: string; label: string };
 
+/**
+ * A bare URL long enough that printing it in full wrecks the line. Below this
+ * it stays literal: a short link reads fine and keeps copy/paste exact.
+ * SOW Bot's Slack permalinks run ~90–110 characters, Salesforce record URLs
+ * longer still, which is what this is for.
+ */
+export const SHORTEN_URL_OVER = 60;
+
+/**
+ * What to call a URL when its own text is too long to print (Aboud
+ * 2026-12-01: "shorten long Slack URLs to a link label"). Names the
+ * DESTINATION, because "Link" tells a coordinator nothing about whether
+ * clicking it leaves for Slack or Salesforce.
+ *
+ * Related to `linkLabel` in board/SowBotCard, deliberately not shared: that
+ * one labels a standalone button where "Open" reads fine, this one replaces
+ * inline text mid-sentence, where the host is the useful part. Changing one
+ * does not oblige the other.
+ */
+export function urlLinkLabel(url: string): string {
+  try {
+    const u = new URL(url);
+    const host = u.hostname.replace(/^www\./, '');
+    if (host.endsWith('slack.com')) {
+      // /archives/<channel>/p<ts> is a message permalink; a thread_ts means
+      // it points INTO a thread rather than at a channel post.
+      return u.pathname.includes('/archives/') ? 'Slack thread' : 'Slack';
+    }
+    if (host.endsWith('force.com')) return 'Salesforce';
+    return host;
+  } catch {
+    return 'Link';
+  }
+}
+
 /** Split a line into alternating plain-text and link segments. */
 function tokenizeLinks(text: string): LinkSeg[] {
   const segs: LinkSeg[] = [];

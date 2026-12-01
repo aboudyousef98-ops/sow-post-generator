@@ -3,11 +3,19 @@
 // same result as the Copy button, because both are real <ul>/<strong> nodes.
 
 import { Fragment } from 'react';
-import { parseRich, type Line, type Span } from '../lib/richText';
+import { SHORTEN_URL_OVER, parseRich, urlLinkLabel, type Line, type Span } from '../lib/richText';
 
-const spanNodes = (spans: Span[]) =>
+/**
+ * A span that is nothing but a long autolinked URL — `text === link` is
+ * exactly what tokenizeLinks produces for a RAW url, while a Slack
+ * `<url|label>` already carries a human label and must be left alone.
+ */
+const isBareLongUrl = (s: Span) => !!s.link && s.text === s.link && s.text.length > SHORTEN_URL_OVER;
+
+const spanNodes = (spans: Span[], linkLabels: boolean) =>
   spans.map((s, i) => {
-    let node = <>{s.text}</>;
+    const shorten = linkLabels && isBareLongUrl(s);
+    let node = <>{shorten ? urlLinkLabel(s.link as string) : s.text}</>;
     // Innermost mark first, matching the tag nesting in renderMarksHtml.
     for (const m of s.marks) {
       node = m === 'bold' ? <strong>{node}</strong> : m === 'italic' ? <em>{node}</em> : <s>{node}</s>;
@@ -15,7 +23,15 @@ const spanNodes = (spans: Span[]) =>
     // A link wraps outermost — href is http(s)-only (see tokenizeLinks).
     if (s.link) {
       node = (
-        <a href={s.link} target="_blank" rel="noopener noreferrer">
+        <a
+          href={s.link}
+          target="_blank"
+          rel="noopener noreferrer"
+          // The full URL stays reachable on hover even when the text is
+          // replaced, so nothing is actually hidden from the reader.
+          title={shorten ? s.link : undefined}
+          className={shorten ? 'rich-link-short' : undefined}
+        >
           {node}
         </a>
       );
@@ -46,18 +62,34 @@ function group(lines: Line[]) {
   return out;
 }
 
-export default function RichText({ text, className }: { text: string; className?: string }) {
+export default function RichText({
+  text,
+  className,
+  linkLabels = false,
+}: {
+  text: string;
+  className?: string;
+  /**
+   * Replace a LONG bare URL's visible text with its destination
+   * ("Slack thread", "Salesforce") — opt-in, and off by default on purpose:
+   * the default stays byte-faithful to Slack, so selecting a note on the page
+   * and pasting it reproduces the Copy button exactly. Only the Updates
+   * drawer turns this on, where a 100-character permalink printed inline is
+   * the actual problem being solved.
+   */
+  linkLabels?: boolean;
+}) {
   const groups = group(parseRich(text));
   return (
     <div className={className ? `rich ${className}` : 'rich'}>
       {groups.map((g, gi) => {
         if (g.type === 'br') return <br key={gi} />;
-        if (g.type === 'p') return <div key={gi}>{spanNodes(g.lines[0].spans)}</div>;
+        if (g.type === 'p') return <div key={gi}>{spanNodes(g.lines[0].spans, linkLabels)}</div>;
         if (g.type === 'ol')
           return (
             <ol key={gi} start={g.start}>
               {g.lines.map((l, li) => (
-                <li key={li}>{spanNodes(l.spans)}</li>
+                <li key={li}>{spanNodes(l.spans, linkLabels)}</li>
               ))}
             </ol>
           );
@@ -66,7 +98,7 @@ export default function RichText({ text, className }: { text: string; className?
             {g.lines.map((l, li) => (
               <li key={li} className={l.kind === 'bullet' ? undefined : 'rich-check'}>
                 {l.kind === 'bullet' ? null : <span className="rich-box">{l.kind === 'check-done' ? '☑' : '☐'}</span>}
-                {l.kind === 'check-done' ? <s>{spanNodes(l.spans)}</s> : spanNodes(l.spans)}
+                {l.kind === 'check-done' ? <s>{spanNodes(l.spans, linkLabels)}</s> : spanNodes(l.spans, linkLabels)}
               </li>
             ))}
           </ul>

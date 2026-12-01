@@ -7,6 +7,7 @@ import { useState } from 'react';
 import RichText from '../components/RichText';
 import { BARE_URL_RE, formatAmmanTime, parseSowBotNotes, type FieldKey, type FieldState } from '../lib/sowBotNotes';
 import type { ProjectUpdate } from './types';
+import { useClipped } from './useClipped';
 
 const STATE_LABEL: Record<FieldState, string> = {
   ok: 'ok',
@@ -62,7 +63,7 @@ function FieldValue({ value }: { value: string }) {
   let prose: string[] = [];
   const flush = () => {
     if (prose.length) {
-      nodes.push(<RichText key={nodes.length} text={prose.join('\n')} />);
+      nodes.push(<RichText key={nodes.length} text={prose.join('\n')} linkLabels />);
       prose = [];
     }
   };
@@ -85,9 +86,28 @@ function FieldValue({ value }: { value: string }) {
 
 export default function SowBotCard({ update, duplicate }: { update: ProjectUpdate; duplicate: boolean }) {
   const [copied, setCopied] = useState(false);
+  const [open, setOpen] = useState(false);
   const parsed = parseSowBotNotes(update.text);
-  const when = formatAmmanTime(update.at);
-  const stamp = new Date(update.at).toLocaleString();
+
+  // The card's own body, collapsed to a few lines until asked (Aboud
+  // 2026-12-01). `useClipped` decides whether the toggle appears at all, so a
+  // short note gets no pointless "Show more" and a long one is never clipped
+  // without saying so.
+  const [bodyRef, clipped] = useClipped<HTMLDivElement>([update.id, update.text, update.editedAt, open]);
+  const collapsible = clipped || open;
+
+  // SOW Bot EDITS this note in place rather than posting a new one — 51 of the
+  // 121 live notes carry an editedAt on a different DAY from `at`. Stamping
+  // `at` under the word "Updated" therefore told the reader the note was last
+  // touched on the day it was first posted, while showing them the edited
+  // text: the card read "Nov 30" next to a thread copy of the same record that
+  // had been rewritten on Dec 1 (Aboud 2026-12-01). The last write is what
+  // "Updated" means, so that is what it shows.
+  const lastAt = update.editedAt ?? update.at;
+  const when = formatAmmanTime(lastAt);
+  const stamp = update.editedAt
+    ? `Edited ${new Date(update.editedAt).toLocaleString()}\nPosted ${new Date(update.at).toLocaleString()}`
+    : new Date(update.at).toLocaleString();
 
   // Copies the full raw note — what "copy this note" means to a coordinator
   // pasting it into Salesforce or an email (2026-11-27, "For Claude" ask).
@@ -127,6 +147,15 @@ export default function SowBotCard({ update, duplicate }: { update: ProjectUpdat
     </div>
   );
 
+  // Shown only when the body is actually taller than its collapsed height, so
+  // a two-field note gets no pointless toggle and a long one never clips in
+  // silence.
+  const moreToggle = collapsible && (
+    <button type="button" className="sowbot-more" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+      {open ? 'Show less' : 'Show more'}
+    </button>
+  );
+
   // Rule 6: a body that doesn't fit the expected shape still shows, as-is —
   // same RichText rendering an ordinary update gets, just inside the pinned
   // card so it's still found at the top of the panel.
@@ -134,9 +163,12 @@ export default function SowBotCard({ update, duplicate }: { update: ProjectUpdat
     return (
       <article className="sowbot-card" aria-label="SOW Bot notes">
         {head}
-        <div className="sowbot-fallback">
-          <RichText text={update.text} />
+        <div ref={bodyRef} className={open ? 'sowbot-body open' : 'sowbot-body'}>
+          <div className="sowbot-fallback">
+            <RichText text={update.text} linkLabels />
+          </div>
         </div>
+        {moreToggle}
       </article>
     );
   }
@@ -182,45 +214,56 @@ export default function SowBotCard({ update, duplicate }: { update: ProjectUpdat
         ))}
       </ul>
 
-      <dl className="sowbot-fields">
-        {detailFields.map((f) => (
-          <div className="sowbot-field" key={f.key}>
-            <dt>{f.label}</dt>
-            <dd>{f.present && f.value ? <FieldValue value={f.value} /> : <span className="muted">—</span>}</dd>
+      {/* Everything below the status strip collapses together, and the
+          CALLOUTS COME FIRST inside it.
+
+          Both halves of that are measured, not stylistic. Keeping the callouts
+          outside the collapse — the obvious way to guarantee a blocker is
+          never hidden — left the card 428px tall on a real project at
+          1280x800 and pushed all three updates off the bottom of the drawer,
+          which is the complaint this whole change exists to fix. Ordering the
+          alarm above the eight detail fields means the visible part of the
+          collapsed card leads with the blocker instead of burying it, so the
+          card gets shorter AND reads better. The strip above still shows a red
+          Blockers chip regardless of scroll position. */}
+      <div ref={bodyRef} className={open ? 'sowbot-body open' : 'sowbot-body'}>
+        {blockers.state === 'blocked' ? (
+          <div className="sowbot-callout danger">
+            <strong>Blockers</strong>
+            <FieldValue value={blockers.value} />
           </div>
-        ))}
-      </dl>
+        ) : (
+          blockers.present && (
+            <div className="sowbot-callout ok">
+              <strong>All clear</strong> — no blockers reported.
+            </div>
+          )
+        )}
 
-      {emptyFields.length > 0 && (
-        <p className="sowbot-empty-summary muted">Not yet available: {emptyFields.map((f) => f.label).join(', ')}</p>
-      )}
-
-      {/* "None"/blank is a real, reported "All clear" — but a note that never
-          wrote a Blockers bullet at all gets no callout, same reasoning as
-          the conditional fields above (SOW Bot, screenshot review
-          2026-11-27): no bullet means nothing to say, not "confirmed clear." */}
-      {blockers.state === 'blocked' ? (
-        <div className="sowbot-callout danger">
-          <strong>Blockers</strong>
-          <FieldValue value={blockers.value} />
-        </div>
-      ) : (
-        blockers.present && (
-          <div className="sowbot-callout ok">
-            <strong>All clear</strong> — no blockers reported.
+        {/* Slack vs board (2026-11-27, idea #2/#3 bundle): unlike Blockers,
+            "no conflict" is the common case and gets no callout at all — only
+            an actual conflict earns the red box, so the card stays calm. */}
+        {slackBoardConflict?.state === 'blocked' && (
+          <div className="sowbot-callout danger">
+            <strong>Slack vs board</strong>
+            <FieldValue value={slackBoardConflict.value} />
           </div>
-        )
-      )}
+        )}
 
-      {/* Slack vs board (2026-11-27, idea #2/#3 bundle): unlike Blockers,
-          "no conflict" is the common case and gets no callout at all — only
-          an actual conflict earns the red box, so the card stays calm. */}
-      {slackBoardConflict?.state === 'blocked' && (
-        <div className="sowbot-callout danger">
-          <strong>Slack vs board</strong>
-          <FieldValue value={slackBoardConflict.value} />
-        </div>
-      )}
+        <dl className="sowbot-fields">
+          {detailFields.map((f) => (
+            <div className="sowbot-field" key={f.key}>
+              <dt>{f.label}</dt>
+              <dd>{f.present && f.value ? <FieldValue value={f.value} /> : <span className="muted">—</span>}</dd>
+            </div>
+          ))}
+        </dl>
+
+        {emptyFields.length > 0 && (
+          <p className="sowbot-empty-summary muted">Not yet available: {emptyFields.map((f) => f.label).join(', ')}</p>
+        )}
+      </div>
+      {moreToggle}
     </article>
   );
 }

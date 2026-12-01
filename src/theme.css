@@ -3449,14 +3449,18 @@ tr:hover .board-label-cell.empty {
   display: block;
 }
 
-/* Slack requests inside the Updates panel. */
+/* Slack requests inside the Updates panel — a <details> disclosure since
+   2026-12-01. Block flow with sibling margins, NOT flex+gap: Chrome has
+   historically rendered every child of a `display: flex` <details> whether it
+   was open or not, which would quietly undo the collapse. */
 .upd-req-block {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  display: block;
   margin-block-start: 10px;
   padding-block-end: 10px;
   border-block-end: 1px solid var(--dyn-line);
+}
+.upd-req-block > * + * {
+  margin-block-start: 8px;
 }
 .upd-req-count {
   margin-inline-start: 8px;
@@ -7492,13 +7496,35 @@ tr:hover .board-label-cell.empty {
   background: var(--dyn-bg);
   color: var(--dyn-ink);
 }
+/* The drawer body: ONE scroll container, and the only one (2026-12-01).
+   It used to be a scroller whose children could also scroll and shrink —
+   `.upd-thread` had its own `overflow: auto`, so the panel held two nested
+   scrollbars, and because this is a flex column with a constrained height,
+   every other child was ALSO shrinkable. The SOW Bot card, which clips its
+   own overflow, was the one that lost: flex squeezed it to whatever height
+   the thread left over and the rest of the note vanished with no scrollbar
+   and no indication. Hence `flex: 0 0 auto` on the children — they take
+   their natural height and this box scrolls past them. */
 .upd-panel-scroll {
   flex: 1 1 auto;
+  min-height: 0;
   overflow: auto;
+  /* Don't hand the wheel to the board behind once this hits its end. */
+  overscroll-behavior: contain;
   padding: 12px 18px 18px;
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+.upd-panel-scroll > * {
+  flex: 0 0 auto;
+}
+
+/* Composer footer. Geometry comes from `.pane-foot`, the app's existing
+   always-reachable footer — this only adds the opaque backing the drawer
+   needs, since content scrolls underneath it rather than ending above it. */
+.upd-panel-foot {
+  background: var(--dyn-surface);
 }
 /* Replies — one level, indented under their post (Monday's model). */
 .upd-replies {
@@ -7585,12 +7611,12 @@ tr:hover .board-label-cell.empty {
   color: var(--dyn-navy);
 }
 
-/* The only part that scrolls. */
+/* Scrolls with the rest of the drawer body, not on its own — see
+   `.upd-panel-scroll`. The 18px side padding is gone too: it was nesting
+   inside the scroller's own 18px, so posts sat indented from the cards and
+   headings above them. */
 .upd-thread {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow: auto;
-  padding: 4px 18px 8px;
+  padding-block: 4px 8px;
 }
 
 /* A light rule between posts, not a box around each one. */
@@ -7783,6 +7809,99 @@ tr:hover .board-label-cell.empty {
   /* No bottom padding here — `.sowbot-card` now owns it (below), since the
      parsed path has no one fixed "last block" any more. */
   padding: 10px 14px 0;
+}
+
+/* The collapsed note body (2026-12-01). An EXPLICIT six-line clamp, which is
+   the point: the card previously carried no height of its own and was simply
+   crushed by its flex parent, so what you lost depended on how tall the
+   thread happened to be and nothing said anything was missing. Now the height
+   is deliberate, the `Show more` button below only renders when content
+   actually exceeds it (see useClipped), and the mask makes the cut visible
+   instead of landing mid-word on a hard edge. */
+.sowbot-body {
+  max-block-size: calc(6 * 1.5em);
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 1.4em), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 1.4em), transparent);
+}
+.sowbot-body.open {
+  max-block-size: none;
+  overflow: visible;
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+/* A quiet text action, matching `.sowbot-copy-btn` in the head rather than
+   introducing a third button language inside one card. */
+.sowbot-more {
+  display: block;
+  margin: 6px 14px 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--dyn-navy);
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  transition: background-color 150ms ease-out;
+}
+.sowbot-more:hover {
+  background: var(--dyn-subtle);
+}
+
+/* Slack-requests disclosure. The marker is the app's own ▸, rotated on open,
+   because the native triangle differs per browser and matches nothing else
+   here. */
+.upd-req-summary {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+  padding-block: 2px;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--dyn-navy);
+  font-weight: 700;
+}
+.upd-req-summary::-webkit-details-marker {
+  display: none;
+}
+.upd-req-summary::before {
+  content: '▸';
+  font-size: 10px;
+  line-height: 1;
+  transition: transform 150ms ease-out;
+}
+.upd-req-block[open] > .upd-req-summary::before {
+  transform: rotate(90deg);
+}
+.upd-req-summary:focus-visible {
+  outline: 2px solid var(--dyn-teal);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+.upd-req-summary-label {
+  flex: 0 0 auto;
+}
+
+/* The bot note's thread copy, collapsed — its full text is in the pinned
+   card above. Quiet: it is a pointer, not content. */
+.upd-botnote-stub {
+  margin: 2px 0 0;
+  font-size: 13px;
+  font-style: italic;
+  color: var(--dyn-muted);
+}
+
+/* A long URL shown as its destination instead of its 100 characters. Marked
+   with the same dotted underline the app uses for "there is more here on
+   hover", since the full URL is in the title. */
+.rich-link-short {
+  text-decoration-style: dotted;
+  text-underline-offset: 2px;
 }
 
 .sowbot-strip {

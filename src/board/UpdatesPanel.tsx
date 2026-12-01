@@ -20,6 +20,7 @@ import type { InstallFeedback } from '../types';
 import InstallFeedbackCard from './InstallFeedbackCard';
 import SowBotCard from './SowBotCard';
 import type { BoardProject, ProjectRequest, ProjectUpdate, UpdateKind } from './types';
+import { useBodyScrollLock } from './useBodyScrollLock';
 
 const KIND_BADGE: Partial<Record<UpdateKind, string>> = {
   rating: 'Rating reason',
@@ -73,6 +74,12 @@ export default function UpdatesPanel({
   const [replyTo, setReplyTo] = useState<string | null>(null);
   const [replyDraft, setReplyDraft] = useState('');
   const [reqDraft, setReqDraft] = useState('');
+  // The raw bot post in the thread, collapsed to a stub by default — its full
+  // text is already rendered, parsed, in the pinned card above (2026-12-01).
+  const [rawNoteOpen, setRawNoteOpen] = useState(false);
+  // Slack requests disclosure. Seeded per project by the effect below, then
+  // the reader owns it.
+  const [reqOpen, setReqOpen] = useState(false);
   // Source (Slack permalink) + Requested by (item 13). Local, seeded from the
   // project, committed on blur/Enter so every keystroke is not a board write.
   const [reqBy, setReqBy] = useState(project.requestedBy ?? '');
@@ -80,6 +87,12 @@ export default function UpdatesPanel({
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const editRef = useRef<HTMLTextAreaElement>(null);
   const replyRef = useRef<HTMLTextAreaElement>(null);
+
+  // Hold the board still underneath (Aboud 2026-12-01). The panel stays
+  // non-modal — clicking another visible row still switches projects — but the
+  // page no longer scroll-chains when a wheel gesture reaches the end of the
+  // drawer's own scroller.
+  useBodyScrollLock();
 
   // Switching projects clears every half-typed thing — a reply drafted for
   // Glenda must never post under Martha.
@@ -90,6 +103,13 @@ export default function UpdatesPanel({
     setReplyTo(null);
     setReplyDraft('');
     setReqDraft('');
+    setRawNoteOpen(false);
+    // Open only when something is actually unresolved — see the <details>.
+    setReqOpen(requests.some((r) => r.projectId === project.id && !r.deleted && !r.resolvedAt));
+    // `requests` deliberately out of the deps: this seeds the disclosure when
+    // the panel switches project, and must not slam it back open underneath
+    // someone who just collapsed it because a request resolved elsewhere.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id]);
 
   // Seed the Source / Requested-by inputs from whatever the live row carries.
@@ -162,6 +182,8 @@ export default function UpdatesPanel({
   // You can edit or remove your own post/reply; an admin can remove anyone's.
   const mayEdit = (u: ProjectUpdate) => u.by === me;
   const mayDelete = (u: ProjectUpdate) => u.by === me || isAdmin;
+  /** The one post the pinned card above is already showing in full. */
+  const isPinnedNote = (u: ProjectUpdate) => !!botNote && u.id === botNote.update.id;
 
   /** One post or reply: head, body (or the edit box), and its actions. */
   const body = (u: ProjectUpdate) => (
@@ -169,9 +191,20 @@ export default function UpdatesPanel({
       <div className="upd-item-head">
         <span className="upd-avatar">{initials(u.by)}</span>
         <strong className="upd-who">{u.by}</strong>
-        <span className="muted nowrap" title={new Date(u.at).toLocaleString()}>
+        {/* When it was edited, not just that it was. SOW Bot rewrites its own
+            note in place, so "· edited" alone left the thread and the pinned
+            card appearing to disagree about the note's date when both were
+            showing the same record (2026-12-01). */}
+        <span
+          className="muted nowrap"
+          title={
+            u.editedAt
+              ? `Edited ${new Date(u.editedAt).toLocaleString()}\nPosted ${new Date(u.at).toLocaleString()}`
+              : new Date(u.at).toLocaleString()
+          }
+        >
           {relativeTime(u.at)}
-          {u.editedAt && ' · edited'}
+          {u.editedAt && ` · edited ${relativeTime(u.editedAt)}`}
         </span>
         {KIND_BADGE[u.kind] && (
           <span className={`upd-badge upd-badge-${u.kind}`}>
@@ -217,8 +250,30 @@ export default function UpdatesPanel({
         </>
       ) : (
         <>
-          <RichText text={u.text} />
+          {/* The pinned bot note is rendered in full, parsed, in the card at
+              the top of the panel. Printing its ~2,000 raw characters again
+              here pushed every human update off the screen, so the thread
+              copy collapses to a stub — but it is still a real post with its
+              normal Edit/Delete (rule 7), and its raw text is one click away
+              for anyone who wants to copy it verbatim. */}
+          {isPinnedNote(u) && !rawNoteOpen ? (
+            <p className="upd-botnote-stub">
+              SOW Bot notes — shown in full above <span aria-hidden="true">↑</span>
+            </p>
+          ) : (
+            <RichText text={u.text} linkLabels />
+          )}
           <div className="upd-actions">
+            {isPinnedNote(u) && (
+              <button
+                type="button"
+                className="upd-action"
+                aria-expanded={rawNoteOpen}
+                onClick={() => setRawNoteOpen((v) => !v)}
+              >
+                {rawNoteOpen ? 'Hide raw note' : 'Show raw note'}
+              </button>
+            )}
             {mayEdit(u) && (
               <button
                 type="button"
@@ -296,14 +351,23 @@ export default function UpdatesPanel({
         {botNote && <SowBotCard update={botNote.update} duplicate={botNote.duplicate} />}
 
         {/* Slack requests — the designers' asks for THIS project. Resolving is
-            what releases the "Ready to submit"/"Done" gate. */}
-        <div className="upd-req-block">
-          <div className="upd-head">
-            <h4>
-              Slack requests
-              {openReqs.length > 0 && <span className="board-req-chip upd-req-count">● {openReqs.length} open</span>}
-            </h4>
-          </div>
+            what releases the "Ready to submit"/"Done" gate.
+
+            Collapsed by default so the thread gets the height (Aboud
+            2026-12-01), EXCEPT when something is still unresolved: an open
+            request is what blocks submission, and a gate you have to go
+            hunting for behind a disclosure is worse than a tall panel. The
+            count rides on the summary either way, so the collapsed state
+            still tells you there is nothing waiting. */}
+        <details className="upd-req-block" open={reqOpen} onToggle={(e) => setReqOpen(e.currentTarget.open)}>
+          <summary className="upd-req-summary">
+            <span className="upd-req-summary-label">Slack requests</span>
+            {openReqs.length > 0 ? (
+              <span className="board-req-chip upd-req-count">● {openReqs.length} open</span>
+            ) : (
+              <span className="muted upd-req-count">{myRequests.length === 0 ? 'none' : `${myRequests.length} resolved`}</span>
+            )}
+          </summary>
           {openReqs.map((r) => (
             <div key={r.id} className="req-confirm">
               <div className="req-text">{r.text}</div>
@@ -339,37 +403,7 @@ export default function UpdatesPanel({
               </button>
             </div>
           </div>
-        </div>
-
-        <div className="upd-composer">
-          <FormatToolbar taRef={composerRef} value={draft} onChange={setDraft} label="New update" />
-          <textarea
-            ref={composerRef}
-            value={draft}
-            aria-label="New update"
-            rows={3}
-            placeholder="Post an update for the team…"
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-                e.preventDefault();
-                post();
-                return;
-              }
-              if (formatHotkey(e, composerRef, draft, setDraft)) return;
-              continueList(e, composerRef, draft, setDraft);
-            }}
-            style={{ marginTop: 0 }}
-          />
-          <div className="upd-composer-foot">
-            <span className="muted">
-              Posting as <strong>{me}</strong> · Ctrl+Enter to post
-            </span>
-            <button type="button" className="btn primary small" disabled={!draft.trim()} onClick={post}>
-              Post update
-            </button>
-          </div>
-        </div>
+        </details>
 
         <div className="upd-head">
           <h4>
@@ -446,6 +480,44 @@ export default function UpdatesPanel({
               )}
             </article>
           ))}
+        </div>
+      </div>
+
+      {/* The composer is a FOOTER, not the first thing in the scroller
+          (Aboud 2026-12-01). It used to sit above the thread inside the
+          scroll area, so on a project with a long bot note you scrolled past
+          ~2,000 characters of it to reach the box you came to type in, and
+          posting meant scrolling back. Out here it is always on screen and
+          the thread owns the remaining height. */}
+      <div className="pane-foot upd-panel-foot">
+        <div className="upd-composer">
+          <FormatToolbar taRef={composerRef} value={draft} onChange={setDraft} label="New update" />
+          <textarea
+            ref={composerRef}
+            value={draft}
+            aria-label="New update"
+            rows={2}
+            placeholder="Post an update for the team…"
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                e.preventDefault();
+                post();
+                return;
+              }
+              if (formatHotkey(e, composerRef, draft, setDraft)) return;
+              continueList(e, composerRef, draft, setDraft);
+            }}
+            style={{ marginTop: 0 }}
+          />
+          <div className="upd-composer-foot">
+            <span className="muted">
+              Posting as <strong>{me}</strong> · Ctrl+Enter to post
+            </span>
+            <button type="button" className="btn primary small" disabled={!draft.trim()} onClick={post}>
+              Post update
+            </button>
+          </div>
         </div>
       </div>
     </aside>

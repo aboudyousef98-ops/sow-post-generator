@@ -2583,3 +2583,109 @@ checks all three facts at once.
 
 3 new tests (bot.test.ts 83 → 86). Gate: **99 files / 1865 tests**, `tsc`,
 `eslint --max-warnings 0`, `vite build` all clean.
+
+---
+
+## 2026-12-01 — Updates drawer UX ✅ done, tested — PENDING
+
+All five asks done. Two of them turned out to be different problems than the
+symptom described, and the fix changed as a result.
+
+### 1 + 4. One scroll container, composer in a footer
+
+The drawer had **two nested scrollers**: `.upd-panel-scroll` AND `.upd-thread`
+(whose CSS comment still read "The only part that scrolls" — a leftover from
+the modal this grew out of). Removed the inner one.
+
+**There was no 180px rule on the bot card.** The clipping was a side effect:
+`.upd-panel-scroll` is a flex column with a constrained height, so every child
+was shrinkable, and `.sowbot-card` — which sets `overflow: hidden` — was the
+one that lost. Flex squeezed it to whatever height the thread left over and
+the rest of the note vanished with no scrollbar and no indication. The real
+fix is `flex: 0 0 auto` on the scroller's children; the card now takes its
+natural height and the body scrolls past it. Also dropped `.upd-thread`'s own
+18px side padding, which was nesting inside the scroller's and indenting posts
+from the cards above them.
+
+Composer moved OUT of the scroll area into a footer reusing the app's existing
+`.pane-foot` ("Always reachable — Aboud's standing rule for lists"). It used to
+sit ABOVE the thread inside the scroller, so on a project with a long note you
+scrolled past ~2,000 characters to reach the box you came to type in.
+
+### 2. Body scroll lock
+
+New `useBodyScrollLock` — the app had none anywhere. Two halves, and the second
+is easy to miss: hiding the page scrollbar reclaims its width and REFLOWS the
+board, which is the same "the board moved" complaint, caused by the fix. It
+pads the document by the scrollbar's width to hold everything still.
+Reference-counted, because a gate modal can open over the drawer and the first
+to close must not unlock. `overscroll-behavior: contain` on the drawer stops
+wheel chaining too. The panel stays non-modal: clicking another visible row
+still switches projects.
+
+### 3. The pinned card was NOT showing an older copy
+
+Diagnosed against production rather than taken at face value. Every project has
+exactly ONE bot note, so the card cannot be picking a stale duplicate. The real
+cause: **SOW Bot edits its note in place**, and the card stamped `update.at` —
+the ORIGINAL post time — under the word "Updated". 51 of 121 live notes carry
+an `editedAt` on a different day from `at`, and **48 are exactly the Nov 30 to
+Dec 1 pair** Aboud saw. Current text, stale label.
+
+Fixed both surfaces: the card stamps `editedAt ?? at`, and the thread's
+"· edited" now names WHEN ("· edited 4 h ago"), with both timestamps on the
+hover. Nothing was ever showing old content.
+
+Card body now collapses to ~6 lines with a `Show more` that only renders when
+the body genuinely overflows (`useClipped`), so a short note gets no pointless
+toggle and a long one is never clipped in silence.
+
+**One decision I got wrong first, and the browser caught it.** I kept the
+Blockers callout OUTSIDE the collapse so a blocker could never need a click to
+find. Measured at a real 1280x800 on a real project, that left the card 428px
+tall and pushed **all three updates off the bottom** — the exact complaint this
+change exists to fix. Moved the callouts inside the collapse but FIRST, above
+the eight detail fields: card 428px to **267px**, updates visible without
+scrolling **0 to 2**, and the alarm now leads the card instead of sitting under
+eight fields. The red Blockers chip in the always-visible strip is unaffected.
+
+Thread copy of the note collapses to a one-line stub (Aboud picked this over
+hiding it outright), keeping its Edit/Delete — the "rule 7" decision recorded
+in the code — with `Show raw note` for the verbatim text.
+
+### 5. Long URLs
+
+`RichText` gained an opt-in `linkLabels` prop, **off by default** so the
+default stays byte-faithful to Slack for copy/paste (a deliberate, documented
+property). On, a bare URL over 60 chars renders as its destination —
+"Slack thread", "Salesforce", else the hostname — with the full URL on `href`
+and `title`. Short URLs are left literal. Only the drawer turns it on. The
+pre-existing bare-URL-on-its-own-line path (`link-btn-ro` "Slack") is
+untouched; this covers URLs inline mid-sentence, which it did not.
+
+### Tests + verification
+
+New `UpdatesPanel.test.tsx` — **the first test harness this panel has ever
+had**, which is why five layout defects shipped in it unnoticed. 18 tests.
+Full gate: **100 files / 1883 tests**, `tsc`, `eslint --max-warnings 0`,
+`vite build` all clean.
+
+**Looked at in Chrome at a true 1280x800** (window resize does not change the
+CSS viewport on this machine — a same-origin 1280x800 iframe does), with the
+REAL production note from project `6e7a15f1` (1,775 chars, at=Nov 30,
+editedAt=Dec 1, 5 long URLs) and a second real project `2da0ff04` for the
+inline-URL path. Measured after: exactly one scroller on the page, card fits
+(427/427, no clipping), `.sowbot-body` clamps 412 to 126 deliberately, Show
+more 267 to 714, html overflow hidden, scrolling 8 ticks over the board moved
+it zero pixels, zero raw long URLs anywhere in the drawer. Production was READ
+ONLY — one `blobs:get sowpost board`, no writes, nothing deployed.
+
+**No skeleton added**, deliberately: the drawer renders from board data already
+in memory with no fetch and therefore no loading state. The Board screen's own
+skeleton still covers the load that precedes it.
+
+### Reported, not fixed — pre-existing
+
+The design detector flags three `border-left/top: 3px solid` accents in
+`.ew-tile`, `.note-check-list li` and `.upd-search-quote`. All pre-existing,
+all in components outside this change. Left alone.
