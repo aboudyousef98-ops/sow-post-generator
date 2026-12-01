@@ -2926,3 +2926,39 @@ comment that every new browser-facing function needs its block — no catch-all.
 - `adeb168` Team-defined columns: field model + 8-type catalogue (no UI wiring)
 
 Full gate at each step; final: **105 files / 1979 tests**, tsc, eslint, build clean.
+
+---
+
+## 2026-12-01 — SHIPPED ✅ deploy `6b0f2594f83a4b7f11141195`
+
+Aboud: "deploy to main khalas commit everything." He ran `netlify deploy
+--prod` himself from `sow-post-generator` (the CLI classifier blocks Claude
+running it); published 19:53:26 UTC, context `production`, state `ready`.
+
+Ships the WHOLE 2026-12-01 package — 5 commits, one tree:
+`f3909c1` Users ··· row menu + collapsed requirement banners ·
+`7baa008` board-header ··· actions menu (+ botUsers lib, routes unwired) ·
+`73c76f4` Reviewer column in every section ·
+`adeb168` boardFields model (no UI) ·
+`d2d0d6e` P0 quota-safe caches + run-sow-bot redirect.
+
+- **Backup-first protocol followed.** Pre: `_versions/v57-live-backup-2026-12-01-predeploy/`
+  (board 981 projects / 5000 activity / 246 updates, records 583, ahjs,
+  users 7, tokens, extrawork, botconfig). Post: `v58-…-postdeploy/`.
+- **Diff pre↔post: NO unexplained change.** 6 stores byte-identical; board
+  identical in every count and id set (0 new activity, 0 new projects) —
+  quiet deploy window, nothing the deploy touched.
+- **Live verification:** `published_deploy` = `6b0f2594…`, homepage 200,
+  zero `changeme` in the bundle. **run-sow-bot redirect CONFIRMED LIVE**:
+  `POST /api/<bad-token>/run-sow-bot` now returns `403 {"error":"forbidden"}`
+  (the function's own guard) where pre-deploy the same call fell through to
+  the SPA fallback as 404 HTML. The button can now reach the server for the
+  first time since it shipped on 2026-11-27 — first real click is still the
+  end-to-end test, with SOW Bot confirming receipt in the Slack DM.
+- `main` pushed to GitHub (`042eec7..d2d0d6e`) — site is NOT git-connected
+  (`build_settings: {}` re-verified), so the push deploys nothing.
+
+**Open after this ship:** team told NOTHING (now 5+ packages); phones need a
+reload (or backup→clear once) to recover; records cache ~3 MB keeps iOS near
+the quota line — purge/virtualisation owed; bot user-management routes
+unwired; filters→chips header phase; custom-columns UI wiring.
