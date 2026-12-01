@@ -119,6 +119,14 @@ export interface BoardProject {
   id: string; // uuid
   name: string;
   /**
+   * Team-defined column values (Aboud 2026-12-01), keyed by the field's
+   * `f_…` id. The template-literal index means ONLY f_ keys are open — every
+   * built-in key stays strictly typed. Values are narrow on purpose
+   * (string | number | boolean | string[]): they must survive JSON, the LWW
+   * row merge, a .csv cell and the bot API without a second convention.
+   */
+  [key: `f_${string}`]: string | number | boolean | string[] | null | undefined;
+  /**
    * SOW coordinator as a roster display name ('' = unassigned) — the same
    * convention as PostRecord.author. // SPEC-GAP: a rename in Admin → Users
    * does not retag old rows; acceptable for a 3-person roster.
@@ -443,6 +451,13 @@ export interface BoardState {
   projects: BoardProject[];
   labels: BoardLabel[];
   activity: BoardActivity[];
+  /**
+   * Team-defined column definitions (Aboud 2026-12-01). Absent on every board
+   * written before that date; merged by id, removals are tombstones. The
+   * VALUES live on each project row under the field's `f_…` id — see
+   * lib/boardFields.
+   */
+  fields?: import('../lib/boardFields').BoardField[];
   /**
    * Added 2026-11-05. Absent in every board written before that date, so every
    * reader must tolerate `undefined` — read it through lib/board.autoSortOn.

@@ -11,6 +11,7 @@
 // they share a format would imply this can be imported back, which it cannot.
 
 import { labelById } from './board';
+import { formatValue, liveFields, readValue } from './boardFields';
 import type { BoardLabel, BoardProject, BoardState } from '../board/types';
 import { CSV_BOM } from './requirementsExport';
 
@@ -59,7 +60,16 @@ export interface BoardExportOptions {
 export function toBoardRows(board: BoardState, opts: BoardExportOptions = {}): string[][] {
   const now = opts.now ?? new Date();
   const installs = opts.installByProject ?? new Map<string, string | null>();
-  const rows: string[][] = [BOARD_EXPORT_HEADER.slice() as string[]];
+  // Team-defined columns (2026-12-01) ride at the END of every row, after the
+  // built-ins, in definition order. A number column's unit goes in the HEADER
+  // ("Size (kW)"), not in every cell, so the cells stay sortable in a sheet.
+  const fields = liveFields(board.fields);
+  const rows: string[][] = [
+    [
+      ...BOARD_EXPORT_HEADER,
+      ...fields.map((f) => (f.type === 'number' && f.unit ? `${f.label} (${f.unit})` : f.label)),
+    ],
+  ];
 
   const projects = board.projects
     .filter((p: BoardProject) => !p.deletedAt)
@@ -84,6 +94,9 @@ export function toBoardRows(board: BoardState, opts: BoardExportOptions = {}): s
       p.updatedBy ?? '',
       p.createdAt ?? '',
       p.createdBy ?? '',
+      // The unit is already in the header, so strip it here: formatValue with
+      // a unit-less copy keeps a number cell purely numeric.
+      ...fields.map((f) => formatValue({ ...f, unit: undefined }, readValue(f, p[f.id as `f_${string}`]))),
     ]);
   }
 

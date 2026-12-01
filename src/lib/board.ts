@@ -300,6 +300,9 @@ export function mergeBoard(rawCurrent: BoardState, rawIncoming: Partial<BoardSta
     requests: mergeById(current.requests ?? [], incoming.requests ?? []),
     // Per-column permissions (2026-11-15) — merged by columnKey (the id).
     columnPerms: mergeById(current.columnPerms ?? [], incoming.columnPerms ?? []),
+    // Team-defined column definitions (2026-12-01) — same id/updatedAt
+    // contract; a removal is a tombstone so it propagates and is undoable.
+    fields: mergeById(current.fields ?? [], incoming.fields ?? []),
   };
 }
 
@@ -330,6 +333,9 @@ export function boardSignature(b: BoardState): string {
     ids(b.automations),
     ids(b.requests),
     ids(b.columnPerms),
+    // Team-defined fields (2026-12-01): without this, adding a column would
+    // not re-render until some OTHER change moved the signature.
+    ids(b.fields),
     `act:${b.activity.length}:${b.activity[0]?.id ?? ''}`,
     `prefs:${b.prefs?.updatedAt ?? ''}`,
   ].join('|');
@@ -481,7 +487,10 @@ export type ProjectPatch = Partial<
     | 'name' | 'coordinator' | 'reviewer' | 'statusId' | 'phaseId' | 'preDesignStatusId' | 'designedDate'
     | 'rating' | 'position' | 'sfNotes' | 'sfNotesAt' | 'sourceUrl' | 'requestedBy' | 'archivedAt' | 'deletedAt'
   >
->;
+> & {
+  /** Team-defined column values (2026-12-01) — same open f_ keys as the row. */
+  [key: `f_${string}`]: string | number | boolean | string[] | null | undefined;
+};
 
 /**
  * New `position` for a row dragged from index `from` to before index `to`,

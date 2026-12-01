@@ -54,6 +54,13 @@ export const PutSchema = z
     requests: z.array(Stamped).max(5000).optional().default([]),
     // Per-column permissions, added 2026-11-15. Same strict-schema contract.
     columnPerms: z.array(Stamped).max(200).optional().default([]),
+    // Team-defined column definitions (Aboud 2026-12-01). Optional + defaulted
+    // for the exact strict-schema reason documented on `updates` above — a key
+    // the client sends and the server does not declare 400s EVERY board save.
+    // Values live on the project rows (Stamped is .loose()), so only the
+    // definitions needed a key. Cap matches src/lib/boardFields MAX_FIELDS
+    // with headroom for tombstones.
+    fields: z.array(Stamped).max(200).optional().default([]),
   })
   .strict();
 
@@ -70,6 +77,7 @@ export interface BoardBlob {
   automations?: Stamped[];
   requests?: Stamped[];
   columnPerms?: Stamped[];
+  fields?: Stamped[];
 }
 
 export function mergeStamped(current: Stamped[], incoming: Stamped[]): Stamped[] {
@@ -110,6 +118,9 @@ export function mergeBoard(current: BoardBlob | null, incoming: BoardBlob): Boar
     requests: mergeStamped(cur.requests ?? [], incoming.requests ?? []),
     // Per-column permissions (2026-11-15) — same contract again.
     columnPerms: mergeStamped(cur.columnPerms ?? [], incoming.columnPerms ?? []),
+    // Team-defined column definitions (2026-12-01) — same contract: a removal
+    // is a deletedAt tombstone with a newer updatedAt, never a hard delete.
+    fields: mergeStamped(cur.fields ?? [], incoming.fields ?? []),
   };
 }
 

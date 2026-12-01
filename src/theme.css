@@ -9090,3 +9090,314 @@ tr:hover .board-label-cell.empty {
 .role-select.role-member {
   color: var(--dyn-muted);
 }
+
+/* ---- "Add column" + team-defined field cells (Aboud 2026-12-01) ----------
+   The panel is the approved mock translated onto the app's tokens. It renders
+   inside the floating-ui Popover (board-popover), which resets no text styles
+   of its own — the explicit font/transform resets below are the lesson of the
+   mock, where the panel inherited a <th>'s uppercase and centring. */
+.addcol-panel {
+  inline-size: 340px;
+  font-size: 14px;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: normal;
+  text-align: start;
+  color: var(--dyn-text);
+}
+.addcol-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 2px 8px;
+  border-block-end: 1px solid var(--dyn-line);
+}
+.addcol-head h3 {
+  margin: 0;
+  font-size: 14px;
+  color: var(--dyn-ink);
+}
+.addcol-x {
+  margin-inline-start: auto;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 15px;
+  color: var(--dyn-muted);
+  cursor: pointer;
+  inline-size: 28px;
+  block-size: 28px;
+  border-radius: 50%;
+}
+.addcol-x:hover {
+  background: var(--dyn-subtle);
+}
+.addcol-search {
+  padding: 8px 2px;
+}
+.addcol-search input {
+  width: 100%;
+  margin: 0;
+}
+.addcol-body {
+  max-block-size: 340px;
+  overflow-y: auto;
+}
+.addcol-grp {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  color: var(--dyn-muted);
+  padding: 8px 4px 3px;
+}
+.addcol-blurb {
+  display: block;
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 400;
+  font-size: 11.5px;
+  color: var(--dyn-muted);
+  margin-block-start: 1px;
+}
+.addcol-empty {
+  padding: 12px 4px;
+}
+.addcol-type {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  background: none;
+  border: 0;
+  text-align: start;
+  padding: 8px 6px;
+  border-radius: 8px;
+  cursor: pointer;
+  font: inherit;
+  min-block-size: 44px;
+}
+.addcol-type:hover {
+  background: var(--dyn-teal-soft);
+}
+.addcol-type .ico,
+.addcol-chosen .ico {
+  flex: 0 0 auto;
+  inline-size: 28px;
+  block-size: 28px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  background: var(--dyn-bg);
+  color: var(--dyn-navy);
+  font-size: 12.5px;
+  font-weight: 700;
+}
+.addcol-type .nm {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--dyn-ink);
+}
+.addcol-type .ht {
+  display: block;
+  font-size: 11.5px;
+  color: var(--dyn-muted);
+  line-height: 1.4;
+}
+.addcol-cfg {
+  padding: 10px 2px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-block-size: 380px;
+  overflow-y: auto;
+}
+.addcol-chosen {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--dyn-teal-soft);
+  border: 1px solid var(--dyn-teal-line);
+  border-radius: var(--radius-input);
+  padding: 7px 9px;
+}
+.addcol-chosen b {
+  font-size: 13px;
+  color: var(--dyn-ink);
+}
+.addcol-change {
+  margin-inline-start: auto;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--dyn-navy);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.addcol-opts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-block-start: 6px;
+}
+.addcol-opt {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.addcol-opt input[type='text'] {
+  flex: 1;
+  margin: 0;
+  min-block-size: 32px;
+}
+.addcol-tone {
+  inline-size: 22px;
+  block-size: 22px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+  padding: 0;
+  flex: 0 0 auto;
+}
+.addcol-tone[aria-pressed='true'] {
+  border-color: var(--dyn-navy);
+}
+.addcol-rm {
+  border: 0;
+  background: none;
+  color: var(--dyn-muted);
+  cursor: pointer;
+  font-size: 13px;
+  inline-size: 26px;
+  block-size: 26px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+.addcol-rm:hover {
+  background: #f8e5e5;
+  color: var(--dyn-danger);
+}
+.addcol-addopt {
+  align-self: flex-start;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--dyn-navy);
+  cursor: pointer;
+  padding: 4px 2px;
+}
+.addcol-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 2px 2px;
+  margin-block-start: 10px;
+  border-block-start: 1px solid var(--dyn-line);
+}
+.addcol-why {
+  flex: 1;
+  font-size: 11.5px;
+  color: var(--dyn-warn-ink);
+  line-height: 1.35;
+}
+
+/* The six tones — the board's own palette, used by option dots and value tags
+   alike so red means the same thing on every column. */
+.tone-grey { background: #eef1f2; color: #5c5c5c; }
+.tone-green { background: #e7f1e0; color: #4b772b; }
+.tone-amber { background: var(--dyn-warn-bg); color: var(--dyn-warn-ink); }
+.tone-red { background: #f8e5e5; color: var(--dyn-danger); }
+.tone-teal { background: var(--dyn-teal-soft); color: #06696a; }
+.tone-navy { background: #e4ecee; color: var(--dyn-navy); }
+
+/* Team-field cells */
+.fieldcell-ro {
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: block;
+}
+.fieldcell-text,
+.fieldcell-pick {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px;
+  width: 100%;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  text-align: start;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 6px;
+  min-block-size: 26px;
+  color: var(--dyn-text);
+}
+.fieldcell-text:hover,
+.fieldcell-pick:hover {
+  background: var(--dyn-subtle);
+}
+.fieldcell-text.empty,
+.fieldcell-pick.empty {
+  color: var(--dyn-muted);
+}
+.fieldcell-text.long {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fieldcell-input {
+  width: 100%;
+  font: inherit;
+  font-size: 13px;
+  margin: 0;
+  padding: 3px 6px;
+  border: 1px solid var(--dyn-teal);
+  border-radius: 6px;
+}
+.fieldcell-tag {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  white-space: nowrap;
+}
+.fieldcell-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+}
+.fieldcell-check:hover {
+  background: var(--dyn-teal-soft);
+}
+
+/* Admin-only ✕ on a team column's row in the Columns menu. */
+.board-colmenu-rm {
+  margin-inline-start: auto;
+  border: 0;
+  background: none;
+  color: var(--dyn-muted);
+  cursor: pointer;
+  font-size: 12px;
+  inline-size: 24px;
+  block-size: 24px;
+  border-radius: 50%;
+}
+.board-colmenu-rm:hover {
+  background: #f8e5e5;
+  color: var(--dyn-danger);
+}

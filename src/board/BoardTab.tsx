@@ -130,7 +130,9 @@ import {
   matchingRules,
 } from '../lib/automations';
 import ActivityModal from './ActivityModal';
+import AddColumnPanel from './AddColumnPanel';
 import AutomationsModal from './AutomationsModal';
+import FieldCell from './FieldCell';
 import UpdatesPanel from './UpdatesPanel';
 import UpdateSearchModal from './UpdateSearchModal';
 import RequireNoteModal, { type NoteGate } from './RequireNoteModal';
@@ -139,6 +141,14 @@ import PermissionsModal, { type TeamMember } from './PermissionsModal';
 import { canEditColumn, HIDEABLE_COLUMNS, isColumnHidden, MANAGEABLE_COLUMNS, setPerm } from '../lib/columnPerms';
 import { isReadyOrDoneLabel, isWorkingLabel, openRequestsFor } from '../lib/requests';
 import { runSowBot } from '../lib/api';
+import {
+  createField,
+  formatValue,
+  liveFields,
+  readValue,
+  sortValue,
+  type FieldDraft,
+} from '../lib/boardFields';
 import SowBotAvatar from './SowBotAvatar';
 import EditLabelsModal from './EditLabelsModal';
 import ImportModal, { type ImportRequest } from './ImportModal';
@@ -1054,6 +1064,44 @@ export default function BoardTab({
   const [columnsMenu, setColumnsMenu] = useState(false);
   // The ··· actions menu (Aboud 2026-12-01) — see the toolbar comment below.
   const [actionsMenu, setActionsMenu] = useState(false);
+  // "Add column" (Aboud 2026-12-01) — any signed-in team member may ADD a
+  // column (admins and coordinators both, per the ask); REMOVING one is
+  // admin-only in the Columns menu, because a removal hides data from
+  // everyone at once. That asymmetry is deliberate.
+  const [addColOpen, setAddColOpen] = useState(false);
+  const teamFields = useMemo(() => liveFields(board.fields), [board.fields]);
+
+  const addField = (draft: FieldDraft) => {
+    const now = new Date().toISOString();
+    const cur = boardRef.current;
+    const field = createField(draft, me, now);
+    setBoard({ ...cur, fields: [...(cur.fields ?? []), field] });
+    toast(`Added the “${field.label}” column.`);
+  };
+  /** Tombstone, not delete — values stay on the rows, so it is undoable. */
+  const removeField = (id: string) => {
+    const now = new Date().toISOString();
+    const cur = boardRef.current;
+    const gone = (cur.fields ?? []).find((f) => f.id === id);
+    setBoard({
+      ...cur,
+      fields: (cur.fields ?? []).map((f) => (f.id === id ? { ...f, deletedAt: now, updatedAt: now } : f)),
+    });
+    if (gone) {
+      toast(`Removed “${gone.label}” — its values are kept.`, {
+        label: 'Undo',
+        fn: () => {
+          const b = boardRef.current;
+          setBoard({
+            ...b,
+            fields: (b.fields ?? []).map((f) =>
+              f.id === id ? { ...f, deletedAt: undefined, updatedAt: new Date().toISOString() } : f,
+            ),
+          });
+        },
+      });
+    }
+  };
   const [importOpen, setImportOpen] = useState(false);
   const [autoOpen, setAutoOpen] = useState(false);
   // Completed section: out of sight by default, one click away.
@@ -2531,11 +2579,45 @@ export default function BoardTab({
         accessorFn: (p) => p.updatedAt,
         cell: ({ row }) => <UpdatedCell project={row.original} onActivity={() => setActivityFor(row.original)} />,
       },
+      // Team-defined columns (Aboud 2026-12-01) — generated at runtime from
+      // the board's own field definitions, the TanStack-documented pattern:
+      // accessorFn + explicit id (accessorKey cannot type arbitrary keys), and
+      // the defs live inside THIS memo so the array identity is stable —
+      // an inline array here is the documented infinite-render footgun.
+      ...teamFields.map(
+        (f): ColumnDef<BoardProject> => ({
+          id: f.id,
+          header: f.label,
+          size: 140,
+          minSize: 80,
+          maxSize: 600,
+          // Sort by the field's own semantics — numbers numerically, selects
+          // by label — not by whatever the raw row value happens to be.
+          accessorFn: (p) => sortValue(f, readValue(f, p[f.id as `f_${string}`])),
+          cell: ({ row }) => (
+            <FieldCell
+              field={f}
+              raw={row.original[f.id as `f_${string}`]}
+              canEdit={canEditColumn(board.columnPerms, f.id, meUsername, isAdmin)}
+              authors={authors}
+              onPatch={(v) => {
+                const before = formatValue(f, readValue(f, row.original[f.id as `f_${string}`]));
+                const after = formatValue(f, v ?? undefined);
+                applyPatch(
+                  row.original,
+                  { [f.id]: v } as ProjectPatch,
+                  activityEntry(row.original.id, me, 'update', { [f.label]: { old: before, new: after } }),
+                );
+              }}
+            />
+          ),
+        }),
+      ),
     ],
     // applyPatch/archive/etc. read boardRef, so the defs only need to refresh
     // when the data they RENDER changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [board.labels, board.activity, authors, me, isAdmin, postsByProject, installByProject, updateCountById, openReqCountById, today, cancelledIds, selected, allShownSelected, someShownSelected],
+    [board.labels, board.activity, authors, me, isAdmin, postsByProject, installByProject, updateCountById, openReqCountById, today, cancelledIds, selected, allShownSelected, someShownSelected, teamFields, board.columnPerms, meUsername],
   );
 
   // Reconciled every render: a saved order from an older release must not hide
@@ -3114,6 +3196,25 @@ export default function BoardTab({
                   <label key={c.id} className="board-menu-item">
                     <input type="checkbox" checked={c.getIsVisible()} onChange={c.getToggleVisibilityHandler()} />
                     {String(c.columnDef.header)}
+                    {/* Team-defined columns only: admin-only remove. A removal
+                        is a tombstone — the values stay on the rows and the
+                        toast offers Undo — but it still hides data from the
+                        whole team at once, so it is not offered to everyone
+                        the way ADDING a column is. */}
+                    {c.id.startsWith('f_') && isAdmin && (
+                      <button
+                        type="button"
+                        className="board-colmenu-rm"
+                        aria-label={`Remove the ${String(c.columnDef.header)} column`}
+                        title="Remove this column (its values are kept)"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          removeField(c.id);
+                        }}
+                      >
+                        ✕
+                      </button>
+                    )}
                   </label>
                 ))}
               <button
@@ -3128,6 +3229,28 @@ export default function BoardTab({
               </button>
             </div>
           </Popover>
+          {/* "Add column" (Aboud 2026-12-01) — any signed-in member. Sits
+              NEXT TO Columns ▾ rather than inside it: the approved mock put
+              the trigger on the table surface, and a creation action buried
+              inside a visibility menu is where features go to be undiscovered. */}
+          {meUsername.trim() !== '' && (
+            <Popover
+              open={addColOpen}
+              onOpenChange={setAddColOpen}
+              trigger={
+                <button
+                  type="button"
+                  className="btn small secondary"
+                  aria-haspopup="dialog"
+                  title="Add a column the whole team sees"
+                >
+                  ＋ Column
+                </button>
+              }
+            >
+              <AddColumnPanel existing={teamFields} onAdd={addField} onClose={() => setAddColOpen(false)} />
+            </Popover>
+          )}
         </div>
 
         {/* The main table collapses like its sibling sections (Aboud
