@@ -60,7 +60,9 @@ describe('Admin › Users management', () => {
   it('Edit opens the row inline; Save writes the new name and normalised email', async () => {
     await renderTab();
     const row = screen.getByText('Khaled Mattar').closest('tr')!;
-    fireEvent.click(within(row).getByRole('button', { name: 'Edit' }));
+    // Edit now lives behind the row's ··· menu (2026-12-01) — open it first.
+    fireEvent.click(within(row).getByRole('button', { name: /Actions for/ }));
+    fireEvent.click(within(row).getByRole('menuitem', { name: 'Edit' }));
     fireEvent.change(within(row).getByLabelText('Display name'), { target: { value: 'Khaled M. Mattar' } });
     fireEvent.change(within(row).getByLabelText('Email'), { target: { value: '  KM@Dynamicecohome.COM ' } });
     fireEvent.click(within(row).getByRole('button', { name: 'Save' }));
@@ -76,7 +78,9 @@ describe('Admin › Users management', () => {
   it('refuses a malformed email with a toast, writing nothing', async () => {
     await renderTab();
     const row = screen.getByText('Khaled Mattar').closest('tr')!;
-    fireEvent.click(within(row).getByRole('button', { name: 'Edit' }));
+    // Edit now lives behind the row's ··· menu (2026-12-01) — open it first.
+    fireEvent.click(within(row).getByRole('button', { name: /Actions for/ }));
+    fireEvent.click(within(row).getByRole('menuitem', { name: 'Edit' }));
     fireEvent.change(within(row).getByLabelText('Email'), { target: { value: 'not-an-email' } });
     fireEvent.click(within(row).getByRole('button', { name: 'Save' }));
     expect(toasts.some((t) => t.includes('email'))).toBe(true);
@@ -86,7 +90,9 @@ describe('Admin › Users management', () => {
   it('clearing the email removes it from the account', async () => {
     await renderTab();
     const row = screen.getByText('Khaled Mattar').closest('tr')!;
-    fireEvent.click(within(row).getByRole('button', { name: 'Edit' }));
+    // Edit now lives behind the row's ··· menu (2026-12-01) — open it first.
+    fireEvent.click(within(row).getByRole('button', { name: /Actions for/ }));
+    fireEvent.click(within(row).getByRole('menuitem', { name: 'Edit' }));
     fireEvent.change(within(row).getByLabelText('Email'), { target: { value: '' } });
     fireEvent.click(within(row).getByRole('button', { name: 'Save' }));
     const pushed = put.mock.calls.at(-1)![0].find((u: TeamUser) => u.username === 'khaled')!;

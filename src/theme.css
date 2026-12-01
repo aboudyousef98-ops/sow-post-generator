@@ -1106,6 +1106,37 @@ table.list tr.row:hover {
   align-items: baseline;
   background: var(--dyn-yellow);
 }
+/* Show/Hide for a requirement banner (2026-12-01). The marker is the app's
+   own ▸ rotated on open — same idiom as the Slack-requests disclosure, not a
+   native triangle, which differs per browser and matches nothing else here.
+   Navy on the yellow head clears contrast comfortably. */
+.ahj-banner-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  background: none;
+  padding: 2px 0;
+  min-block-size: 24px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--dyn-navy);
+}
+.ahj-banner-toggle .chev {
+  display: inline-block;
+  font-size: 10px;
+  transition: transform 140ms ease-out;
+}
+.ahj-banner-toggle[aria-expanded='true'] .chev {
+  transform: rotate(90deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ahj-banner-toggle .chev {
+    transition: none;
+  }
+}
 
 .ahj-banner-posts {
   max-height: 260px;

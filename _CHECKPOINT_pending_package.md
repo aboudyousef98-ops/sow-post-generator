@@ -2837,3 +2837,58 @@ pinned frame-by-frame, the continuous thinking variant, the one-effect-per-
 element nesting, and the widened reduced-motion selector list. Full gate:
 **102 files / 1909 tests**, `tsc`, `eslint --max-warnings 0`, `vite build`
 clean.
+
+---
+
+## 2026-12-01 (cont.) — Users table ··· menu + collapsed requirement banners ✅ done, tested — PENDING
+
+**Ask 1:** "can we put three dots instead on this?" (Users → Team members)
+
+7 members × 4 buttons = **28 controls** on one screen, wrapped two rows per
+person, with the irreversible **Remove** sitting directly beside **API token**.
+Replaced with one `···` menu per row: Edit · Reset password · API token
+(admin only) · Remove (danger, last).
+
+Deliberately the **same markup and classes as DraftsTab's `RowMenu`**
+(`more-menu` / `more-btn` / `more-panel`) rather than a second menu language —
+that CSS already existed, so this added none. One addition over that
+precedent: **Escape closes**, which DraftsTab's lacks (a keyboard user who
+opens it has no other way out). Trigger carries `aria-haspopup="menu"`,
+`aria-expanded`, and `aria-label="Actions for <name>"`; items are real
+`role="menuitem"` buttons.
+
+The inline Edit / Reset / "Remove X?" confirm states are untouched — the menu
+only replaces the idle branch, so every two-step confirm still behaves exactly
+as before.
+
+**Ask 2:** "can make this collapsable by default and you expand it if you want?"
+(Compose → AHJ / Utility / Solrite requirement banners)
+
+Three matched boards on one record put ~900px of rule text between the Utility
+field and the rest of the form. Banners now start **collapsed**, keyed by
+board id (`openReqs`), so opening Utility does not open AHJ, and switching the
+matched board falls back to collapsed instead of inheriting a stale open.
+
+**What stays visible when collapsed** — deliberately not just the title: the
+`⚠ … requirements on file — <board>` head, the match attribution, the
+**requirement count**, *Open board*, and the **"Include … in the post" tick**.
+Only `RuleList` folds. The banner can therefore never be silent about having
+found something, and the control that changes the output is never hidden.
+Marker is the app's own `▸` rotated (same idiom as the Slack-requests
+disclosure), `aria-expanded` + `aria-controls`, reduced-motion respected.
+
+⚠ **Worth a second thought before deploy:** the Include tick is now reachable
+without the rules ever being on screen. That is what was asked for, and the
+count is right next to it, but it does make "tick without reading" one click
+cheaper than before.
+
+**Tests:** 3 call sites in `UsersTab.test.tsx` rewritten to open the menu
+first (not deleted). `App.integration.test.tsx` AHJ case now asserts the
+banner **starts collapsed** and opens on Show — a stronger assertion than the
+one it replaced.
+
+**Full gate:** `tsc` clean, `eslint --max-warnings 0` clean, `vite build`
+clean, **1908/1909 tests** — the single failure is the long-documented
+`App.integration` "autosaves notes typed BEFORE the customer name exists" load
+flake, which passes **31/31 in isolation** (re-confirmed this session). Not
+caused by this work.

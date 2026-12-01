@@ -3,7 +3,7 @@
 // /api/users exactly like records do, so a user added here can sign in on any
 // machine a few seconds later.
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   fetchSharedUsers,
   generateApiToken,
@@ -30,6 +30,77 @@ import { Bone, SkeletonStatus } from './Skeleton';
 interface Props {
   session: Session;
   toast: (text: string) => void;
+}
+
+/**
+ * Per-row ··· menu (Aboud, 2026-12-01). Seven members × four buttons put 28
+ * controls on one screen, wrapped onto two rows per person, with the
+ * destructive "Remove" sitting directly beside "API token". One 32px target
+ * per row instead, and the irreversible action is behind a deliberate open.
+ *
+ * Deliberately the SAME markup and classes as DraftsTab's RowMenu
+ * (`more-menu` / `more-btn` / `more-panel`) rather than a second menu
+ * language in the same app — the CSS already exists. The one addition is
+ * Escape-to-close, which that one lacks: a keyboard user who opens this has
+ * no other way out.
+ */
+function UserRowMenu({
+  label,
+  items,
+}: {
+  label: string;
+  items: { text: string; danger?: boolean; onClick: () => void }[];
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+  return (
+    <div className="more-menu" ref={ref}>
+      <button
+        type="button"
+        className="btn small secondary more-btn"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={`Actions for ${label}`}
+        title={items.map((i) => i.text).join(' · ')}
+        onClick={() => setOpen((v) => !v)}
+      >
+        ···
+      </button>
+      {open && (
+        <div className="more-panel" role="menu">
+          {items.map((i) => (
+            <button
+              key={i.text}
+              type="button"
+              role="menuitem"
+              className={i.danger ? 'danger' : undefined}
+              onClick={() => {
+                setOpen(false);
+                i.onClick();
+              }}
+            >
+              {i.text}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export default function UsersTab({ session, toast }: Props) {
@@ -392,29 +463,22 @@ export default function UsersTab({ session, toast }: Props) {
                         </button>
                       </>
                     ) : (
-                      <>
-                        <button
-                          className="btn small secondary"
-                          onClick={() => {
-                            setEditFor(u.username);
-                            setEditName(u.displayName);
-                            setEditEmail(u.email ?? '');
-                          }}
-                        >
-                          Edit
-                        </button>
-                        <button className="btn small secondary" onClick={() => setResetFor(u.username)}>
-                          Reset password
-                        </button>
-                        {isAdmin && (
-                          <button className="btn small secondary" onClick={() => void generateToken(u.username)}>
-                            API token
-                          </button>
-                        )}
-                        <button className="btn small danger" onClick={() => setConfirmRemove(u.username)}>
-                          Remove
-                        </button>
-                      </>
+                      <UserRowMenu
+                        label={u.displayName}
+                        items={[
+                          {
+                            text: 'Edit',
+                            onClick: () => {
+                              setEditFor(u.username);
+                              setEditName(u.displayName);
+                              setEditEmail(u.email ?? '');
+                            },
+                          },
+                          { text: 'Reset password', onClick: () => setResetFor(u.username) },
+                          ...(isAdmin ? [{ text: 'API token', onClick: () => void generateToken(u.username) }] : []),
+                          { text: 'Remove', danger: true, onClick: () => setConfirmRemove(u.username) },
+                        ]}
+                      />
                     )}
                   </td>
                 </tr>

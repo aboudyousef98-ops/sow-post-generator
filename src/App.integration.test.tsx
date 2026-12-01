@@ -259,6 +259,12 @@ describe('AHJ requirements in Compose', () => {
     // Banner with the post and the alias attribution.
     await waitFor(() => expect(screen.getByText(/AHJ requirements on file — Corpus Christi/)).toBeTruthy());
     expect(screen.getByText(/Matched alias “City of Corpus Christi”/)).toBeTruthy();
+    // The banner now opens COLLAPSED (Aboud, 2026-12-01): the head, the count
+    // and the include tick are visible, the rule text is behind Show. The
+    // header still names the match, so the banner is never silent about what
+    // it found.
+    expect(screen.queryByText('Use Square D for the AC Disconnect.')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Show/ }));
     expect(screen.getByText('Use Square D for the AC Disconnect.')).toBeTruthy();
 
     // Default: not included in the post.

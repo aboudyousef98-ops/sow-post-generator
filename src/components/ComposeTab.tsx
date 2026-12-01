@@ -93,6 +93,13 @@ export default function ComposeTab({
   // "Polish a message" scratch panel (Aboud 2026-11-24) — a free-text polisher,
   // independent of the record, toggled from the AI-actions row.
   const [showMsgPolish, setShowMsgPolish] = useState(false);
+  // Requirement banners start COLLAPSED (Aboud, 2026-12-01). Three boards on
+  // one record (AHJ + Utility + Solrite) pushed ~900px of rule text between
+  // the Utility field and the rest of the form. Keyed by board id, so opening
+  // the Utility board does not also open the AHJ one, and switching the
+  // matched board drops back to collapsed rather than inheriting a stale open.
+  const [openReqs, setOpenReqs] = useState<Record<string, boolean>>({});
+  const toggleReqs = (id: string) => setOpenReqs((m) => ({ ...m, [id]: !m[id] }));
   const [dropped, setDropped] = useState<Partial<Record<PolishKey, string[]>>>({});
   // Set when the AI returned a different number of bullets than we sent it.
   const [bulletDrift, setBulletDrift] = useState<Partial<Record<PolishKey, { from: number; to: number }>>>({});
@@ -788,11 +795,25 @@ export default function ComposeTab({
                   >
                     Open board
                   </button>
+                  <button
+                    type="button"
+                    className="ahj-banner-toggle"
+                    aria-expanded={!!openReqs[ahjMatch.ahj.id]}
+                    aria-controls={`reqs-${ahjMatch.ahj.id}`}
+                    onClick={() => toggleReqs(ahjMatch.ahj.id)}
+                  >
+                    <span className="chev" aria-hidden="true">
+                      ▸
+                    </span>
+                    {openReqs[ahjMatch.ahj.id] ? 'Hide' : 'Show'}
+                  </button>
                 </span>
               </div>
-              <div className="ahj-banner-posts">
-                <RuleList posts={ahjPosts} emptyText="No requirement posts yet." />
-              </div>
+              {openReqs[ahjMatch.ahj.id] && (
+                <div className="ahj-banner-posts" id={`reqs-${ahjMatch.ahj.id}`}>
+                  <RuleList posts={ahjPosts} emptyText="No requirement posts yet." />
+                </div>
+              )}
               <label className="ahj-banner-include">
                 <input
                   type="checkbox"
@@ -820,13 +841,29 @@ export default function ComposeTab({
                 <strong style={{ color: 'var(--dyn-ink)', fontSize: 14.5 }}>
                   ⚠ {label} requirements on file — {board.name}
                 </strong>
-                <span style={{ fontSize: 12 }}>
-                  {posts.length} requirement{posts.length === 1 ? '' : 's'}
+                <span style={{ display: 'flex', gap: 12, alignItems: 'baseline', fontSize: 12, flexWrap: 'wrap' }}>
+                  <span>
+                    {posts.length} requirement{posts.length === 1 ? '' : 's'}
+                  </span>
+                  <button
+                    type="button"
+                    className="ahj-banner-toggle"
+                    aria-expanded={!!openReqs[board.id]}
+                    aria-controls={`reqs-${board.id}`}
+                    onClick={() => toggleReqs(board.id)}
+                  >
+                    <span className="chev" aria-hidden="true">
+                      ▸
+                    </span>
+                    {openReqs[board.id] ? 'Hide' : 'Show'}
+                  </button>
                 </span>
               </div>
-              <div className="ahj-banner-posts">
-                <RuleList posts={posts} />
-              </div>
+              {openReqs[board.id] && (
+                <div className="ahj-banner-posts" id={`reqs-${board.id}`}>
+                  <RuleList posts={posts} />
+                </div>
+              )}
               <label className="ahj-banner-include">
                 <input
                   type="checkbox"
