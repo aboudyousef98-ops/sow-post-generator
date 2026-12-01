@@ -1052,6 +1052,8 @@ export default function BoardTab({
   const [addName, setAddName] = useState('');
   const [duplicate, setDuplicate] = useState<BoardProject | null>(null);
   const [columnsMenu, setColumnsMenu] = useState(false);
+  // The ··· actions menu (Aboud 2026-12-01) — see the toolbar comment below.
+  const [actionsMenu, setActionsMenu] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [autoOpen, setAutoOpen] = useState(false);
   // Completed section: out of sight by default, one click away.
@@ -2916,85 +2918,164 @@ export default function BoardTab({
             )}
           </span>
           <span style={{ flex: 1 }} />
-          {/* The TOOLS group: things that open something, as opposed to the
-              filters on the row above. "Ask the board" sat among the filter
-              toggles, where it read as one more thing that narrows the table. */}
-          <button
-            type="button"
-            className="btn small secondary"
-            onClick={() => setAskOpen(true)}
-            title="Search everything the team has posted — and everything they have done"
+          {/* The TOOLS group, collapsed into one ··· menu (Aboud 2026-12-01).
+              Eight action pills had their own row and were drawn identically
+              to the ten filter pills above them, so the header could only be
+              read by reading every label — "Hide cancelled" (narrows the
+              table) looked exactly like "Import from Salesforce" (writes to
+              it). These are things you do occasionally and deliberately, so
+              they go behind one deliberate click, GROUPED, which also stops
+              "Import from Salesforce" sitting one pixel from "Export board".
+              Columns ▾ stays out on its own below: it is a table control, not
+              an action, and it is already a working popover.
+              ⚠ Run SOW Bot is in here on the assumption it is occasional. If
+              it turns out to be daily, lift that one item back onto the
+              surface next to "+ New project" — a two-line change. */}
+          <Popover
+            open={actionsMenu}
+            onOpenChange={setActionsMenu}
+            trigger={
+              <button
+                type="button"
+                className="btn small secondary board-dots-btn"
+                aria-haspopup="menu"
+                aria-label="Board actions"
+                title="Ask the board · Paste from Slack · Import · Export · Run SOW Bot · Automations · Permissions"
+              >
+                ···
+              </button>
+            }
           >
-            💬 Ask the board
-          </button>
-          <button
-            type="button"
-            className="btn small secondary"
-            onClick={() => setAutoOpen(true)}
-            title="Everything the board does on its own — and write your own rules"
-          >
-            ⚡ Automations
-          </button>
-          {isAdmin && (
-            <button
-              type="button"
-              className="btn small secondary"
-              onClick={() => setPermsOpen(true)}
-              title="Who may edit each column, and who it is hidden from"
-            >
-              🔒 Permissions
-            </button>
-          )}
-          <button
-            type="button"
-            className="btn small secondary"
-            onClick={() => setSlackOpen(true)}
-            title="Paste the designers' Slack requests — matched to their projects, shown when work starts, required resolved before Done"
-          >
-            📥 Paste from Slack
-          </button>
-          <button
-            type="button"
-            className="btn small secondary"
-            onClick={() => setImportOpen(true)}
-            title="Paste a Scope of Work Assignments report and add whatever is missing"
-          >
-            Import from Salesforce
-          </button>
-          {/* Run SOW Bot on demand (Aboud / SOW Bot, 2026-11-27) — "whenever
-              we import new projects from Salesforce I can ask u to run the
-              analysis." No selection needed: an empty projectIds list is SOW
-              Bot's own "every in-scope project that doesn't have a note
-              yet." Hidden while rows are selected — the bulk-selection bar's
-              own "Run SOW Bot" takes over then, so there is never one
-              ambiguous label meaning two different scopes at once. Also
-              hidden for anyone not signed in (SOW Bot's own ask) — the
-              server enforces this too, this just keeps a logged-out viewer
-              from seeing a button they cannot use. */}
-          {picked.length === 0 && meUsername.trim() !== '' && (
-            <button
-              type="button"
-              className="btn small secondary"
-              onClick={() => runSowBotFor([])}
-              disabled={sowBotBusy}
-              aria-busy={sowBotBusy}
-              title="Ask SOW Bot to write notes now for every in-scope project that doesn't have one yet"
-            >
-              <SowBotAvatar thinking={sowBotBusy} />
-              {sowBotBusy ? 'Running…' : 'Run SOW Bot'}
-            </button>
-          )}
-          {/* Export the whole board (Aboud 2026-11-17) — for daily assignment
-              and stuck-project checks. Honours the archived filter, so what
-              downloads is what is on screen. */}
-          <button
-            type="button"
-            className="btn small secondary"
-            onClick={() => setExportOpen(true)}
-            title="Download every project as .csv or .xlsx"
-          >
-            Export board
-          </button>
+            <div className="board-menu" role="menu">
+              <div className="board-menu-group">Find</div>
+              <button
+                type="button"
+                role="menuitem"
+                className="board-menu-item"
+                onClick={() => {
+                  setActionsMenu(false);
+                  setAskOpen(true);
+                }}
+              >
+                <span className="ico" aria-hidden="true">
+                  💬
+                </span>
+                Ask the board
+              </button>
+
+              <div className="board-menu-group">Data</div>
+              <button
+                type="button"
+                role="menuitem"
+                className="board-menu-item"
+                onClick={() => {
+                  setActionsMenu(false);
+                  setSlackOpen(true);
+                }}
+              >
+                <span className="ico" aria-hidden="true">
+                  📥
+                </span>
+                Paste from Slack
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="board-menu-item"
+                onClick={() => {
+                  setActionsMenu(false);
+                  setImportOpen(true);
+                }}
+              >
+                <span className="ico" aria-hidden="true">
+                  ☁️
+                </span>
+                Import from Salesforce
+              </button>
+              {/* Honours the archived filter, so what downloads is what is on
+                  screen (Aboud 2026-11-17). */}
+              <button
+                type="button"
+                role="menuitem"
+                className="board-menu-item"
+                onClick={() => {
+                  setActionsMenu(false);
+                  setExportOpen(true);
+                }}
+              >
+                <span className="ico" aria-hidden="true">
+                  ⬇️
+                </span>
+                Export board
+              </button>
+
+              <div className="board-menu-group">Automation</div>
+              {/* No selection needed: an empty projectIds list is SOW Bot's own
+                  "every in-scope project that doesn't have a note yet."
+                  Hidden while rows are selected — the bulk-selection bar's own
+                  "Run SOW Bot" takes over then, so one label never means two
+                  scopes at once. Hidden for anyone not signed in (SOW Bot's
+                  own ask); the server enforces that too. */}
+              {picked.length === 0 && meUsername.trim() !== '' && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="board-menu-item"
+                  /* The ONLY item that does not close the menu. SOW Bot
+                     asked for a visible in-flight state and a 60s cooldown
+                     ("each click starts a full Slack sweep"); closing the menu
+                     would throw both away and leave a toast as the only
+                     feedback. The guard in runSowBotFor still blocks a second
+                     run either way — this keeps it VISIBLE, not just safe. */
+                  onClick={() => void runSowBotFor([])}
+                  disabled={sowBotBusy}
+                  aria-busy={sowBotBusy}
+                >
+                  {/* SOW Bot's own avatar IS its icon (Aboud 2026-12-01) —
+                      and it already carries the thinking state, so the icon
+                      slot doubles as the in-flight indicator. */}
+                  <span className="ico">
+                    <SowBotAvatar thinking={sowBotBusy} />
+                  </span>
+                  {sowBotBusy ? 'Running…' : 'Run SOW Bot'}
+                </button>
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                className="board-menu-item"
+                onClick={() => {
+                  setActionsMenu(false);
+                  setAutoOpen(true);
+                }}
+              >
+                <span className="ico" aria-hidden="true">
+                  ⚡
+                </span>
+                Automations
+              </button>
+
+              {isAdmin && (
+                <>
+                  <div className="board-menu-group">Setup</div>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="board-menu-item"
+                    onClick={() => {
+                      setActionsMenu(false);
+                      setPermsOpen(true);
+                    }}
+                  >
+                    <span className="ico" aria-hidden="true">
+                      🔒
+                    </span>
+                    Permissions
+                  </button>
+                </>
+              )}
+            </div>
+          </Popover>
           <Popover
             open={columnsMenu}
             onOpenChange={setColumnsMenu}

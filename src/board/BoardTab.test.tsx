@@ -11,6 +11,22 @@ import type { PostRecord } from '../types';
 import type { BoardLabel, BoardProject, BoardState } from './types';
 import BoardTab from './BoardTab';
 
+/**
+ * The toolbar's eight action buttons moved behind one ··· menu (Aboud
+ * 2026-12-01). Tests that used to click an action directly now open the menu
+ * first. Written as a helper rather than inlined at ~15 call sites so the next
+ * toolbar change is one edit, not fifteen.
+ */
+function openBoardMenu(): void {
+  fireEvent.click(screen.getByRole('button', { name: 'Board actions' }));
+}
+/** Open the ··· menu and click one of its items. */
+function clickAction(name: RegExp | string): void {
+  openBoardMenu();
+  fireEvent.click(screen.getByRole('menuitem', { name }));
+}
+
+
 // "Run SOW Bot" (Aboud / SOW Bot, 2026-11-27) calls the real network — mock
 // the thin client wrapper, not the Netlify function it talks to (that's
 // covered server-side in netlify/functions/lib/run-sow-bot.test.ts).
@@ -567,7 +583,7 @@ describe('BoardTab — Tier 1', () => {
 
   it('Paste from Slack matches a message to its row and shows the amber chip', () => {
     render(<Harness initial={withRows()} />);
-    fireEvent.click(screen.getByRole('button', { name: /Paste from Slack/ }));
+    clickAction(/Paste from Slack/);
     fireEvent.change(screen.getByLabelText('Pasted Slack messages'), {
       target: { value: 'for Martha Thompson please special order the Cu SER wires' },
     });
@@ -582,7 +598,7 @@ describe('BoardTab — Tier 1', () => {
 
   it('an unmatched message parks in the inbox instead of guessing', () => {
     render(<Harness initial={withRows()} />);
-    fireEvent.click(screen.getByRole('button', { name: /Paste from Slack/ }));
+    clickAction(/Paste from Slack/);
     fireEvent.change(screen.getByLabelText('Pasted Slack messages'), {
       target: { value: 'please call me before starting the Maria M Acevedo job' },
     });
@@ -625,7 +641,7 @@ describe('BoardTab — Tier 1', () => {
 
   it('the picker searches by name from the first letters (Aboud 2026-11-15)', () => {
     render(<Harness initial={withRows()} />);
-    fireEvent.click(screen.getByRole('button', { name: /Paste from Slack/ }));
+    clickAction(/Paste from Slack/);
     fireEvent.change(screen.getByLabelText('Pasted Slack messages'), {
       target: { value: 'please order the extra mounting rails for this one' },
     });
@@ -743,7 +759,7 @@ describe('BoardTab — Tier 1', () => {
   );
 
   function openImport() {
-    fireEvent.click(screen.getByRole('button', { name: /Import from Salesforce/ }));
+    clickAction(/Import from Salesforce/);
     fireEvent.change(screen.getByLabelText('Salesforce report'), { target: { value: SCHEDULED_REPORT } });
     fireEvent.click(screen.getByRole('button', { name: /^Import 4$/ }));
   }
@@ -796,7 +812,7 @@ describe('BoardTab — Tier 1', () => {
     render(<Harness initial={emptyBoard()} />);
     openImport();
 
-    fireEvent.click(screen.getByRole('button', { name: /Import from Salesforce/ }));
+    clickAction(/Import from Salesforce/);
     fireEvent.change(screen.getByLabelText('Salesforce report'), { target: { value: SCHEDULED_REPORT } });
     expect((screen.getByRole('button', { name: /^Import$/ }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText(/matches the board already/)).toBeTruthy();
@@ -817,7 +833,7 @@ describe('BoardTab — Tier 1', () => {
         isDefault: false, isDone: false, isSystem: false, archived: false, updatedAt: '2026-10-10T00:00:00.000Z' },
     ];
     render(<Harness initial={board} />);
-    fireEvent.click(screen.getByRole('button', { name: /Import from Salesforce/ }));
+    clickAction(/Import from Salesforce/);
     fireEvent.change(screen.getByLabelText('Salesforce report'), {
       target: { value: readFileSync(resolve('src/lib/__fixtures__/sf-report-design-cancel-hold.txt'), 'utf8') },
     });
@@ -1451,7 +1467,7 @@ describe('BoardTab — Salesforce notes import (Aboud 2026-10-21)', () => {
   }
 
   async function loadExport() {
-    fireEvent.click(screen.getByRole('button', { name: /Import from Salesforce/ }));
+    clickAction(/Import from Salesforce/);
     const file = new File([XLSX], 'Scope of Work Assignments - Design.xlsx', {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     });
@@ -1970,8 +1986,12 @@ describe('"Run SOW Bot" toolbar button (Aboud / SOW Bot, 2026-11-27)', () => {
 
   it('with nothing selected, sends an empty projectIds list — "every project without a note yet"', async () => {
     render(<Harness />);
+    // Open the menu OUTSIDE act(): the panel renders through a portal, and a
+    // click plus a query inside the same act block looks for the item before
+    // React has flushed it.
+    openBoardMenu();
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Run SOW Bot' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Run SOW Bot' }));
     });
     expect(runSowBotMock).toHaveBeenCalledWith([], 'Aboud Yousef');
     expect(toasts.at(-1)!.text).toBe('Queued, notes in a few minutes.');
@@ -1980,8 +2000,12 @@ describe('"Run SOW Bot" toolbar button (Aboud / SOW Bot, 2026-11-27)', () => {
   it('mentions skipped ids in the toast when the server dropped any as ineligible', async () => {
     runSowBotMock.mockResolvedValue({ requestId: 'r1', accepted: ['p1'], skipped: [{ id: 'p2', reason: 'Completed' }] });
     render(<Harness />);
+    // Open the menu OUTSIDE act(): the panel renders through a portal, and a
+    // click plus a query inside the same act block looks for the item before
+    // React has flushed it.
+    openBoardMenu();
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Run SOW Bot' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Run SOW Bot' }));
     });
     expect(toasts.at(-1)!.text).toBe('Queued, notes in a few minutes. (1 skipped — not eligible.)');
   });
@@ -1990,8 +2014,11 @@ describe('"Run SOW Bot" toolbar button (Aboud / SOW Bot, 2026-11-27)', () => {
     let resolveRun: (v: RunSowBotResult) => void = () => {};
     runSowBotMock.mockReturnValue(new Promise((resolve) => (resolveRun = resolve)));
     render(<Harness />);
-    const button = screen.getByRole('button', { name: 'Run SOW Bot' }) as HTMLButtonElement;
+    openBoardMenu();
+    const button = screen.getByRole('menuitem', { name: 'Run SOW Bot' }) as HTMLButtonElement;
     fireEvent.click(button);
+    // The menu deliberately stays open for this one item, so the in-flight
+    // state SOW Bot asked for is still on screen rather than dismissed.
     expect(button.disabled).toBe(true);
     await act(async () => {
       resolveRun({ requestId: 'r1', accepted: [], skipped: [] });
@@ -2001,8 +2028,12 @@ describe('"Run SOW Bot" toolbar button (Aboud / SOW Bot, 2026-11-27)', () => {
   it('shows an error toast, not a crash, when SOW Bot cannot be reached', async () => {
     runSowBotMock.mockRejectedValue({ status: 502, message: 'Could not reach SOW Bot' });
     render(<Harness />);
+    // Open the menu OUTSIDE act(): the panel renders through a portal, and a
+    // click plus a query inside the same act block looks for the item before
+    // React has flushed it.
+    openBoardMenu();
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Run SOW Bot' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Run SOW Bot' }));
     });
     expect(toasts.at(-1)!.text).toBe('Could not reach SOW Bot');
   });
@@ -2011,7 +2042,8 @@ describe('"Run SOW Bot" toolbar button (Aboud / SOW Bot, 2026-11-27)', () => {
     vi.useFakeTimers();
     try {
       render(<Harness />);
-      const button = screen.getByRole('button', { name: 'Run SOW Bot' }) as HTMLButtonElement;
+      openBoardMenu();
+      const button = screen.getByRole('menuitem', { name: 'Run SOW Bot' }) as HTMLButtonElement;
       await act(async () => {
         fireEvent.click(button);
       });
@@ -2031,7 +2063,8 @@ describe('"Run SOW Bot" toolbar button (Aboud / SOW Bot, 2026-11-27)', () => {
 
   it('is hidden entirely for a signed-out viewer (empty meUsername)', () => {
     render(<Harness meUsername="" />);
-    expect(screen.queryByRole('button', { name: 'Run SOW Bot' })).toBeNull();
+    openBoardMenu();
+    expect(screen.queryByRole('menuitem', { name: 'Run SOW Bot' })).toBeNull();
   });
 });
 

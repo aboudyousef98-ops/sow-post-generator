@@ -72,7 +72,12 @@ const boardWith = (automations: AutomationRule[] = []): BoardState => {
   return b;
 };
 
-const openPanel = () => fireEvent.click(screen.getByRole('button', { name: /Automations/ }));
+// Automations moved into the toolbar's ··· menu (Aboud 2026-12-01), so the
+// panel is now two clicks from the board, not one.
+const openPanel = () => {
+  fireEvent.click(screen.getByRole('button', { name: 'Board actions' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: /Automations/ }));
+};
 const panel = () => screen.getByRole('heading', { name: 'Automations' }).closest('.modal') as HTMLElement;
 
 beforeEach(() => {

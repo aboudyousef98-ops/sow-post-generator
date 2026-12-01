@@ -2788,6 +2788,41 @@ tr:hover .board-label-cell.empty {
   max-height: 300px;
   overflow: auto;
 }
+/* Group label inside a board menu (2026-12-01). The ··· actions menu holds
+   four different kinds of thing; without a label it is just a list of eight
+   where "Export board" and "Import from Salesforce" sit adjacent again, which
+   is the adjacency the menu existed to break. */
+/* One fixed icon slot per menu item, so labels start at the same x whatever
+   the glyph's natural width. Also the reason Run SOW Bot can use the real
+   avatar without shoving its label out of line with the others.
+   ⚠ These are emoji, matching what the toolbar already used. Emoji render
+   differently per OS and are the house rule's own anti-pattern (SVG icons,
+   not emoji) — worth one pass to replace all of them together, rather than
+   mixing two icon languages in one menu now. */
+.board-menu-item .ico {
+  flex: 0 0 auto;
+  inline-size: 18px;
+  display: inline-grid;
+  place-items: center;
+  font-size: 13px;
+  line-height: 1;
+}
+.board-menu-group {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  color: var(--dyn-muted);
+  padding: 8px 10px 3px;
+}
+.board-menu-group:first-child {
+  padding-top: 4px;
+}
+/* The trigger reads as a control, not as three stray dots. */
+.board-dots-btn {
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
 .board-menu-item {
   display: flex;
   align-items: center;
