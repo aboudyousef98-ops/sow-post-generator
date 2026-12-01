@@ -30,6 +30,7 @@ import {
   coordinatorLoads,
   findSimilar,
   installFeedbackOf,
+  isIsoDate,
   labelName,
   linkFromRecords,
   resolveLabelName,
@@ -120,10 +121,15 @@ function canEdit(board: BoardBlob, columnKey: string, username: string, isAdmin:
   return rule.editors.includes(username);
 }
 
+// MUST mirror PATCH_COLUMN in src/board/BoardTab.tsx — a field the browser
+// scopes but this map omits is a field a MEMBER token can write past a
+// restriction a human in the same role is held to. `designedDate` added
+// 2026-12-01 alongside its new PATCH support, for exactly that reason.
 const FIELD_COLUMN: Record<string, string> = {
   statusId: 'status',
   preDesignStatusId: 'predesignStatus',
   coordinator: 'coordinator',
+  designedDate: 'designedDate',
   rating: 'rating',
 };
 // `redesign`/`redesignNote`/`redesignSource` (Aboud 2026-11-29) have no entry
@@ -261,6 +267,11 @@ export default async (req: Request): Promise<Response> => {
     if (seg.length === 1 && seg[0] === 'projects' && method === 'POST') {
       return await createProject(store, req, who);
     }
+    // GET /projects?ids=a,b,c — the batch read. Distinct from GET /board,
+    // which returns light rows for everything.
+    if (seg.length === 1 && seg[0] === 'projects' && method === 'GET') {
+      return await getProjects(store, url);
+    }
     // PATCH /projects/:id
     if (seg.length === 2 && seg[0] === 'projects' && method === 'PATCH') {
       return await patchProject(store, req, seg[1], who);
@@ -327,35 +338,101 @@ async function getBoard(store: Store, url: URL): Promise<Response> {
   return jsonResponse(200, { projects: rows }, undefined);
 }
 
-// ---- GET /projects/:id ------------------------------------------------------
+// ---- GET /projects/:id and GET /projects?ids= -------------------------------
+
+type Records = Parameters<typeof linkFromRecords>[0];
+
+/**
+ * The full per-project payload. ONE builder, shared by the single-project
+ * route and the batch route below, so the two can never answer differently
+ * for the same project — the batch endpoint exists purely to save round
+ * trips, not to be a second, subtly different view.
+ */
+function projectPayload(
+  p: Project,
+  board: BoardBlob,
+  records: Records,
+  labels: Label[],
+  activity: Activity[],
+  loads: ReturnType<typeof coordinatorLoads>,
+  now: string,
+) {
+  return {
+    project: serializeRow(p, labels, activity, linkFromRecords(records, p.id), now, loads.get((p.coordinator ?? '').trim())),
+    // Full object, the per-project routes only — read-only, never part of any
+    // PATCH surface (SOW Bot's own request; humans write this exclusively
+    // through Compose).
+    installFeedback: installFeedbackOf(records, p.id),
+    // Full array, the per-project routes only — same "light row, full object
+    // on request" rule as installFeedback above.
+    redesignHistory: p.redesignHistory ?? [],
+    updates: (board.updates ?? []).filter((u) => (u as { projectId?: string }).projectId === p.id),
+    activity: activity.filter((a) => a.projectId === p.id),
+  };
+}
 
 async function getProject(store: Store, id: string): Promise<Response> {
   const board = await readBoard(store);
   const p = (board.projects as unknown as Project[]).find((x) => x.id === id);
   if (!p) return err(404, 'no such project');
-  const records = ((await store.get('records', { type: 'json' })) as Parameters<typeof linkFromRecords>[0] | null) ?? [];
+  const records = ((await store.get('records', { type: 'json' })) as Records | null) ?? [];
   const labels = board.labels as unknown as Label[];
   const activity = board.activity as unknown as Activity[];
   const now = new Date().toISOString();
-  const updates = (board.updates ?? []).filter((u) => (u as { projectId?: string }).projectId === id);
-  const acts = activity.filter((a) => a.projectId === id);
   const loads = coordinatorLoads(board.projects as unknown as Project[], labels);
-  return jsonResponse(
-    200,
-    {
-      project: serializeRow(p, labels, activity, linkFromRecords(records, id), now, loads.get((p.coordinator ?? '').trim())),
-      // Full object, this one-project endpoint only — read-only, never part
-      // of any PATCH surface (SOW Bot's own request; humans write this
-      // exclusively through Compose).
-      installFeedback: installFeedbackOf(records, id),
-      // Full array, this one-project endpoint only — same "light row, full
-      // object on request" rule as installFeedback above.
-      redesignHistory: p.redesignHistory ?? [],
-      updates,
-      activity: acts,
-    },
-    undefined,
-  );
+  return jsonResponse(200, projectPayload(p, board, records, labels, activity, loads, now), undefined);
+}
+
+// How many projects one batch read may ask for (SOW Bot's real figure is 61).
+// A cap, not a page size: over it is a 400, never a silent truncation that
+// reads as "those projects don't exist".
+const MAX_BATCH_IDS = 100;
+
+/**
+ * GET /projects?ids=a,b,c (SOW Bot, 2026-12-01) — the same payload as
+ * `GET /projects/:id`, for many projects, reading the board and records blobs
+ * ONCE instead of once per project. That single read is the whole win; 61
+ * sequential calls re-read a 1.2 MB board 61 times.
+ *
+ * Not a replacement for `GET /board`: that already returns every light row in
+ * one call. Reach for this only when the per-project extras (updates,
+ * activity, install feedback, redesign history) are actually needed.
+ */
+async function getProjects(store: Store, url: URL): Promise<Response> {
+  const raw = url.searchParams.get('ids');
+  if (!raw || !raw.trim()) return err(400, 'ids required — a comma-separated list of project ids');
+  // De-duped, because asking for the same id twice should not bill twice or
+  // return it twice.
+  const ids = [...new Set(raw.split(',').map((s) => s.trim()).filter(Boolean))];
+  if (ids.length === 0) return err(400, 'ids required — a comma-separated list of project ids');
+  if (ids.length > MAX_BATCH_IDS) {
+    return err(400, `too many ids (${ids.length}) — the cap is ${MAX_BATCH_IDS} per call, split the request`);
+  }
+
+  const board = await readBoard(store);
+  const records = ((await store.get('records', { type: 'json' })) as Records | null) ?? [];
+  const labels = board.labels as unknown as Label[];
+  const activity = board.activity as unknown as Activity[];
+  const projects = board.projects as unknown as Project[];
+  const now = new Date().toISOString();
+  const loads = coordinatorLoads(projects, labels);
+
+  const byId = new Map(projects.map((p) => [p.id, p]));
+  const found: ReturnType<typeof projectPayload>[] = [];
+  const notFound: string[] = [];
+  // Caller order is preserved, so a client can zip the results back against
+  // the list it sent without matching on id.
+  for (const id of ids) {
+    const p = byId.get(id);
+    if (!p) {
+      notFound.push(id);
+      continue;
+    }
+    found.push(projectPayload(p, board, records, labels, activity, loads, now));
+  }
+  // An unknown id is reported, never a 404 for the whole call — one dead id
+  // out of 61 must not cost the other 60.
+  return jsonResponse(200, { projects: found, notFound }, undefined);
 }
 
 // ---- GET /match-report ------------------------------------------------------
@@ -376,10 +453,24 @@ async function getChanges(store: Store, url: URL): Promise<Response> {
   const projectId = url.searchParams.get('projectId');
   const batchId = url.searchParams.get('batchId');
   const since = url.searchParams.get('since');
+  // `actor` and `action` added 2026-12-01 (SOW Bot): without them, finding
+  // "every project I created since the run started" meant pulling the whole
+  // capped 5,000-entry log and filtering client-side. `action` takes a
+  // comma-separated list so one call can ask for several kinds at once.
+  const actor = url.searchParams.get('actor');
+  const actions = (url.searchParams.get('action') ?? '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
   const changes = (board.activity as unknown as Activity[])
     .filter((a) => (projectId ? a.projectId === projectId : true))
     .filter((a) => (batchId ? a.batchId === batchId : true))
-    .filter((a) => (since ? a.at >= since : true));
+    .filter((a) => (since ? a.at >= since : true))
+    // Case-insensitive exact match, same rule as `?status=`/`?coordinator=`
+    // on GET /board — actors are display names ("SOW Bot - Aboud"), which
+    // nobody wants to case-match by hand.
+    .filter((a) => (actor ? (a.actor ?? '').toLowerCase() === actor.trim().toLowerCase() : true))
+    .filter((a) => (actions.length ? actions.includes((a.action ?? '').toLowerCase()) : true));
   return jsonResponse(200, { changes }, undefined);
 }
 
@@ -421,6 +512,15 @@ async function createProject(store: Store, req: Request, who: BotIdentity): Prom
     preDesignStatusId = defaultPredesignId(labels); // mirror withPredesignDefault
   }
 
+  // Design completion date (SOW Bot, 2026-12-01). Strict `YYYY-MM-DD` — the
+  // board stores nothing else in this field, and a loose value would poison
+  // its date-range filter and its sort-as-text ordering.
+  let designedDate: string | null = null;
+  if (typeof body.designedDate === 'string' && body.designedDate.trim()) {
+    if (!isIsoDate(body.designedDate.trim())) return err(400, 'designedDate must be a calendar date in YYYY-MM-DD form');
+    designedDate = body.designedDate.trim();
+  }
+
   const now = new Date().toISOString();
   const batchId = uuid();
   const project: Project = {
@@ -430,7 +530,7 @@ async function createProject(store: Store, req: Request, who: BotIdentity): Prom
     statusId,
     phaseId: null,
     preDesignStatusId,
-    designedDate: null,
+    designedDate,
     rating: null,
     position: Date.parse(now),
     ...(typeof body.sourceUrl === 'string' ? { sourceUrl: body.sourceUrl } : {}),
@@ -495,6 +595,13 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
     patch.rating = body.stars;
   }
   if (body.stars === null) patch.rating = null;
+  if (typeof body.designedDate === 'string') {
+    if (!isIsoDate(body.designedDate.trim())) return err(400, 'designedDate must be a calendar date in YYYY-MM-DD form');
+    patch.designedDate = body.designedDate.trim();
+  }
+  // null CLEARS it — and `null`, not `undefined`, because the board's own
+  // type is `string | null` and its date picker writes null to clear.
+  if (body.designedDate === null) patch.designedDate = null;
   if (typeof body.redesign === 'string') {
     if (body.redesign !== 'confirmed' && body.redesign !== 'possible') {
       return err(400, 'redesign must be "confirmed" or "possible"');

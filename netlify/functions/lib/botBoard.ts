@@ -111,6 +111,19 @@ const PREDESIGN_NAMES = new Set(['pre-design', 'predesign', 'pre design']);
 
 const norm = (s: string) => s.trim().toLowerCase();
 
+/**
+ * Strict `YYYY-MM-DD`, the ONLY shape `BoardProject.designedDate` may hold
+ * ("parse with lib/dates only" — src/board/types.ts). Rejects a real-looking
+ * but impossible date: `2026-02-31` passes the regex and must not pass this,
+ * or the board's date-range filter and chronological sort inherit a value
+ * that no date picker could ever have produced.
+ */
+export function isIsoDate(s: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const d = new Date(`${s}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+}
+
 export function labelById(labels: Label[], id: string | null | undefined): Label | undefined {
   return id ? labels.find((l) => l.id === id) : undefined;
 }
@@ -371,6 +384,13 @@ export interface BoardRow {
   preDesignStatus: string | null;
   stars: number | null;
   coordinator: string;
+  /**
+   * Design completion date, `YYYY-MM-DD` or null (SOW Bot, 2026-12-01). The
+   * board has had this column all along; it was simply never serialized onto
+   * an API row, so until now the bot could neither read nor write it.
+   * Distinct from `installDate`, which is joined read-only from Compose.
+   */
+  designedDate: string | null;
   installDate: string | null;
   jurisdiction: string | null;
   utility: string | null;
@@ -430,6 +450,7 @@ export function serializeRow(
     preDesignStatus: labelName(labels, p.preDesignStatusId),
     stars: (p.rating as number | null | undefined) ?? null,
     coordinator: p.coordinator ?? '',
+    designedDate: (p.designedDate as string | null | undefined) ?? null,
     installDate: link.installDate,
     jurisdiction: link.jurisdiction ?? null,
     utility: link.utility ?? null,

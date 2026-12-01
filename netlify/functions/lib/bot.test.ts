@@ -546,6 +546,173 @@ describe('PATCH /projects/:id — Redesign refinement (2026-11-30)', () => {
   });
 });
 
+// SOW Bot's pre-deploy asks (2026-12-01).
+describe('designedDate on create and PATCH', () => {
+  it('POST /projects stores it and returns it on the row', async () => {
+    const res = await post('/projects', { name: 'Dated On Create', designedDate: '2026-12-04' });
+    expect(res.status).toBe(201);
+    expect((await res.json()).project.designedDate).toBe('2026-12-04');
+    const board = await readBoard();
+    expect(board.projects.find((p) => p.name === 'Dated On Create')!.designedDate).toBe('2026-12-04');
+  });
+
+  it('sourceUrl and requestedBy already worked, and still do — pinned so nobody "adds" them twice', async () => {
+    const res = await post('/projects', {
+      name: 'Linked Row',
+      sourceUrl: 'https://solrite.lightning.force.com/lightning/r/Opportunity/006XX/view',
+      requestedBy: 'daily-sync',
+    });
+    const { project } = await res.json();
+    expect(project.sourceUrl).toBe('https://solrite.lightning.force.com/lightning/r/Opportunity/006XX/view');
+    expect(project.requestedBy).toBe('daily-sync');
+  });
+
+  it('PATCH sets it, logs it under its own field, and null clears it', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      const set = await patch('/projects/p1', { designedDate: '2026-12-04' });
+      expect(set.status).toBe(200);
+      expect((await set.json()).project.designedDate).toBe('2026-12-04');
+      const board = await readBoard();
+      const entry = board.activity.find((a) => a.action === 'update')!;
+      expect(entry.changes).toHaveProperty('designedDate');
+
+      tick(2);
+      const cleared = await patch('/projects/p1', { designedDate: null });
+      expect((await cleared.json()).project.designedDate).toBeNull();
+    });
+  });
+
+  it('400s on anything that is not a real calendar date in YYYY-MM-DD', async () => {
+    for (const bad of ['12/04/2026', '2026-12-4', 'next Tuesday', '2026-02-31', '2026-13-01', '']) {
+      const res = await patch('/projects/p1', { designedDate: bad });
+      expect(res.status, `expected 400 for ${JSON.stringify(bad)}`).toBe(400);
+    }
+    expect((await post('/projects', { name: 'Bad Date', designedDate: '31-12-2026' })).status).toBe(400);
+  });
+
+  it('GET /board carries designedDate, null when unset', async () => {
+    const row = (await (await get('/board')).json()).projects.find((r: { id: string }) => r.id === 'p1');
+    expect(row.designedDate).toBeNull();
+  });
+
+  it('a reverted designedDate goes back to its old value', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      await patch('/projects/p1', { designedDate: '2026-12-04' });
+      tick(2);
+      const { batchId } = await (await patch('/projects/p1', { designedDate: '2026-12-09' })).json();
+      tick(3);
+      await post(`/changes/${batchId}/revert`, {});
+      const board = await readBoard();
+      expect(board.projects.find((p) => p.id === 'p1')!.designedDate).toBe('2026-12-04');
+    });
+  });
+
+  it('is permission-scoped like the board scopes it — a restricted column refuses a member token', async () => {
+    const board = await readBoard();
+    board.activity = [];
+    (board as Record<string, unknown>).columnPerms = [
+      { id: 'designedDate', columnKey: 'designedDate', editors: ['aboudyousef'], updatedAt: NOW, updatedBy: 'aboudyousef' },
+    ];
+    await store.setJSON('board', board);
+    // HUMAN_TOKEN is orajab, a member, not in `editors`.
+    const res = await patch('/projects/p1', { designedDate: '2026-12-04' }, HUMAN_TOKEN);
+    expect(res.status).toBe(403);
+    expect((await res.json()).error).toContain('designedDate');
+  });
+});
+
+describe('GET /changes — actor and action filters', () => {
+  beforeEach(async () => {
+    const board = await readBoard();
+    board.activity = [
+      { id: 'a1', projectId: 'p1', actor: 'SOW Bot - Aboud', action: 'create', batchId: 'b1', source: 'api', at: '2026-12-01T09:00:00.000Z' },
+      { id: 'a2', projectId: 'p1', actor: 'Omar Rajab', action: 'update', batchId: 'b2', at: '2026-12-01T10:00:00.000Z' },
+      { id: 'a3', projectId: 'p2', actor: 'SOW Bot - Aboud', action: 'archive', batchId: 'b3', source: 'api', at: '2026-12-01T11:00:00.000Z' },
+      { id: 'a4', projectId: 'p2', actor: 'SOW Bot - Aboud', action: 'update-post', batchId: 'b4', source: 'api', at: '2026-11-01T11:00:00.000Z' },
+    ];
+    await store.setJSON('board', board);
+  });
+
+  const ids = async (qs: string) => (await (await get(`/changes${qs}`)).json()).changes.map((c: { id: string }) => c.id).sort();
+
+  it('filters by actor, case-insensitively', async () => {
+    expect(await ids('?actor=SOW%20Bot%20-%20Aboud')).toEqual(['a1', 'a3', 'a4']);
+    expect(await ids('?actor=sow%20bot%20-%20aboud')).toEqual(['a1', 'a3', 'a4']);
+    expect(await ids('?actor=Omar%20Rajab')).toEqual(['a2']);
+    expect(await ids('?actor=Nobody')).toEqual([]);
+  });
+
+  it('filters by action, and by a comma-separated list of actions', async () => {
+    expect(await ids('?action=create')).toEqual(['a1']);
+    expect(await ids('?action=create,archive')).toEqual(['a1', 'a3']);
+    expect(await ids('?action=CREATE')).toEqual(['a1']);
+  });
+
+  it('composes with since and projectId — the whole cleanup in one call', async () => {
+    expect(await ids('?actor=SOW%20Bot%20-%20Aboud&action=create,archive&since=2026-12-01T00:00:00.000Z')).toEqual(['a1', 'a3']);
+    expect(await ids('?actor=SOW%20Bot%20-%20Aboud&projectId=p2')).toEqual(['a3', 'a4']);
+  });
+
+  it('no filters still returns everything — unchanged behaviour', async () => {
+    expect(await ids('')).toEqual(['a1', 'a2', 'a3', 'a4']);
+  });
+});
+
+describe('GET /projects?ids= — batch read', () => {
+  it('returns the same payload as the single route, in the order asked', async () => {
+    await seedBotProject('pz1');
+    await seedBotProject('pz2');
+    const res = await get('/projects?ids=pz2,p1,pz1');
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.projects.map((e: { project: { id: string } }) => e.project.id)).toEqual(['pz2', 'p1', 'pz1']);
+    expect(json.notFound).toEqual([]);
+
+    // Byte-for-byte the same object the one-project route builds.
+    const single = await (await get('/projects/p1')).json();
+    const fromBatch = json.projects.find((e: { project: { id: string } }) => e.project.id === 'p1');
+    expect(fromBatch).toEqual(single);
+  });
+
+  it('carries the per-project extras, not just the light row', async () => {
+    await post('/projects/p1/updates', { text: 'batch read me' });
+    const json = await (await get('/projects?ids=p1')).json();
+    const entry = json.projects[0];
+    expect(entry).toHaveProperty('installFeedback');
+    expect(entry).toHaveProperty('redesignHistory');
+    expect(entry.updates.some((u: { text: string }) => u.text === 'batch read me')).toBe(true);
+    expect(Array.isArray(entry.activity)).toBe(true);
+  });
+
+  it('reports unknown ids instead of 404ing the whole call', async () => {
+    const json = await (await get('/projects?ids=p1,ghost,also-ghost')).json();
+    expect(json.projects).toHaveLength(1);
+    expect(json.notFound).toEqual(['ghost', 'also-ghost']);
+  });
+
+  it('de-dupes repeated ids', async () => {
+    const json = await (await get('/projects?ids=p1,p1,p1')).json();
+    expect(json.projects).toHaveLength(1);
+  });
+
+  it('400s on a missing ids param, and on more than the 100-id cap — never truncates silently', async () => {
+    expect((await get('/projects')).status).toBe(400);
+    expect((await get('/projects?ids=')).status).toBe(400);
+    expect((await get('/projects?ids=,,,')).status).toBe(400);
+    const tooMany = Array.from({ length: 101 }, (_, i) => `id-${i}`).join(',');
+    const res = await get(`/projects?ids=${tooMany}`);
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toContain('101');
+  });
+
+  it('does not shadow the single-project route or POST /projects', async () => {
+    expect((await get('/projects/p1')).status).toBe(200);
+    expect((await post('/projects', { name: 'Still Creates Fine' })).status).toBe(201);
+  });
+});
+
 // DELETE /projects/:id (Aboud 2026-11-30) — the bot taking back a project it
 // created. The whole value of this route is in what it REFUSES, so the
 // refusals carry more tests than the happy path.

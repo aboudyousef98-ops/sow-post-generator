@@ -143,6 +143,7 @@ const html = `<!DOCTYPE html>
     <ul>
       <li><a href="#get-board">GET /board</a></li>
       <li><a href="#get-project">GET /projects/:id</a></li>
+      <li><a href="#get-projects">GET /projects?ids=</a></li>
       <li><a href="#get-requirements">GET /requirements</a></li>
       <li><a href="#get-matchreport">GET /match-report</a></li>
       <li><a href="#post-projects">POST /projects</a></li>
@@ -181,6 +182,7 @@ const html = `<!DOCTYPE html>
       "preDesignStatus": null,
       "stars": 3,
       "coordinator": "jsmith",
+      "designedDate": "2026-11-28",
       "installDate": "2026-12-01",
       "jurisdiction": "Harris County",
       "utility": "CenterPoint",
@@ -260,6 +262,49 @@ const html = `<!DOCTYPE html>
     </p>
   </div>
 
+  <h2 id="get-projects">Get many projects at once</h2>
+  <div class="ep">
+    <p><span class="method m-get">GET</span><span class="path">/api/bot/v1/projects?ids=p_1,p_2,p_3</span></p>
+    <p>
+      The <strong>same payload</strong> as <a href="#get-project">GET /projects/:id</a>, for a list
+      of projects, in one request. Results come back in the order you asked for them, so you can zip
+      them against your own list without matching on id.
+    </p>
+    <div class="note">
+      <strong>Only reach for this when you need the per-project extras</strong> &mdash; updates,
+      activity, install feedback, redesign history. If the board row is enough,
+      <a href="#get-board">GET /board</a> already returns every live row in a single call and is far
+      smaller.
+    </div>
+    <h3>Query params</h3>
+    <table>
+      <tr><th>Param</th><th>Notes</th></tr>
+      <tr><td><code>ids</code></td><td><strong>Required.</strong> Comma-separated project ids. Duplicates are collapsed. <strong>Max 100 per call</strong></td></tr>
+    </table>
+    <h3>Example</h3>
+    <pre><code>curl "$SITE/api/bot/v1/projects?ids=p_123,p_124,p_125" \\
+  -H "Authorization: Bearer $SOW_BOT_TOKEN"</code></pre>
+    <h3>Response</h3>
+    <pre><code>{
+  "projects": [
+    {
+      "project": { "id": "p_123", "name": "123 Main St", "status": "Working on it" },
+      "installFeedback": null,
+      "redesignHistory": [],
+      "updates": [ { "id": "u_1", "text": "Called AHJ", "by": "jsmith" } ],
+      "activity": [ { "action": "update", "actor": "jsmith" } ]
+    }
+  ],
+  "notFound": ["p_125"]
+}</code></pre>
+    <p class="muted">
+      An id that doesn't exist lands in <code>notFound</code> rather than failing the call &mdash;
+      one dead id out of 61 must not cost you the other 60. Asking for more than 100 is a
+      <code>400</code>, never a silent truncation (which would read as "those projects don't
+      exist"). Split the request and call twice.
+    </p>
+  </div>
+
   <h2 id="get-requirements">List AHJ requirements</h2>
   <div class="ep">
     <p><span class="method m-get">GET</span><span class="path">/api/bot/v1/requirements</span></p>
@@ -306,8 +351,9 @@ const html = `<!DOCTYPE html>
       <tr><td><code>status</code></td><td>Optional, by name</td></tr>
       <tr><td><code>preDesignStatus</code></td><td>Optional, by name</td></tr>
       <tr><td><code>coordinator</code></td><td>Optional. <code>null</code> = skip auto-assign (leave unassigned)</td></tr>
-      <tr><td><code>sourceUrl</code></td><td>Optional</td></tr>
-      <tr><td><code>requestedBy</code></td><td>Optional</td></tr>
+      <tr><td><code>designedDate</code></td><td>Optional. Design completion date, <strong><code>YYYY-MM-DD</code> only</strong>. Must be a real calendar date &mdash; <code>2026-02-31</code> is a <code>400</code></td></tr>
+      <tr><td><code>sourceUrl</code></td><td>Optional. Link back to the source record (e.g. the Salesforce opportunity)</td></tr>
+      <tr><td><code>requestedBy</code></td><td>Optional. Who/what asked for the project</td></tr>
       <tr><td><code>force</code></td><td>Optional. <code>true</code> to create despite a fuzzy-duplicate name</td></tr>
     </table>
     <h3>Example</h3>
@@ -340,6 +386,7 @@ const html = `<!DOCTYPE html>
       <tr><td><code>preDesignStatus</code></td><td>Optional, by name</td></tr>
       <tr><td><code>coordinator</code></td><td>Optional</td></tr>
       <tr><td><code>stars</code></td><td>Optional. <code>1</code>&ndash;<code>5</code> or <code>null</code> to clear</td></tr>
+      <tr><td><code>designedDate</code></td><td>Optional. <code>YYYY-MM-DD</code>, or <code>null</code> to clear. Permission-checked against the <code>designedDate</code> column, same as the board checks a human</td></tr>
     </table>
     <h3>Example</h3>
     <pre><code>curl -X PATCH "$SITE/api/bot/v1/projects/p_123" \\
@@ -493,7 +540,21 @@ const html = `<!DOCTYPE html>
       <tr><td><code>projectId</code></td><td>Only changes for this project</td></tr>
       <tr><td><code>batchId</code></td><td>Only changes in this batch</td></tr>
       <tr><td><code>since</code></td><td>Only changes at or after this timestamp</td></tr>
+      <tr><td><code>actor</code></td><td>Only changes by this person or bot, matched on <strong>display name</strong> (<code>SOW Bot - Aboud</code>), case-insensitively</td></tr>
+      <tr><td><code>action</code></td><td>Only these actions. Comma-separated for several: <code>create,archive</code>. One of <code>create</code> | <code>update</code> | <code>archive</code> | <code>restore</code> | <code>update-post</code> | <code>update-edit</code> | <code>update-delete</code></td></tr>
     </table>
+    <p>All five compose, so "everything I created since my run started" is one call:</p>
+    <pre><code>curl "$SITE/api/bot/v1/changes?actor=SOW+Bot+-+Aboud&amp;action=create&amp;since=2026-12-01T06:00:00Z" \\
+  -H "Authorization: Bearer $SOW_BOT_TOKEN"</code></pre>
+    <p class="muted">
+      That is the shape to use before cleaning up a bad run: take the <code>projectId</code> of
+      each entry and call <a href="#delete-project">DELETE /projects/:id</a> on it. Each delete is
+      guarded on its own, so any row a person has already picked up comes back <code>403</code> and
+      is left alone, rather than being yanked out from under them.
+      <strong>There is no single batch covering a whole run</strong> &mdash;
+      <code>POST /projects</code> mints a fresh <code>batchId</code> per project, so N creations are
+      N batches.
+    </p>
     <h3>Example</h3>
     <pre><code>curl "$SITE/api/bot/v1/changes?projectId=p_123&amp;since=2026-11-20T00:00:00Z" \\
   -H "Authorization: Bearer $SOW_BOT_TOKEN"</code></pre>

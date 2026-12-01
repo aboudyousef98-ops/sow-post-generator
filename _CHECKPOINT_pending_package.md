@@ -2473,3 +2473,94 @@ restore emitting nothing. Full gate green: **99 files / 1856 tests**, `tsc`
 clean, `eslint --max-warnings 0` clean, `vite build` clean.
 
 **Not deployed** — still holding for "yalla deploy".
+
+---
+
+## 2026-12-01 — SOW Bot's three pre-deploy asks ✅ done, tested — PENDING
+
+Relayed by Aboud from SOW Bot in Slack, with "if Claude only does one, make it
+the first". All three done. **Two of the three asks were partly wrong about
+what already exists** — worth recording, because the corrections changed the
+work:
+
+### #1 "POST /projects should accept sourceUrl and a design completion date —
+### right now they're created as just a name"
+
+**`sourceUrl` has worked since the endpoint shipped**, along with
+`requestedBy`, and both are in `/api/docs`. Nothing to build and nothing was
+broken: if the daily sync's rows have no source link, the sync is not sending
+the field. SOW Bot should check its own payload first. Pinned by a test now so
+nobody "adds" it a second time.
+
+**`designedDate` was the real gap — and it had a hidden second half.** The
+field has existed on `BoardProject` all along (a real board column, with a
+date picker, a date-range filter and chronological sort), but:
+- `POST /projects` hardcoded `designedDate: null` with no body handling;
+- `PATCH /projects/:id` had no handling either;
+- **and it was never in `serializeRow`/`BoardRow`** — so even once written it
+  would have been invisible to `GET /board` and `GET /projects/:id`. Setting
+  it without that third change would have shipped a write-only field.
+
+All three fixed. Strict `YYYY-MM-DD` via a new `isIsoDate` in `botBoard.ts`
+that rejects impossible dates (`2026-02-31` passes a regex and must not pass
+this, or the board's range filter and text sort inherit a value no date picker
+could produce). `null` clears it. Revert needed no work — `resolveOld` already
+knew the field.
+
+**Found while wiring it:** the browser scopes `designedDate` in its own
+permission map (`PATCH_COLUMN` in `BoardTab.tsx`) but the API's `FIELD_COLUMN`
+did not list it, so a **member** token would have written past a column
+restriction a human in the same role is held to. Added, with a comment saying
+the two maps must mirror each other. Pinned by a test that 403s a member token
+against a restricted `designedDate` column.
+
+### #2 "Filters on GET /changes by actor, action and since"
+
+**`since` already existed.** Added `actor` (display-name match,
+case-insensitive, same rule as `?status=`/`?coordinator=` on `GET /board`) and
+`action` (comma-separated, so `action=create,archive` is one call). Measured on
+the test board: **3,894 entries unfiltered → 1** with `actor`+`action`+`since`.
+
+### #3 "GET /projects?ids= to read 61 projects in one call"
+
+Added, capped at **100 ids** per call. Same payload as `GET /projects/:id`,
+built by ONE shared `projectPayload` builder so the batch route can never
+answer differently from the single route (pinned by a test comparing them
+object-for-object). Caller order preserved; duplicates collapsed; an unknown id
+lands in `notFound` instead of failing the call (one dead id out of 61 must not
+cost the other 60); over the cap is a 400, never a silent truncation.
+
+Measured: **61 ids in one call = 526 ms, vs ~39.5 s for 61 sequential calls**
+(~75×). The win is reading the 1.2 MB board blob and records blob once instead
+of 61 times. Response size was the thing I expected to be a problem and is not:
+**0.11 MB at 61 ids, 0.22 MB at the 100 cap** (`GET /board`'s 500 light rows is
+0.38 MB), so nowhere near the 6 MB function response limit.
+
+Docs note added steering callers to `GET /board` when they only need row
+fields — this endpoint is for the per-project extras (updates, activity,
+install feedback, redesign history).
+
+### Also corrected for SOW Bot
+
+Its planned "if the sync creates 30 projects by mistake, undo the batch"
+step **cannot work as described**: `POST /projects` mints a fresh `batchId` per
+project, so N creations are N batches and there is no single batch covering a
+run. The working recipe is now documented on the `GET /changes` section:
+filter `actor`+`action=create`+`since`, then `DELETE /projects/:id` per row —
+which is *safer* than a bulk undo, because each delete is guarded separately
+and a row a coordinator already picked up comes back 403 instead of being
+yanked. Exercised end-to-end in the live run.
+
+### Tests
+
+bot.test.ts **67 → 83** (16 new). Full gate green: **99 files / 1862 tests**,
+`tsc --noEmit` clean, `eslint src netlify --max-warnings 0` clean, `vite build`
+clean.
+
+**Live on sowpost-test: 24/24**, same harness as 2026-11-30 (`netlify dev`
+resolving `BLOBS_STORE_NAME=sowpost-test`, local blobs sandbox seeded from a
+dump of that store). **Zero cloud writes this round** — the test token existed
+only in the local sandbox; the cloud `tokens` blob was re-read afterwards and
+is byte-identical (5 records, 0 live). Sandbox, dump and driver scripts deleted.
+
+**Not deployed** — still holding for "yalla deploy".
