@@ -206,7 +206,12 @@ describe('column reordering', () => {
 // Aboud 2026-11-05: "regarding the reviewer assignee, I wanted that column to
 // only be in the 'Installation review' board." Reviewer is the one column
 // whose visibility is NOT the viewer's choice.
-describe('the Reviewer column belongs to Installation Review alone', () => {
+// Rewritten 2026-12-01: Aboud asked for Reviewer in every section. These
+// tests previously pinned the opposite contract ("Installation Review alone");
+// they now pin the new one, including the two things that must NOT change with
+// it — column permissions still win, and Pre-Design sub-status keeps its own
+// per-section scoping.
+describe('the Reviewer column shows in every section (Aboud 2026-12-01)', () => {
   beforeEach(() => localStorage.clear());
   afterEach(cleanup);
 
@@ -250,11 +255,11 @@ describe('the Reviewer column belongs to Installation Review alone', () => {
       th.textContent?.replace(/[↕↑↓▼\d]/g, '').trim(),
     );
 
-  it('is absent from the main table', () => {
+  it('is present in the main table', () => {
     renderSections();
     // Scoped to the main table on purpose: the shared headerOrder() helper
-    // reads every thead in the document, and the review section has one now.
-    expect(headersOf('.board-table-main')).not.toContain('Reviewer');
+    // reads every thead in the document, and the review section has one too.
+    expect(headersOf('.board-table-main')).toContain('Reviewer');
     expect(headersOf('.board-table-main')).toContain('SOW coordinator');
   });
 
@@ -264,23 +269,26 @@ describe('the Reviewer column belongs to Installation Review alone', () => {
     expect(headersOf('.board-review')).toContain('Reviewer');
   });
 
-  it('is absent from Out of SOW scope and Completed', () => {
+  it('is present in Out of SOW scope and Completed too', () => {
     renderSections();
     fireEvent.click(screen.getByRole('button', { name: /Out of SOW scope/ }));
     fireEvent.click(screen.getByRole('button', { name: /Completed projects/ }));
 
-    expect(headersOf('.board-scope')).not.toContain('Reviewer');
-    expect(headersOf('.board-done:not(.board-scope):not(.board-review)')).not.toContain('Reviewer');
+    expect(headersOf('.board-scope')).toContain('Reviewer');
+    expect(headersOf('.board-done:not(.board-scope):not(.board-review)')).toContain('Reviewer');
   });
 
-  it('is not offered in the Columns menu, so it cannot be switched on elsewhere', () => {
+  it('IS offered in the Columns menu now, so it can be switched off', () => {
     renderSections();
     fireEvent.click(screen.getByRole('button', { name: /Columns/ }));
 
     const menu = document.querySelector('.board-menu') as HTMLElement;
-    expect(within(menu).queryByText('Reviewer')).toBeNull();
-    // The menu still works for the columns that ARE the viewer's choice.
+    // A column shown everywhere must be switchable like every other column —
+    // otherwise it is the one column nobody can turn off.
+    expect(within(menu).getByText('Reviewer')).toBeTruthy();
     expect(within(menu).getByText('Rating')).toBeTruthy();
+    // Pre-Design sub-status keeps its per-section scoping and stays out.
+    expect(within(menu).queryByText('Pre-Design status')).toBeNull();
   });
 
   it('the review section still shows and edits the reviewer value', () => {
@@ -289,14 +297,15 @@ describe('the Reviewer column belongs to Installation Review alone', () => {
     expect(within(row).getByText('Omar Rajab')).toBeTruthy();
   });
 
-  it('each table sizes itself, so the wider review table is not clipped', () => {
+  it('every table now sizes to the same column set, review included', () => {
     renderSections();
     const main = document.querySelector('.board-table-main') as HTMLElement;
     const review = document.querySelector('.board-review table') as HTMLElement;
     const width = (el: HTMLElement) => parseInt(el.style.width || '0', 10);
-    // One extra column means a wider table — if both read the main table's
-    // total, the Reviewer column would hang off the end of its own section.
-    expect(width(review)).toBeGreaterThan(width(main));
+    // Review used to be one column WIDER than the main table because it alone
+    // carried Reviewer. Now both carry it, so the widths match — and the old
+    // "is the review table clipped?" failure mode is gone with the difference.
+    expect(width(review)).toBe(width(main));
   });
 });
 

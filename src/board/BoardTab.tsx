@@ -2568,25 +2568,33 @@ export default function BoardTab({
     () => Object.fromEntries([...hiddenCols].map((k) => [k, false])),
     [hiddenCols],
   );
-  const visibilityNoReviewer = useMemo(
-    () => ({ ...columnVisibility, reviewer: false, predesignStatus: false, ...hiddenOverride }),
+  // Reviewer / assignee now shows in EVERY section (Aboud 2026-12-01). It used
+  // to be forced `false` here and `true` only for Installation Review, on the
+  // reasoning that a reviewer only exists once a project reaches review. In
+  // practice the assignment is made earlier than that and the rest of the board
+  // could not see it, so the column was hiding a fact rather than scoping one.
+  //
+  // It is no longer forced at all: `columnVisibility` — the user's own saved
+  // choice from the Columns menu — decides, exactly like every other column.
+  // `hiddenOverride` is still applied LAST, so the column-permission rules
+  // still win over anything a user picked.
+  //
+  // Pre-Design sub-status is NOT part of this change: it is a sub-status of one
+  // status and genuinely means nothing in the other sections, so it keeps its
+  // per-section scoping (Aboud 2026-11-15).
+  const visibilityBase = useMemo(
+    () => ({ ...columnVisibility, predesignStatus: false, ...hiddenOverride }),
     [columnVisibility, hiddenOverride],
   );
-  const visibilityWithReviewer = useMemo(
-    () => ({ ...columnVisibility, reviewer: true, predesignStatus: false, ...hiddenOverride }),
-    [columnVisibility, hiddenOverride],
-  );
-  // Pre-Design sub-status belongs to its section alone, same contract as the
-  // Reviewer column above (Aboud 2026-11-15).
   const visibilityPredesign = useMemo(
-    () => ({ ...columnVisibility, reviewer: false, predesignStatus: true, ...hiddenOverride }),
+    () => ({ ...columnVisibility, predesignStatus: true, ...hiddenOverride }),
     [columnVisibility, hiddenOverride],
   );
 
   const table = useReactTable({
     data: active,
     columns,
-    state: { sorting, columnSizing, columnVisibility: visibilityNoReviewer, columnOrder: resolvedOrder },
+    state: { sorting, columnSizing, columnVisibility: visibilityBase, columnOrder: resolvedOrder },
     onSortingChange: setSorting,
     onColumnSizingChange: setColumnSizing,
     onColumnVisibilityChange: setColumnVisibility,
@@ -2603,7 +2611,7 @@ export default function BoardTab({
   const doneTable = useReactTable({
     data: completed,
     columns,
-    state: { sorting, columnSizing, columnVisibility: visibilityNoReviewer, columnOrder: resolvedOrder },
+    state: { sorting, columnSizing, columnVisibility: visibilityBase, columnOrder: resolvedOrder },
     onSortingChange: setSorting,
     onColumnVisibilityChange: setColumnVisibility,
     getCoreRowModel: getCoreRowModel(),
@@ -2618,7 +2626,7 @@ export default function BoardTab({
   const reviewTable = useReactTable({
     data: installReview,
     columns,
-    state: { sorting, columnSizing, columnVisibility: visibilityWithReviewer, columnOrder: resolvedOrder },
+    state: { sorting, columnSizing, columnVisibility: visibilityBase, columnOrder: resolvedOrder },
     onSortingChange: setSorting,
     onColumnVisibilityChange: setColumnVisibility,
     getCoreRowModel: getCoreRowModel(),
@@ -2651,7 +2659,7 @@ export default function BoardTab({
   const scopeTable = useReactTable({
     data: outOfScope,
     columns,
-    state: { sorting, columnSizing, columnVisibility: visibilityNoReviewer, columnOrder: resolvedOrder },
+    state: { sorting, columnSizing, columnVisibility: visibilityBase, columnOrder: resolvedOrder },
     onSortingChange: setSorting,
     onColumnVisibilityChange: setColumnVisibility,
     getCoreRowModel: getCoreRowModel(),
@@ -3088,16 +3096,16 @@ export default function BoardTab({
             <div className="board-menu">
               {table
                 .getAllLeafColumns()
-                // `name` and `select` are pinned; `reviewer` and
-                // `predesignStatus` are off the menu because each belongs to
-                // its own section alone (Aboud 2026-11-05 / 2026-11-15) —
-                // offering a toggle that the section overrides either way
-                // would just be a lying checkbox.
+                // `name` and `select` are pinned. `predesignStatus` stays off
+                // the menu because it belongs to its own section alone (Aboud
+                // 2026-11-05) — offering a toggle the section overrides either
+                // way would just be a lying checkbox. `reviewer` LEFT this
+                // list on 2026-12-01: it now shows in every section, so it is
+                // an ordinary column and must be switchable like the rest.
                 .filter(
                   (c) =>
                     c.id !== 'name' &&
                     c.id !== 'select' &&
-                    c.id !== 'reviewer' &&
                     c.id !== 'predesignStatus' &&
                     // A permissions-hidden column must not be re-enableable.
                     !hiddenCols.has(c.id),
