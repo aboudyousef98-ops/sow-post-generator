@@ -3733,6 +3733,7 @@ export default function BoardTab({
       {updatesFor && (
         <UpdatesPanel
           project={updatesFor}
+          statusName={labelById(board.labels, updatesFor.statusId)?.name ?? ''}
           updates={board.updates ?? []}
           requests={board.requests ?? []}
           installFeedback={installFeedbackOf(postsByProject.get(updatesFor.id))}

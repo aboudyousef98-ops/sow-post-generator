@@ -40,6 +40,7 @@ const initials = (n: string) =>
 
 export default function UpdatesPanel({
   project,
+  statusName,
   updates,
   requests,
   installFeedback,
@@ -51,6 +52,10 @@ export default function UpdatesPanel({
   onClose,
 }: {
   project: BoardProject;
+  /** The board's status LABEL for this project — the timeline card's verdict
+   *  line reads the board, never the note's own prose Status bullet (SOW
+   *  Bot's correction, 2026-12-01). '' when unset. */
+  statusName?: string;
   updates: ProjectUpdate[];
   /** Slack-captured requests — the ones for THIS project render here. */
   requests: ProjectRequest[];
@@ -349,7 +354,7 @@ export default function UpdatesPanel({
 
       <div className="upd-panel-scroll">
         <InstallFeedbackCard feedback={installFeedback} />
-        {botNote && <SowBotCard update={botNote.update} duplicate={botNote.duplicate} />}
+        {botNote && <SowBotCard update={botNote.update} duplicate={botNote.duplicate} statusName={statusName ?? ''} />}
 
         {/* Slack requests — the designers' asks for THIS project. Resolving is
             what releases the "Ready to submit"/"Done" gate.

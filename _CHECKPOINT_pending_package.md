@@ -2962,3 +2962,57 @@ Ships the WHOLE 2026-12-01 package — 5 commits, one tree:
 reload (or backup→clear once) to recover; records cache ~3 MB keeps iOS near
 the quota line — purge/virtualisation owed; bot user-management routes
 unwired; filters→chips header phase; custom-columns UI wiring.
+
+---
+
+## 2026-12-01 (cont.) — "implement everything": three features built for real — PENDING
+
+Aboud: "i want to implement everything to the website, back up before deploy"
++ "i like the bot to be the one with the project timeline."
+
+### 1. Add column (commit `70e441b`)
+＋ Column next to Columns ▾ (any signed-in member; REMOVE is admin-only via a
+✕ in the Columns menu, with Undo — a removal hides data from everyone, the
+asymmetry is deliberate). Two-step picker per the approved mock; 8 types
+(text, longText, number, date, select, multiSelect, checkbox, people).
+Values ride the project row under `f_` ids (rows are `.loose()` — zero new
+write path; FieldCell commits through applyPatch so team columns get LWW +
+activity like built-ins). Definitions are one new optional+defaulted `fields`
+key (the strict-schema pattern), merged by id server+client, tombstoned on
+removal. Export appends them, unit in the header. 9 board tests + 31 unit.
+NOT done, noted: per-column value filters for team columns; mobile board;
+bot-API serializeRow exposure of f_ values; PermissionsModal listing them
+(canEditColumn already honours an f_ columnKey if a perm is written).
+
+### 2. Toolbar phase 2 (commit `2f89e8b`)
+Segmented views control (one selection, not five look-alike pills); the ten
+filter controls behind one Filter button with a count badge — SAME controls,
+relocated and grouped, not rewritten; active filters as per-chip-removable
+chips (filterChips in lib/boardViews, 7 tests). Blanket "Filter on — clear"
+superseded by the chips row; clear-all preserves search. The mock's
+search/Ask-the-board merge was deliberately NOT done — behaviour change
+beyond relocation; Ask the board stays in the ··· menu.
+
+### 3. SOW Bot TIMELINE card (this commit)
+The agreed design, bot's three honesty rules load-bearing:
+ 1. timeline ONLY when a note carries Done/Pending/Blocked/Not-found
+    prefixes; otherwise the briefing lead sentence — so it ships honest
+    TODAY (every live note is unprefixed) and turns on per note as the bot
+    refreshes. `hasPrefixedStages` gates it.
+ 2. "Not found" = hollow dashed dot, never ✕ (30-day Slack window).
+ 3. board-implied progress = muted OUTLINED "per board" tick; explicit
+    bullet always beats the board; BOARD_PROGRESS map is a documented guess.
+ 4. verdict reads the BOARD status label (statusName threaded
+    BoardTab → UpdatesPanel → card), never the note's prose Status.
+Plus: Next pill (never hides), smart-start collapse (problem note opens,
+clean note folds; summary never hides; unparseable notes start expanded),
+blocker text paints the stage it NAMES and never a Done one, link-line
+buttons kept, Copy note kept, rule-6 fallback kept, Edit/Delete thread stub
+untouched. Parser: 4 new fields (next/planset/permitTa/inspectionPto),
+prefix parsing exported. Old chip-strip tests replaced by 16 new card tests;
+4 UpdatesPanel tests re-pinned to the new contract. Old .sowbot-body/
+strip/more CSS left in place (dead, harmless) — one cleanup pass owed.
+
+⚠ Still waiting on Aboud (the card ships safely without them): confirm the
+7-step order; tell SOW Bot yes/no on the 9 AM prefix switch — the timeline
+never draws until the bot writes prefixes.

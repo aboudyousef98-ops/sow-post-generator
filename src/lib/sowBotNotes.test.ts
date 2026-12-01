@@ -99,6 +99,7 @@ describe('parseSowBotNotes — field extraction', () => {
     const text = ['*SOW Bot notes*', '• *AHJ / utility*: Harris County', '• *Status*: Done'].join('\n');
     const parsed = parseSowBotNotes(text)!;
     expect(parsed.fields.map((f) => f.key)).toEqual([
+      'next',
       'status',
       'installDate',
       'blockers',
@@ -106,7 +107,10 @@ describe('parseSowBotNotes — field extraction', () => {
       'productionShade',
       'surveySvt',
       'preDesignAnalysis',
+      'planset',
       'solriteVerification',
+      'permitTa',
+      'inspectionPto',
       'ahjUtility',
       'sfCheck',
       'installDateOnHold',
@@ -132,7 +136,7 @@ describe('parseSowBotNotes — field extraction', () => {
 });
 
 describe('parseSowBotNotes — classification', () => {
-  const note = (line: string) => parseSowBotNotes(`*SOW Bot notes*\n• *Status*: ${line}`)!.fields[0];
+  const note = (line: string) => parseSowBotNotes(`*SOW Bot notes*\n• *Status*: ${line}`)!.fields.find((f) => f.key === 'status')!;
 
   it('ok keywords', () => {
     expect(note('Done').state).toBe('ok');
@@ -162,7 +166,7 @@ describe('parseSowBotNotes — classification', () => {
   });
 
   it('Blockers is the one binary field: empty/None is ok, anything else is blocked', () => {
-    const blockers = (line: string) => parseSowBotNotes(`*SOW Bot notes*\n• *Blockers*: ${line}`)!.fields[2];
+    const blockers = (line: string) => parseSowBotNotes(`*SOW Bot notes*\n• *Blockers*: ${line}`)!.fields.find((f) => f.key === 'blockers')!;
     expect(blockers('None').state).toBe('ok');
     expect(blockers('-').state).toBe('ok');
     expect(blockers('').state).toBe('ok');
@@ -171,7 +175,7 @@ describe('parseSowBotNotes — classification', () => {
   });
 
   it('Blockers\' real-world "None … but here is context" phrasing still reads ok', () => {
-    const blockers = (line: string) => parseSowBotNotes(`*SOW Bot notes*\n• *Blockers*: ${line}`)!.fields[2];
+    const blockers = (line: string) => parseSowBotNotes(`*SOW Bot notes*\n• *Blockers*: ${line}`)!.fields.find((f) => f.key === 'blockers')!;
     expect(blockers('None open in Slack. Fixes asked by Jad were marked "Updated" by Sara.').state).toBe('ok');
     expect(blockers('None found in Slack.').state).toBe('ok');
   });

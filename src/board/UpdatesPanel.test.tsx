@@ -170,57 +170,28 @@ describe('pinned SOW Bot note', () => {
     expect(within(card).queryByText(/Updated Nov 30/)).toBeNull();
   });
 
-  it('the card body is a collapsed region, not a silently clipped card', () => {
+  // 2026-12-01 timeline rebuild: the 6-line clamp + "Show more" became the
+  // smart-start collapse — detail folds behind the chevron, the summary (lead
+  // sentence or timeline) never hides. These pin the NEW contract.
+  it('the detail collapses behind the chevron; the summary never hides', () => {
     mount();
     const card = screen.getByLabelText('SOW Bot notes');
-    const body = card.querySelector('.sowbot-body') as HTMLElement;
-    expect(body).toBeTruthy();
-    // The status strip stays OUTSIDE the collapse, so a red Blockers chip is
-    // visible whatever the body is doing.
-    expect(body.contains(card.querySelector('.sowbot-strip')!)).toBe(false);
+    const toggle = within(card).getByRole('button', { name: /(Expand|Collapse) SOW Bot notes/ });
+    // Whatever state it started in, toggling twice visits both.
+    fireEvent.click(toggle);
+    fireEvent.click(toggle);
+    expect(within(card).getByRole('button', { name: /(Expand|Collapse) SOW Bot notes/ })).toBeTruthy();
+    // The one-glance summary (this note is unprefixed → the lead sentence) is
+    // on screen in EITHER state.
+    expect(card.querySelector('.sowbot-lead')).toBeTruthy();
   });
 
-  it('puts the callout FIRST inside the collapsed body, above the detail fields', () => {
-    // Measured, not stylistic: with the callout outside the collapse the card
-    // ran 428px on a real project at 1280x800 and pushed every update off the
-    // drawer. Inside-but-first keeps the alarm in the visible few lines.
-    mount();
-    const body = screen.getByLabelText('SOW Bot notes').querySelector('.sowbot-body') as HTMLElement;
-    const callout = body.querySelector('.sowbot-callout');
-    const fields = body.querySelector('.sowbot-fields');
-    expect(callout).toBeTruthy();
-    expect(fields).toBeTruthy();
-    expect(callout!.compareDocumentPosition(fields!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  });
-
-  it('offers Show more only when the body really overflows, and it expands', () => {
-    // jsdom has no layout, so clipping is simulated the only way it can be.
-    const spy = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(400);
-    vi.stubGlobal(
-      'ResizeObserver',
-      class {
-        observe() {}
-        disconnect() {}
-      },
-    );
-    try {
-      mount();
-      const card = screen.getByLabelText('SOW Bot notes');
-      const more = within(card).getByRole('button', { name: 'Show more' });
-      expect(more.getAttribute('aria-expanded')).toBe('false');
-      fireEvent.click(more);
-      expect(card.querySelector('.sowbot-body')!.classList.contains('open')).toBe(true);
-      expect(within(card).getByRole('button', { name: 'Show less' })).toBeTruthy();
-    } finally {
-      spy.mockRestore();
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it('shows no toggle when the note fits', () => {
+  it('an unprefixed note shows its field values in the expanded detail', () => {
     mount();
     const card = screen.getByLabelText('SOW Bot notes');
-    expect(within(card).queryByRole('button', { name: /Show (more|less)/ })).toBeNull();
+    const toggle = within(card).getByRole('button', { name: /(Expand|Collapse) SOW Bot notes/ });
+    if (toggle.getAttribute('aria-expanded') !== 'true') fireEvent.click(toggle);
+    expect(card.querySelector('.sowbot-fields')).toBeTruthy();
   });
 
   it('collapses the thread copy to a stub, keeping Edit/Delete and the raw text one click away', () => {
@@ -229,8 +200,11 @@ describe('pinned SOW Bot note', () => {
 
     const thread = panel().querySelector('.upd-thread') as HTMLElement;
     const card = screen.getByLabelText('SOW Bot notes');
-    // The note's text appears ONCE: in the pinned card, not a second time as
-    // ~2,000 raw characters in the thread.
+    // Expand the card first (smart start folds a clean note) — the note's
+    // text appears ONCE: in the pinned card, not a second time as ~2,000 raw
+    // characters in the thread.
+    const toggle = within(card).getByRole('button', { name: /(Expand|Collapse) SOW Bot notes/ });
+    if (toggle.getAttribute('aria-expanded') !== 'true') fireEvent.click(toggle);
     expect(within(card).getByText(/Tree trim at 12% on the south face/)).toBeTruthy();
     expect(within(thread).queryByText(/Tree trim at 12% on the south face/)).toBeNull();
 
