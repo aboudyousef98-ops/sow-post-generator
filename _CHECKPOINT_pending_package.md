@@ -2564,3 +2564,22 @@ only in the local sandbox; the cloud `tokens` blob was re-read afterwards and
 is byte-identical (5 records, 0 live). Sandbox, dump and driver scripts deleted.
 
 **Not deployed** — still holding for "yalla deploy".
+
+---
+
+## 2026-12-01 (cont.) — `deletedAt` reads as gone on the read routes ✅ done, tested — PENDING
+
+The 5-minute fix, approved. `GET /projects/:id` used to return a
+permanently-deleted project, so an admin's "Delete permanently" left the row
+fetchable through the API while being hidden from every human in the app — the
+one place the browser lane and the bot lane disagreed about whether a project
+exists. Now 404. `GET /projects?ids=` puts it in `notFound` for the same
+reason.
+
+**An ARCHIVED project is still returned** by both read routes, deliberately:
+it is filed, not gone, and the bot has to be able to read one to decide
+whether to restore it. `GET /board` still hides it. Pinned by a test that
+checks all three facts at once.
+
+3 new tests (bot.test.ts 83 → 86). Gate: **99 files / 1865 tests**, `tsc`,
+`eslint --max-warnings 0`, `vite build` all clean.

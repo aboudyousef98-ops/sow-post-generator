@@ -374,7 +374,14 @@ function projectPayload(
 async function getProject(store: Store, id: string): Promise<Response> {
   const board = await readBoard(store);
   const p = (board.projects as unknown as Project[]).find((x) => x.id === id);
-  if (!p) return err(404, 'no such project');
+  // A `deletedAt` tombstone reads as GONE on every read route, not just the
+  // write ones (2026-12-01). It used to be returned here, so an admin's
+  // "Delete permanently" left the row fetchable through the API while being
+  // hidden from every human in the app — the one place the two lanes
+  // disagreed about whether a project exists. An ARCHIVED row is still
+  // returned: it is filed, not gone, and the bot has to be able to read one
+  // to decide whether to restore it.
+  if (!p || p.deletedAt) return err(404, 'no such project');
   const records = ((await store.get('records', { type: 'json' })) as Records | null) ?? [];
   const labels = board.labels as unknown as Label[];
   const activity = board.activity as unknown as Activity[];
@@ -424,7 +431,9 @@ async function getProjects(store: Store, url: URL): Promise<Response> {
   // the list it sent without matching on id.
   for (const id of ids) {
     const p = byId.get(id);
-    if (!p) {
+    // Same rule as the single route above — a permanently-deleted project is
+    // indistinguishable from one that never existed.
+    if (!p || p.deletedAt) {
       notFound.push(id);
       continue;
     }

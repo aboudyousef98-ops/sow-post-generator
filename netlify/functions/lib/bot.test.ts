@@ -713,6 +713,41 @@ describe('GET /projects?ids= — batch read', () => {
   });
 });
 
+// A permanently-deleted project must read as gone on the READ routes too, not
+// only the write ones (2026-12-01). Before this, an admin's "Delete
+// permanently" left the row fetchable through the API while being hidden from
+// every human in the app.
+describe('deletedAt reads as gone on the read routes', () => {
+  it('GET /projects/:id 404s for a permanently-deleted project', async () => {
+    await seedBotProject('pd1', { project: { deletedAt: NOW } });
+    const res = await get('/projects/pd1');
+    expect(res.status).toBe(404);
+    expect((await res.json()).code).toBe('not_found');
+  });
+
+  it('GET /projects?ids= reports it in notFound rather than returning it', async () => {
+    await seedBotProject('pd2', { project: { deletedAt: NOW } });
+    const json = await (await get('/projects?ids=p1,pd2')).json();
+    expect(json.projects.map((e: { project: { id: string } }) => e.project.id)).toEqual(['p1']);
+    expect(json.notFound).toEqual(['pd2']);
+  });
+
+  it('an ARCHIVED project is still readable — filed, not gone', async () => {
+    await onTicks(async (tick) => {
+      await seedBotProject('pd3');
+      tick(1);
+      await del('/projects/pd3'); // archives it
+      // GET /board hides it...
+      expect((await (await get('/board')).json()).projects.map((r: { id: string }) => r.id)).not.toContain('pd3');
+      // ...but the bot must still be able to read it to decide on a restore.
+      expect((await get('/projects/pd3')).status).toBe(200);
+      const batch = await (await get('/projects?ids=pd3')).json();
+      expect(batch.projects).toHaveLength(1);
+      expect(batch.notFound).toEqual([]);
+    });
+  });
+});
+
 // DELETE /projects/:id (Aboud 2026-11-30) — the bot taking back a project it
 // created. The whole value of this route is in what it REFUSES, so the
 // refusals carry more tests than the happy path.
