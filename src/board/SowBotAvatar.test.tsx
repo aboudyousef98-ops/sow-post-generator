@@ -106,17 +106,38 @@ describe('animation CSS', () => {
     expect(frames).toContain('translateY(-1px)');
   });
 
+  it('rolls a full 360 every 8s, and holds still for the rest of the cycle', () => {
+    expect(css).toMatch(/\.sb-avatar-spin\s*\{[^}]*animation:\s*sb-roll 8s [^;]*infinite/);
+    const frames = /@keyframes sb-roll\s*\{([\s\S]*?)\n\}/.exec(css)![1];
+    // The 0deg -> 0deg hold is what makes this a flourish and not a spinner,
+    // and what keeps the look-at-cursor tilt readable for 7.1s out of 8.
+    expect(frames).toMatch(/0%,\s*\n\s*88\.75%\s*\{\s*\n\s*transform:\s*rotate\(0deg\)/);
+    expect(frames).toMatch(/100%\s*\{\s*\n\s*transform:\s*rotate\(360deg\)/);
+  });
+
+  it('the roll gets its own element, so it cannot clobber the float or the lean', () => {
+    // Four transform owners, one effect each.
+    expect(css).toMatch(/\.sb-avatar-face\s*\{[^}]*animation:\s*sb-float/);
+    expect(css).toMatch(/\.sb-avatar-spin\s*\{[^}]*animation:\s*sb-roll/);
+    const src = readFileSync(resolve(__dirname, 'SowBotAvatar.tsx'), 'utf8');
+    expect(src).toMatch(/sb-avatar-face[\s\S]*sb-avatar-spin[\s\S]*<img/);
+  });
+
   it('thinking is a faster pulse, not a different idea', () => {
     expect(css).toMatch(/\.sb-avatar\.thinking\s*\{[^}]*animation-duration:\s*0\.9s/);
     expect(css).toMatch(/\.sb-avatar\.thinking \.sb-avatar-face\s*\{[^}]*animation-duration:\s*0\.9s/);
     expect(css).toMatch(/@keyframes sb-glow-thinking\b/);
+    // While a run is in flight the roll becomes continuous — the flourish
+    // turns into the progress signal.
+    expect(css).toMatch(/\.sb-avatar\.thinking \.sb-avatar-spin\s*\{[^}]*animation:\s*sb-spin 0\.9s linear infinite/);
   });
 
   it('turns the motion off under prefers-reduced-motion — including thinking', () => {
     const body = reducedMotionBlockForAvatar();
-    // All three animated elements, in one selector list.
+    // Every animated element, in one selector list — including the roll, and
+    // the thinking override that would otherwise out-specify it.
     expect(body).toMatch(
-      /\.sb-avatar,\s*\n\s*\.sb-avatar\.thinking,\s*\n\s*\.sb-avatar-face\s*\{[^}]*animation:\s*none/,
+      /\.sb-avatar,\s*\n\s*\.sb-avatar\.thinking,\s*\n\s*\.sb-avatar\.thinking \.sb-avatar-spin,\s*\n\s*\.sb-avatar-face,\s*\n\s*\.sb-avatar-spin\s*\{[^}]*animation:\s*none/,
     );
     // The cursor lean is JS-written, so it gets neutralised here too.
     expect(body).toMatch(/\.sb-avatar img\s*\{[^}]*transition:\s*none/);

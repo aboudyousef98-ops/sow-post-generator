@@ -2785,3 +2785,55 @@ and is the load flake already documented in this file. Not caused by this work.
 
 Same three pre-existing `border-left/top: 3px` accents in `.ew-tile`,
 `.note-check-list li`, `.upd-search-quote`. Outside this change.
+
+---
+
+## 2026-12-01 (cont.) — SOW Bot 360° barrel roll ✅ done, tested — PENDING
+
+**Ask:** "i want it 360 to rotate can you?"
+
+**Asked first, because a constant spin would have silently undone the previous
+turn's work** — the look-at-cursor tilt is also a rotation, and you cannot
+read what something is facing while it spins. Aboud picked a periodic
+flourish over a permanent spin.
+
+**Idle:** one full turn every 8s, easing through it in ~0.9s and holding dead
+still for the other ~7.1s. The hold is the whole design: `0%, 88.75% {
+rotate(0deg) }` then `100% { rotate(360deg) }`. CSS timing functions apply per
+interval, so the long 0deg→0deg segment stays flat and only the final stretch
+eases through the turn.
+
+**While a run is in flight** the roll switches to continuous `sb-spin 0.9s
+linear infinite`, matching the speed the float and glow already jump to. That
+part was a judgment call rather than a picked option: leaving the roll at 8s
+while everything else ran at 0.9s read as broken. One CSS rule — easy to drop
+if it is too much.
+
+**Four transform owners, one effect each.** This is now the load-bearing
+structure of the component, because three of the four effects are rotations:
+
+| Element | Effect | Driven by |
+|---|---|---|
+| `.sb-avatar` | glow pulse (box-shadow) | CSS |
+| `.sb-avatar-face` | 3s float (translateY) | CSS |
+| `.sb-avatar-spin` | 8s barrel roll (rotate) | CSS |
+| `<img>` | look-at-cursor lean (transform) | JS |
+
+Sharing any element would mean the last declaration silently wins.
+
+**Measured live in Chrome**, sampling the computed matrix every 500ms across a
+full cycle: 0° held flat from 0s to ~6.1s, 62° mid-roll at 6.6s, 350° at 7.2s,
+back to 0° by 7.7s. Cursor lean re-verified after the restructure — still
+`translate(±1.6px, 0) rotate(±7deg)`, and the nesting assertion
+`.sb-avatar > .sb-avatar-face > .sb-avatar-spin > img` holds.
+
+**prefers-reduced-motion** now also lists `.sb-avatar-spin` AND
+`.sb-avatar.thinking .sb-avatar-spin` — the latter because the thinking
+override would otherwise out-specify the reset and keep spinning for someone
+who asked for no motion.
+
+2 new tests (21 in `SowBotAvatar.test.tsx`): the 8s roll with its hold
+pinned frame-by-frame, the continuous thinking variant, the one-effect-per-
+element nesting, and the widened reduced-motion selector list. Full gate:
+**102 files / 1909 tests**, `tsc`, `eslint --max-warnings 0`, `vite build`
+clean.

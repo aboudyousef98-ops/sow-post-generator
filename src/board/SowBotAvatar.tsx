@@ -26,20 +26,26 @@ export default function SowBotAvatar({
   className?: string;
 }) {
   const classes = ['sb-avatar', thinking ? 'thinking' : '', className].filter(Boolean).join(' ');
-  // Three elements, one transform each, so nothing fights:
-  //   .sb-avatar      — the disc + glow pulse (box-shadow, CSS)
-  //   .sb-avatar-face — the slow float (translateY, CSS)
-  //   <img>           — the look-at-cursor lean (transform, JS)
+  // FOUR elements, one transform each, so nothing fights. Every one of these
+  // effects is a rotate or a translate; sharing an element would mean the
+  // last writer silently wins.
+  //   .sb-avatar      — the disc + glow pulse   (box-shadow, CSS)
+  //   .sb-avatar-face — the slow float          (translateY, CSS)
+  //   .sb-avatar-spin — the periodic barrel roll(rotate,     CSS)
+  //   <img>           — the look-at-cursor lean (transform,  JS)
   const lookRef = useRef<HTMLImageElement | null>(null);
   useSowBotLook(lookRef);
   return (
     <span className={classes} title={SOW_BOT_TOOLTIP}>
       <span className="sb-avatar-face">
-        {/* alt="" on purpose: every site that renders this also prints the
-            author's name as text immediately beside it, so announcing the
-            image too would just say the same thing twice. The tooltip carries
-            the extra "what is this thing" detail for a sighted reader. */}
-        <img ref={lookRef} src={SOW_BOT_AVATAR_SRC} alt="" width={24} height={24} draggable={false} />
+        <span className="sb-avatar-spin">
+          {/* alt="" on purpose: every site that renders this also prints the
+              author's name as text immediately beside it, so announcing the
+              image too would just say the same thing twice. The tooltip
+              carries the extra "what is this thing" detail for a sighted
+              reader. */}
+          <img ref={lookRef} src={SOW_BOT_AVATAR_SRC} alt="" width={24} height={24} draggable={false} />
+        </span>
       </span>
     </span>
   );

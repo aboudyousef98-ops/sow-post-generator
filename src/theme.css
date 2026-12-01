@@ -7921,6 +7921,16 @@ tr:hover .board-label-cell.empty {
   animation: sb-float 3s ease-in-out infinite;
   will-change: transform;
 }
+/* The barrel roll (Aboud 2026-12-01). Its OWN element because the float above
+   and the cursor lean below are also transforms — three rotations and a
+   translate on one element would just mean the last declaration wins. */
+.sb-avatar-spin {
+  inline-size: 100%;
+  block-size: 100%;
+  display: block;
+  animation: sb-roll 8s cubic-bezier(0.45, 0, 0.25, 1) infinite;
+  will-change: transform;
+}
 .sb-avatar img {
   inline-size: 100%;
   block-size: 100%;
@@ -7945,6 +7955,33 @@ tr:hover .board-label-cell.empty {
 }
 /* 2px of travel total, split either side of rest, so the row's baseline does
    not appear to sit low for half the cycle. */
+
+/* One full turn every 8 seconds, and STILL for the other 7.1 of them: the
+   0deg→0deg hold from 0% to 88.75% is what keeps this a flourish instead of a
+   spinner. A permanently rotating avatar would also make the look-at-cursor
+   tilt unreadable — you cannot tell what something is facing while it spins.
+   Timing functions apply per interval, so the long hold stays dead flat and
+   only the last 0.9s eases through the turn. */
+@keyframes sb-roll {
+  0%,
+  88.75% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+/* While a run is actually in flight the roll stops being a flourish and
+   becomes the progress signal, so it turns continuously at the same 0.9s the
+   float and glow switch to. */
+@keyframes sb-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
 @keyframes sb-glow {
   0%,
   100% {
@@ -7964,6 +8001,9 @@ tr:hover .board-label-cell.empty {
 }
 .sb-avatar.thinking .sb-avatar-face {
   animation-duration: 0.9s;
+}
+.sb-avatar.thinking .sb-avatar-spin {
+  animation: sb-spin 0.9s linear infinite;
 }
 @keyframes sb-glow-thinking {
   0%,
@@ -7999,7 +8039,9 @@ tr:hover .board-label-cell.empty {
 @media (prefers-reduced-motion: reduce) {
   .sb-avatar,
   .sb-avatar.thinking,
-  .sb-avatar-face {
+  .sb-avatar.thinking .sb-avatar-spin,
+  .sb-avatar-face,
+  .sb-avatar-spin {
     animation: none;
     transform: none;
   }
