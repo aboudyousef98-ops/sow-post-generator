@@ -3172,3 +3172,25 @@ Four asks from his screenshot review of the SVT tab:
 `App.roster.test.tsx` failures, nothing else. `tsc --noEmit` + eslint clean.
 
 Still not deployed — holds for Aboud's "yalla deploy."
+
+---
+
+## ⚠ DEPLOY-TIME GATHER STEP (Aboud 2026-12-03)
+
+Aboud is running a SECOND Claude Code session in parallel ("i will tell u
+when to deploy but gather every new update"). Before the next deploy:
+
+1. `git fetch` and check for remote branches beyond `main`. As of
+   2026-12-03 there is `origin/claude/eager-carson-wh4tz3` — one commit,
+   `company-launch/` planning docs ONLY (11 .md files, no app code, no
+   deploy impact as it stands). The other session may push more.
+2. Ask Aboud / confirm the other session is DONE, then merge its branch
+   into `main` (or confirm it stays unmerged if he says it's separate).
+   Do NOT merge while that session is still building.
+3. Re-run the full gate on the merged result if ANY app file changed
+   (`npx vitest run --no-file-parallelism`, tsc, eslint).
+4. Then the standard deploy rule: live-data backup of all 5 stores →
+   `npx netlify deploy --build --prod` → re-pull stores → diff.
+5. At deploy, confirm the open Scanifly question: tag `@Sara Al Najjar`
+   (current) vs `@design-solrite` — one constant, `SCANIFLY_TAG` in
+   `svtPost.ts`.
