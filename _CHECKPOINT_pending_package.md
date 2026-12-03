@@ -3175,6 +3175,103 @@ Still not deployed — holds for Aboud's "yalla deploy."
 
 ---
 
+## 2026-12-03 (cont.) — Admin › Insights tab: live analytics deck (built, NOT deployed)
+
+**Commit `8a56881`** on `main` ("Admin-only Insights tab: live analytics board
+(Today + Analytics views)"), pushed. Not deployed — this repo is not
+git-connected, so the push shipped nothing.
+
+The standalone boardroom prototype (`SOW-Insights-Boardroom.html`) is now a
+real tab: **Admin › Insights**, fourth sub-tab after Daily Progress.
+
+**The one structural difference from the prototype.** The prototype read a
+frozen aggregate of the v60 backup (`_insights-proto/aggregate.mjs` →
+`insights-data.json`). The tab reads the **live `BoardState` already in the
+browser** — projects, labels, activity, updates. Zero new network calls, zero
+new polling, no server change, no store change: every number recomputes on the
+same poll tick that refreshes the board, and "today" is the device's own
+calendar day.
+
+| File | What it is |
+|---|---|
+| `src/lib/insights.ts` | Pure aggregation: `computeInsights(board, {now, roster})` + window helpers. No DOM, no storage, no clock except the `now` argument. |
+| `src/components/InsightsTab.tsx` | The two views (Today default, Analytics) and the filter bar. |
+| `src/components/InsightsCharts.tsx` | Donut / h-bars / columns / paired columns / sparkline / table, hand-built SVG + CSS. **No chart library.** |
+| `src/components/InsightsTab.css` | The dark petrol deck, every rule scoped under `.insightsRoot`. |
+
+**Reused rather than re-derived:** stage bucketing reads the label section
+flags through `lib/board` (`isCancelledLabel`, `isOutOfScopeLabel`,
+`isReviewLabel`, `isPredesignLabel`), so a label ticked "out of scope" in Edit
+labels lands in Hold / Scope here too. Day bucketing is
+`lib/dates.localDateOf` (a 20:00 Texas edit is the next day in UTC). Blockers
+are parsed with `lib/sowBotNotes.parseSowBotNotes`, not a second regex. Actor
+spellings go through `lib/renames` — apostrophe-insensitively, so Ya'rob /
+Ya’rob / Yarob are one person in every rollup and `SOW Bot - Aboud` is always
+listed apart from the humans.
+
+**Bulk-import rule is DERIVED, not hardcoded.** The prototype pinned
+`IMPORT_DAY = '2026-11-30'` and `min(newPerDay, archivedByStatus['New
+project'])`. Here a row is an import artifact when it is **bot-created AND
+archived AND still in "New project"** — i.e. nobody ever worked it. On the live
+board that selects exactly the same ~321 rows, and it keeps working for the
+next import without an edit. Those rows are excluded from **Received only**;
+they are still in the archived-backlog KPI, which is where they belong.
+
+**Omitted / adapted, deliberately:**
+- **"Stage trend" is NOT ported.** It needs one stage-count snapshot written
+  per day, which nothing does server-side; the prototype rebuilt it from 18
+  dated `_versions/` backups, which only a laptop can do. Its slot carries the
+  note bar *"Stage trend needs daily snapshot logging — Phase 2."*
+- Floating `#tip` tooltip → native SVG `<title>` + `title`/`aria-label` per
+  mark. Works on touch and in a screen reader, no state, no pointer handlers.
+- "Report view" / "Print / PDF" dropped — toggling a class on `<body>` is not
+  something an in-app tab should do. "● PROTOTYPE" pill dropped; "ADMIN ONLY"
+  kept.
+- `7d` now means seven days **including today**; the prototype's window was
+  `today − 7`, i.e. eight days.
+- Honest-labelling kept verbatim where it matters: *"Not assessed (no Blockers
+  bullet — Hold SF-check notes)"* is still its own count, never folded into
+  "All clear" (the 2026-11-27 false-all-clear rule).
+
+**Gating.** `MAIN_OF.insights = 'admin'`, so it rides the existing
+`!session || session.role === 'admin'` gate on the Admin strip — a member sees
+no button. The view is guarded again on the same test at the render site, so it
+cannot render for a member even if something else ever set the tab. Insights
+also borrows `.page-wide` (it is a 6-across KPI grid, not a reading column).
+
+**Skeleton** (house rule): `InsightsSkeleton` mirrors the loaded geometry and
+shows only while the FIRST board pull is in flight and the board is still
+empty — an `ins-*`-scoped reuse of `Skeleton.tsx` with the deck's own bone
+colour.
+
+**Fonts.** Afacad Flux appended to the EXISTING Google Fonts link in
+`index.html` (same request, already preconnected; Google serves the woff2 only
+for a family that is actually used, so nobody who never opens this tab
+downloads it). Figtree is the fallback.
+
+**Gates:** 26 new tests — `src/lib/insights.test.ts` (20: status/stage
+resolution incl. explicit-tick override, active-board-only counting, import
+exclusion, Ya'rob/Yarob merge + →Done counting, stuck days/approx + Hold
+excluded from the attention view, avg-days n≥5 floor, blocker categories +
+not-assessed, coordinator load, empty board) and
+`src/components/InsightsTab.test.tsx` (5: Today KPIs from a fixture board,
+Analytics switch + the Phase-2 note bar, chart↔table toggle, skeleton, empty
+board). Two App-level gating assertions added to `App.phase9.test.tsx` (member
+sees no Insights button and no `.insightsRoot`; admin renders the deck) — new
+assertions on an existing mount plus one new test, deliberately not a new
+full-App test file.
+
+Full suite **114 files / 2048 tests — 2046 passed**, with the **same 2
+pre-existing `App.roster.test.tsx` failures** as every entry above (they fail
+in isolation too, and failed identically on the pre-change baseline: 112 files
+/ 2022, 2020 passed). `tsc --noEmit` clean, `eslint src netlify` clean,
+`vite build` clean (`index` chunk 953.25 kB / 278.18 kB gzip, CSS 137.93 kB /
+24.25 kB gzip — no new dependency, the whole tab is hand-built SVG).
+
+Still not deployed — holds for Aboud's "yalla deploy."
+
+---
+
 ## ⚠ DEPLOY-TIME GATHER STEP (Aboud 2026-12-03)
 
 Aboud is running a SECOND Claude Code session in parallel ("i will tell u
