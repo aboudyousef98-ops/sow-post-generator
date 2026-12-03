@@ -3138,3 +3138,37 @@ above, verified unrelated (fail with this change stashed). `tsc --noEmit`
 clean.
 
 Still not deployed — holds for Aboud's "yalla deploy."
+
+---
+
+## 2026-12-03 (cont.) — SVT form round: polish button, POV line, location dropdowns, clearance row (built, NOT deployed)
+
+Four asks from his screenshot review of the SVT tab:
+
+1. **"✉️ Polish a message" hidden on the SVT tab** (SOW tab keeps it; the
+   🦜 polish/rewrite buttons untouched on both). `ComposeTab.tsx`,
+   `composeMode === 'sow'` gate on the button AND the panel render.
+2. **HO_UNKNOWN_LINE reworded** (his "From our point of view…" ask):
+   `From our point of view, since the homeowner has no stated preference for
+   the battery location, this proposal is the most cost-efficient option and
+   the easiest for the installers.` Constant-only change — every output and
+   test follows.
+3. **Battery-location dropdowns** ("for a better UI… a drop down that
+   changes the text"). New `src/lib/locationPhrase.ts`:
+   `composeLocation`/`parseLocation` — Location (N/S/E/W wall, Garage,
+   Custom text…) × Interior/Exterior → canonical phrase ("on the exterior of
+   the north wall", "in the garage") written INTO the same text fields the
+   posts already read (`install.batteryLocation`, `svt.alt1/2Location`).
+   **Zero new record keys, zero migration, zero server change, post builders
+   untouched**; old free-text drafts render as Custom text. Applied to SOW
+   preferred (both branches) + both alternatives; **HO preferred location
+   stays free text on purpose** (the homeowner's own words). "Posts as: …"
+   hint previews the printed line. Custom box keeps full polish wiring.
+4. **Clearance check on one row** — `install-row install-row-even` on that
+   row; `.install-row-even .field input` now width:100% like the select.
+
+**Gates:** 26 new tests (`locationPhrase.test.ts` 21,
+`SvtCard.location.test.tsx` 5). Full suite 2020 passed — same 2 pre-existing
+`App.roster.test.tsx` failures, nothing else. `tsc --noEmit` + eslint clean.
+
+Still not deployed — holds for Aboud's "yalla deploy."

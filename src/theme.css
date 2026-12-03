@@ -1303,7 +1303,11 @@ table.list tr.row:hover {
   min-width: 0;
 }
 
-.install-row-even .field select {
+/* Aboud 2026-12-03: the Clearance check row (select + three number inputs)
+   needed the same full-width treatment the select already had, or the inputs
+   stayed their browser default width and wrapped oddly inside the 230px column. */
+.install-row-even .field select,
+.install-row-even .field input {
   width: 100%;
 }
 .install-subhead {

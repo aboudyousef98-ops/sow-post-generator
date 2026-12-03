@@ -495,16 +495,19 @@ export default function ComposeTab({
           )}
         </button>
         {/* Scratch message polisher (Aboud 2026-11-24): a free-text rewrite with
-            the SOW-team persona, independent of the Compose boxes. */}
-        <button
-          type="button"
-          className="btn secondary"
-          aria-expanded={showMsgPolish}
-          onClick={() => setShowMsgPolish((v) => !v)}
-          title="Paste a rough Slack/Teams message and get a professional version to copy"
-        >
-          ✉️ Polish a message
-        </button>
+            the SOW-team persona, independent of the Compose boxes.
+            Aboud 2026-12-03 — no scratch message polisher on the SVT tab. */}
+        {composeMode === 'sow' && (
+          <button
+            type="button"
+            className="btn secondary"
+            aria-expanded={showMsgPolish}
+            onClick={() => setShowMsgPolish((v) => !v)}
+            title="Paste a rough Slack/Teams message and get a professional version to copy"
+          >
+            ✉️ Polish a message
+          </button>
+        )}
         {polishState.ms !== undefined && polishState.busy === false && (
           <span className="muted">Polished ✓ {(polishState.ms / 1000).toFixed(1)}s</span>
         )}
@@ -517,7 +520,9 @@ export default function ComposeTab({
           </button>
         </div>
       )}
-      {showMsgPolish && <MessagePolisher aiAvailable={aiAvailable} onClose={() => setShowMsgPolish(false)} />}
+      {composeMode === 'sow' && showMsgPolish && (
+        <MessagePolisher aiAvailable={aiAvailable} onClose={() => setShowMsgPolish(false)} />
+      )}
     </>
   );
 

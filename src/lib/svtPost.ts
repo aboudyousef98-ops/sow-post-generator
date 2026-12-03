@@ -60,9 +60,10 @@ export const HO_AGREES_LINE = 'The homeowner agrees with the proposed battery lo
  * we'll go with the approach that works best for us: the most cost-efficient
  * option and the easiest for the installers"). Distinct from an unanswered
  * question, which still prints nothing.
+ * Reworded to lead with our point of view (Aboud 2026-12-03).
  */
 export const HO_UNKNOWN_LINE =
-  'The homeowner has no stated preference for the battery location — this proposal is the most cost-efficient option and the easiest for the installers.';
+  'From our point of view, since the homeowner has no stated preference for the battery location, this proposal is the most cost-efficient option and the easiest for the installers.';
 
 /** Default required clearance, in inches. Overridable per record on purpose. */
 export const CLEAR_REQUIRED_DEFAULT = 36;

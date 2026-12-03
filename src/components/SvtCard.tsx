@@ -21,6 +21,7 @@ import {
   servicesOf,
   SVT_TEXT_FIELDS,
 } from '../lib/installNotes';
+import { composeLocation, LOC_AREAS, parseLocation, type LocArea, type LocPlacement } from '../lib/locationPhrase';
 import { CLEAR_REQUIRED_DEFAULT, HO_ACTIONS, STACK_KWH, SVT_PATHS, wallNeeded } from '../lib/svtPost';
 import { useEffect, useState } from 'react';
 import type {
@@ -243,6 +244,93 @@ export default function SvtCard({
   useEffect(() => setExtraAlts(0), [record.id]);
   const altCount = Math.max(filledAlts, extraAlts);
 
+  // Location dropdowns (Aboud 2026-12-03, "for a better UI"): keyed custom-text
+  // fallback, one flag per slot ('sow' | 'alt1' | 'alt2'), reset on a new
+  // record exactly like extraAlts above.
+  const [customLoc, setCustomLoc] = useState<Record<string, boolean>>({});
+  useEffect(() => setCustomLoc({}), [record.id]);
+
+  /**
+   * Location dropdowns (Aboud 2026-12-03, "for a better UI"): two selects that
+   * WRITE the canonical phrase into the same text field the post reads. A
+   * draft whose text doesn't parse (older records, odd spots) falls back to
+   * the free-text box via "Custom text…".
+   */
+  const locationPicker = (
+    current: string,
+    setText: (v: string) => void,
+    customBox: React.ReactNode,
+    slot: 'sow' | 'alt1' | 'alt2',
+  ) => {
+    const parsed = parseLocation(current);
+    const isCustom = customLoc[slot] === true || (current.trim() !== '' && parsed === undefined);
+    if (isCustom) {
+      return (
+        <div>
+          {customBox}
+          <button
+            type="button"
+            className="btn link small"
+            onClick={() => {
+              // The text was free-form and this is the user explicitly
+              // abandoning it — mirror removeAlt's directness: if it does not
+              // parse, clear it too, rather than leave a dropdown lying.
+              if (current.trim() !== '' && parseLocation(current) === undefined) setText('');
+              setCustomLoc((c) => ({ ...c, [slot]: false }));
+            }}
+          >
+            Use dropdowns
+          </button>
+        </div>
+      );
+    }
+    const preview = parsed ? composeLocation(parsed.area, parsed.placement) : '';
+    const hint = slot === 'sow' ? `Batteries will be installed ${preview}.` : `Alternative location: ${preview}.`;
+    return (
+      <div>
+        <div className="install-row">
+          <label className="field">
+            Location
+            <select
+              value={parsed?.area ?? ''}
+              onChange={(e) => {
+                const v = e.target.value;
+                if (v === '') setText('');
+                else if (v === '__custom__') setCustomLoc((c) => ({ ...c, [slot]: true }));
+                else setText(composeLocation(v as LocArea, parsed?.placement));
+              }}
+            >
+              <option value="">—</option>
+              {LOC_AREAS.map((a) => (
+                <option key={a.value} value={a.value}>
+                  {a.label}
+                </option>
+              ))}
+              <option value="__custom__">Custom text…</option>
+            </select>
+          </label>
+          {parsed && (
+            <label className="field">
+              Interior / Exterior
+              <select
+                value={parsed.placement ?? ''}
+                onChange={(e) => {
+                  const v = e.target.value as LocPlacement | '';
+                  setText(composeLocation(parsed.area, v === '' ? undefined : v));
+                }}
+              >
+                <option value="">—</option>
+                <option value="interior">Interior</option>
+                <option value="exterior">Exterior</option>
+              </select>
+            </label>
+          )}
+        </div>
+        {parsed && <span className="field-hint">Posts as: &quot;{hint}&quot;</span>}
+      </div>
+    );
+  };
+
   // The live clearance verdict, mirroring clearanceLines() in svtPost.ts:
   // both numbers are needed, equal counts as met, and the remainder is
   // rounded the same way the printed sentence rounds it.
@@ -295,7 +383,14 @@ export default function SvtCard({
 
       {/* No stated preference: SOW picks the location outright. */}
       {s.hoHasPreference === false && (
-        <div className="note-grid">{installBox('batteryLocation', 'Battery location (SOW preferred)', 1)}</div>
+        <div className="note-grid">
+          {locationPicker(
+            n.batteryLocation ?? '',
+            (v) => setInstallText('batteryLocation', 'install.batteryLocation', v),
+            installBox('batteryLocation', 'Battery location (SOW preferred)', 1),
+            'sow',
+          )}
+        </div>
       )}
 
       {/* The homeowner has a preference: capture it, our analysis, then whether
@@ -325,7 +420,12 @@ export default function SvtCard({
           )}
           {s.sowAgrees === false && (
             <div className="note-grid">
-              {installBox('batteryLocation', 'SOW preferred location', 1)}
+              {locationPicker(
+                n.batteryLocation ?? '',
+                (v) => setInstallText('batteryLocation', 'install.batteryLocation', v),
+                installBox('batteryLocation', 'SOW preferred location', 1),
+                'sow',
+              )}
               {svtBox('hoReason', 'Why the HO’s does not work', 2)}
             </div>
           )}
@@ -342,7 +442,12 @@ export default function SvtCard({
             )}
           </div>
           <div className="note-grid">
-            {svtBox('alt1Location', 'Location', 1)}
+            {locationPicker(
+              s.alt1Location ?? '',
+              (v) => setSvtText('alt1Location', 'svt.alt1Location', v),
+              svtBox('alt1Location', 'Location', 1),
+              'alt1',
+            )}
             {svtBox('alt1Reason', 'Reason', 1)}
           </div>
         </div>
@@ -356,7 +461,12 @@ export default function SvtCard({
             </button>
           </div>
           <div className="note-grid">
-            {svtBox('alt2Location', 'Location', 1)}
+            {locationPicker(
+              s.alt2Location ?? '',
+              (v) => setSvtText('alt2Location', 'svt.alt2Location', v),
+              svtBox('alt2Location', 'Location', 1),
+              'alt2',
+            )}
             {svtBox('alt2Reason', 'Reason', 1)}
           </div>
         </div>
@@ -478,7 +588,9 @@ export default function SvtCard({
       </div>
 
       <div className="install-subhead">Clearance check</div>
-      <div className="install-row">
+      {/* Aboud 2026-12-03: one row on desktop — install-row-even's fixed
+          230px columns fit all four fields (4x230 + 3x10 gap = 950px). */}
+      <div className="install-row install-row-even">
         <label className="field">
           Measured on
           <select
