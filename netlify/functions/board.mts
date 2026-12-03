@@ -98,7 +98,8 @@ export default async (req: Request): Promise<Response> => {
           }),
         );
         await fireStatusChangeWebhooks(store, newActivity, merged.projects as unknown as { id: string; name: string }[]);
-        return jsonResponse(200, { board: merged }, cors);
+        // `etag` lets the pusher's pollsync skip re-downloading its own write.
+        return jsonResponse(200, { board: merged, etag: res.etag }, cors);
       }
     }
     return jsonResponse(503, { error: 'conflict, retry' }, cors);

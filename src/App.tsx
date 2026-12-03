@@ -20,6 +20,8 @@ import {
   fetchSharedRecords,
   fetchSharedUsers,
   health,
+  pollSync,
+  type SyncStore,
   putSharedAhjs,
   putSharedBoard,
   putSharedExtraWork,
@@ -264,17 +266,23 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
   }, []);
 
   // Per-store sync health; the pill is green only when ALL stores are ok.
-  const storeSync = useRef<{ records: boolean; ahjs: boolean; board: boolean; extrawork: boolean }>({
+  const storeSync = useRef<Record<SyncStore, boolean>>({
     records: false,
     ahjs: false,
     board: false,
     extrawork: false,
   });
-  const reportSync = useCallback((store: 'records' | 'ahjs' | 'board' | 'extrawork', ok: boolean) => {
+  const reportSync = useCallback((store: SyncStore, ok: boolean) => {
     storeSync.current[store] = ok;
     const s = storeSync.current;
     setSyncStatus(s.records && s.ahjs && s.board && s.extrawork ? 'synced' : 'local');
   }, []);
+
+  // Stores whose last push FAILED (2026-12-03). Before this, a failed push had
+  // no retry at all: the pill flipped to "not saved" and the data sat in
+  // localStorage until the user happened to make ANOTHER edit — which could be
+  // never. Now every poll tick re-pushes whatever is pending until it lands.
+  const pendingPush = useRef<Set<SyncStore>>(new Set());
 
   // A server response is a SNAPSHOT of what we pushed, merged with the store —
   // by the time it arrives the user may have made newer local changes, so it
@@ -294,24 +302,6 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
       return merged;
     });
   }, []);
-
-  // Phase 4: every records change is pushed to the shared Netlify Blobs store
-  // (debounced). localStorage stays the offline cache; a failed push just
-  // flips the pill to "Local only" and the next successful push self-heals.
-  const pushTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const setRecords = useCallback((r: PostRecord[]) => {
-    setRecordsState(r);
-    saveRecords(r);
-    clearTimeout(pushTimer.current);
-    pushTimer.current = setTimeout(() => {
-      putSharedRecords(r)
-        .then((merged) => {
-          applyServerRecords(merged);
-          reportSync('records', true);
-        })
-        .catch(() => reportSync('records', false));
-    }, 1500);
-  }, [applyServerRecords, reportSync]);
 
   // The Project Board syncs the same way: localStorage cache + debounced push;
   // the server merges and returns the authoritative state.
@@ -335,22 +325,56 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
       return merged;
     });
   }, []);
+
+  // One push path per store (2026-12-03), shared by the debounced edit-driven
+  // pushes below and the poll-tick retry. It reads the CURRENT local state
+  // from storage — every setX saves synchronously before scheduling a push —
+  // so a retry can never re-send a stale snapshot. Success clears the store
+  // from pendingPush; failure books it for the next poll tick.
+  const pushStore = useCallback(
+    (store: SyncStore) => {
+      const push: Record<SyncStore, () => Promise<unknown>> = {
+        records: () => putSharedRecords(loadRecords()).then(applyServerRecords),
+        ahjs: () => putSharedAhjs(loadAhjs()).then(applyServerAhjs),
+        board: () => putSharedBoard(loadBoard()).then(applyServerBoard),
+        extrawork: () => putSharedExtraWork(loadExtraWork().entries).then(applyServerExtraWork),
+      };
+      push[store]()
+        .then(() => {
+          pendingPush.current.delete(store);
+          reportSync(store, true);
+        })
+        .catch(() => {
+          pendingPush.current.add(store);
+          reportSync(store, false);
+        });
+    },
+    [applyServerRecords, applyServerAhjs, applyServerBoard, applyServerExtraWork, reportSync],
+  );
+
+  // Phase 4: every records change is pushed to the shared Netlify Blobs store
+  // (debounced). localStorage stays the offline cache; a failed push flips the
+  // pill to "not saved" and the poll tick retries it until it lands.
+  const pushTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const setRecords = useCallback(
+    (r: PostRecord[]) => {
+      setRecordsState(r);
+      saveRecords(r);
+      clearTimeout(pushTimer.current);
+      pushTimer.current = setTimeout(() => pushStore('records'), 1500);
+    },
+    [pushStore],
+  );
+
   const extraWorkPushTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const setExtraWork = useCallback(
     (s: ExtraWorkState) => {
       setExtraWorkState(s);
       saveExtraWork(s);
       clearTimeout(extraWorkPushTimer.current);
-      extraWorkPushTimer.current = setTimeout(() => {
-        putSharedExtraWork(s.entries)
-          .then((merged) => {
-            applyServerExtraWork(merged);
-            reportSync('extrawork', true);
-          })
-          .catch(() => reportSync('extrawork', false));
-      }, 1500);
+      extraWorkPushTimer.current = setTimeout(() => pushStore('extrawork'), 1500);
     },
-    [applyServerExtraWork, reportSync],
+    [pushStore],
   );
 
   const boardPushTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -359,59 +383,57 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
       setBoardState(b);
       saveBoard(b);
       clearTimeout(boardPushTimer.current);
-      boardPushTimer.current = setTimeout(() => {
-        putSharedBoard(b)
-          .then((merged) => {
-            applyServerBoard(merged);
-            reportSync('board', true);
-          })
-          .catch(() => reportSync('board', false));
-      }, 1000);
+      boardPushTimer.current = setTimeout(() => pushStore('board'), 1000);
     },
-    [applyServerBoard, reportSync],
+    [pushStore],
   );
 
-  // "Live" board updates without websockets: refetch on an interval while the
-  // page is visible, and on window focus. Pull-only — pushes stay edit-driven.
+  // "Live" updates without websockets: ONE cheap /pollsync request on an
+  // interval while the page is visible, and on window focus. The request
+  // carries the etags this tab last saw; the server answers data only for
+  // stores that actually changed, so an idle tick costs ~300 bytes where the
+  // old board+extrawork GET pair cost ~2.1 MB — which is also why records and
+  // AHJs can finally be in the loop (before 2026-12-03 they synced only at
+  // page load, so a teammate's Post column stayed stale until a full reload).
+  // Pushes stay edit-driven; the tick only RETRIES pushes that failed.
   useEffect(() => {
     const pull = () => {
       if (document.visibilityState !== 'visible') return;
-      fetchSharedBoard()
-        .then((server) => {
-          applyServerBoard(server);
-          reportSync('board', true);
+      pollSync()
+        .then((changed) => {
+          if (changed.records) applyServerRecords(changed.records);
+          if (changed.ahjs) applyServerAhjs(changed.ahjs);
+          if (changed.board) applyServerBoard(changed.board);
+          if (changed.extrawork) applyServerExtraWork(changed.extrawork);
+          for (const store of ['records', 'ahjs', 'board', 'extrawork'] as const) {
+            if (pendingPush.current.has(store)) pushStore(store);
+            else reportSync(store, true);
+          }
         })
-        .catch(() => reportSync('board', false));
-      fetchSharedExtraWork()
-        .then((server) => {
-          applyServerExtraWork(server);
-          reportSync('extrawork', true);
-        })
-        .catch(() => reportSync('extrawork', false));
+        .catch(() => {
+          // The poll itself failed — nothing round-tripped, say so for all four.
+          for (const store of ['records', 'ahjs', 'board', 'extrawork'] as const) reportSync(store, false);
+        });
     };
-    const interval = setInterval(pull, 15000);
+    const interval = setInterval(pull, 10000);
     window.addEventListener('focus', pull);
     return () => {
       clearInterval(interval);
       window.removeEventListener('focus', pull);
     };
-  }, [applyServerBoard, applyServerExtraWork, reportSync]);
+  }, [applyServerRecords, applyServerAhjs, applyServerBoard, applyServerExtraWork, pushStore, reportSync]);
 
   // AHJ boards sync the same way (Phase 5): debounced deep-merge push.
   const ahjPushTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const setAhjs = useCallback((a: Ahj[]) => {
-    setAhjsState(a);
-    saveAhjs(a);
-    clearTimeout(ahjPushTimer.current);
-    ahjPushTimer.current = setTimeout(() => {
-      putSharedAhjs(a)
-        .then((merged) => {
-          applyServerAhjs(merged);
-          reportSync('ahjs', true);
-        })
-        .catch(() => reportSync('ahjs', false));
-    }, 1500);
-  }, [applyServerAhjs, reportSync]);
+  const setAhjs = useCallback(
+    (a: Ahj[]) => {
+      setAhjsState(a);
+      saveAhjs(a);
+      clearTimeout(ahjPushTimer.current);
+      ahjPushTimer.current = setTimeout(() => pushStore('ahjs'), 1500);
+    },
+    [pushStore],
+  );
 
   // Initial sync: pull the shared history + AHJ boards, merge (newer updatedAt
   // wins; AHJ posts merge individually), then push so local-only data reaches
@@ -446,10 +468,13 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
           applyServerExtraWork(final);
         })(),
       ]);
-      reportSync('records', results[0].status === 'fulfilled');
-      reportSync('ahjs', results[1].status === 'fulfilled');
-      reportSync('board', results[2].status === 'fulfilled');
-      reportSync('extrawork', results[3].status === 'fulfilled');
+      (['records', 'ahjs', 'board', 'extrawork'] as const).forEach((store, i) => {
+        const ok = results[i].status === 'fulfilled';
+        // A failed mount sync means the PUSH half died too — book a retry on
+        // the poll tick so local-only work still reaches the team (2026-12-03).
+        if (!ok) pendingPush.current.add(store);
+        reportSync(store, ok);
+      });
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- run once on mount
   }, []);

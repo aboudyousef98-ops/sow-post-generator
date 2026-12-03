@@ -60,7 +60,8 @@ export default async (req: Request): Promise<Response> => {
         console.log(
           JSON.stringify({ at: new Date().toISOString(), endpoint: 'records', put: parsed.data.records.length, total: merged.length, attempt }),
         );
-        return jsonResponse(200, { records: merged }, cors);
+        // `etag` lets the pusher's pollsync skip re-downloading its own write.
+        return jsonResponse(200, { records: merged, etag: res.etag }, cors);
       }
     }
     return jsonResponse(503, { error: 'conflict, retry' }, cors);

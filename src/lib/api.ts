@@ -140,7 +140,8 @@ export async function putSharedRecords(records: PostRecord[]): Promise<PostRecor
     body: JSON.stringify({ records }),
   });
   if (!res.ok) throw { status: res.status, message: `HTTP ${res.status}` } satisfies ApiError;
-  const json = (await res.json()) as { records?: PostRecord[] };
+  const json = (await res.json()) as { records?: PostRecord[]; etag?: string };
+  rememberEtag('records', json.etag);
   return Array.isArray(json.records) ? json.records : records;
 }
 
@@ -168,7 +169,8 @@ export async function putSharedAhjs(ahjs: Ahj[]): Promise<Ahj[]> {
     body: JSON.stringify({ ahjs }),
   });
   if (!res.ok) throw { status: res.status, message: `HTTP ${res.status}` } satisfies ApiError;
-  const json = (await res.json()) as { ahjs?: Ahj[] };
+  const json = (await res.json()) as { ahjs?: Ahj[]; etag?: string };
+  rememberEtag('ahjs', json.etag);
   return Array.isArray(json.ahjs) ? json.ahjs : ahjs;
 }
 
@@ -227,7 +229,8 @@ export async function putSharedBoard(board: BoardState): Promise<BoardState> {
     body: JSON.stringify(board),
   });
   if (!res.ok) throw { status: res.status, message: `HTTP ${res.status}` } satisfies ApiError;
-  const json = (await res.json()) as { board?: BoardState };
+  const json = (await res.json()) as { board?: BoardState; etag?: string };
+  rememberEtag('board', json.etag);
   return json.board && Array.isArray(json.board.projects) ? json.board : board;
 }
 
@@ -255,8 +258,71 @@ export async function putSharedExtraWork(entries: ExtraWorkEntry[]): Promise<Ext
     body: JSON.stringify({ entries }),
   });
   if (!res.ok) throw { status: res.status, message: `HTTP ${res.status}` } satisfies ApiError;
-  const json = (await res.json()) as { entries?: ExtraWorkEntry[] };
+  const json = (await res.json()) as { entries?: ExtraWorkEntry[]; etag?: string };
+  rememberEtag('extrawork', json.etag);
   return Array.isArray(json.entries) ? json.entries : entries;
+}
+
+// ---- ETag poll: /api/pollsync (2026-12-03) ---------------------------------
+// One POST per tick carrying the etags this tab last saw for the four shared
+// stores; the server answers data ONLY for stores that actually changed.
+// Replaces the 15 s full-body board+extrawork GET pair — an idle tick went
+// from ~2.1 MB to ~300 bytes, and records/ahjs (which never polled at all)
+// joined the loop. The registry is module state: per tab, in memory, reset
+// by a page load — which is exactly when the mount sync re-downloads
+// everything anyway.
+
+export type SyncStore = 'records' | 'ahjs' | 'board' | 'extrawork';
+
+const SYNC_STORES: readonly SyncStore[] = ['records', 'ahjs', 'board', 'extrawork'];
+
+const syncEtags: Partial<Record<SyncStore, string>> = {};
+
+/** Test-only: module state survives between vitest cases. */
+export function resetSyncEtags(): void {
+  for (const key of SYNC_STORES) delete syncEtags[key];
+}
+
+function rememberEtag(store: SyncStore, etag: unknown): void {
+  if (typeof etag === 'string' && etag) syncEtags[store] = etag;
+}
+
+/** Only the stores that changed since this tab last looked; absent = no news. */
+export interface PollSyncChanges {
+  records?: PostRecord[];
+  ahjs?: Ahj[];
+  board?: BoardState;
+  extrawork?: ExtraWorkEntry[];
+}
+
+interface PollStoreAnswer {
+  etag?: string;
+  data?: unknown;
+}
+
+export async function pollSync(): Promise<PollSyncChanges> {
+  const res = await fetch(`/api/${TOKEN}/pollsync`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ etags: syncEtags }),
+  });
+  if (!res.ok) throw { status: res.status, message: `HTTP ${res.status}` } satisfies ApiError;
+  const json = (await res.json()) as { stores?: Partial<Record<SyncStore, PollStoreAnswer>> };
+  const stores = json.stores;
+  if (!stores) throw { status: 502, message: 'Bad pollsync response' } satisfies ApiError;
+
+  const out: PollSyncChanges = {};
+  if (Array.isArray(stores.records?.data)) out.records = stores.records.data as PostRecord[];
+  if (Array.isArray(stores.ahjs?.data)) out.ahjs = stores.ahjs.data as Ahj[];
+  const board = stores.board?.data as BoardState | undefined;
+  if (board && Array.isArray(board.projects)) out.board = board;
+  const extrawork = stores.extrawork?.data as { entries?: ExtraWorkEntry[] } | undefined;
+  if (extrawork && Array.isArray(extrawork.entries)) out.extrawork = extrawork.entries;
+
+  // Remember etags only after the payload parsed — a half-read answer must
+  // not stop the next tick from re-asking.
+  for (const key of SYNC_STORES) rememberEtag(key, stores[key]?.etag);
+  return out;
 }
 
 // ---- Bot API: tokens + webhook config (Netlify Functions behind /api) ------

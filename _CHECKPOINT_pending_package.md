@@ -3016,3 +3016,87 @@ strip/more CSS left in place (dead, harmless) — one cleanup pass owed.
 ⚠ Still waiting on Aboud (the card ships safely without them): confirm the
 7-step order; tell SOW Bot yes/no on the 9 AM prefix switch — the timeline
 never draws until the bot writes prefixes.
+
+---
+
+## 2026-12-03 — Sync fix: ETag poll + push retry + records/AHJs live ✅ done, tested — PENDING
+
+**Ask (Aboud):** "when i modify something it is not appearing fast at other
+people board, why?" → diagnosis confirmed three causes, he said build the
+fixes (Supabase/realtime explicitly deferred to a later conversation):
+1. polling was the only "live" mechanism: board+extrawork full-body GETs
+   every 15 s — measured live: **board 2.08 MB + extrawork 34 KB = ~2.1 MB
+   per tick per open tab**, the entire ~170 GB/mo bandwidth problem;
+2. **records (1.6 MB) and ahjs (179 KB) never polled at all** — a post/draft
+   edit (and the board's Post column, which renders from records) reached
+   teammates only on a full page reload;
+3. **a failed push never retried** — "not saved" sat in localStorage until
+   the user happened to edit again, which could be never.
+
+### Server
+- **New `netlify/functions/pollsync.mts`** — POST `/api/<token>/pollsync`,
+  body `{ etags: { records?, ahjs?, board?, extrawork? } }`. Per store:
+  `getMetadata` (metadata only, no body transfer); etag match → answers
+  `{ etag }` only; changed/unknown → full data + fresh etag; missing blob →
+  the same defaults as the GET endpoints. All four concurrently. Same guard,
+  eventual-consistency reads (poll reconciles itself), no logging (every
+  10 s × tabs would be noise).
+- **The four PUT handlers** (board/records/ahjs/extrawork) now include
+  `etag: res.etag` in their 200 body — the pusher's own next poll answers
+  etag-only instead of re-downloading its own write.
+- **netlify.toml**: `/api/:token/pollsync` redirect block (the run-sow-bot
+  lesson — no catch-all exists).
+- GET endpoints deliberately UNTOUCHED: nothing polls them anymore and the
+  mount sync wants full data anyway — zero risk added to the mount path.
+
+### Client
+- `src/lib/api.ts` — module-level etag registry (per tab, in memory;
+  a reload re-downloads everything at mount anyway) + `pollSync()` returning
+  only the stores that changed; the four PUT helpers teach the registry.
+- `src/App.tsx` — the 15 s board+extrawork pull is now ONE `/pollsync` every
+  **10 s** (+ window focus, visible-tab gate unchanged) covering ALL FOUR
+  stores. Idle tick ~300 bytes. 10 s chosen over 5 s deliberately: one
+  combined call at 10 s is FEWER function invocations than today's two GETs
+  at 15 s (360 vs 480/hr/tab) — faster sync AND lower Netlify credit burn.
+- **Push retry**: new `pendingPush` set + one shared `pushStore(store)` path
+  (used by all four debounced pushes AND the retry; reads current local
+  state from storage, so a retry can never send a stale snapshot). Push
+  fails → store booked; every poll tick re-pushes pending stores until they
+  land; a failed MOUNT sync books a retry too. The pill self-heals without
+  waiting for the user's next edit.
+
+### Worst-case latency, before → after
+| store | before | after |
+|---|---|---|
+| board / extrawork | ~16.5 s | ~11 s |
+| records (Post column) / ahjs | **never until reload** | ~11.5 s |
+| failed push | until the NEXT manual edit (possibly never) | next 10 s tick |
+
+### Gates
+New tests: `netlify/functions/lib/pollsync.test.ts` (6, request-level),
+`src/lib/apiPollSync.test.ts` (4, etag registry contract),
+`src/App.pushretry.test.tsx` (2: mount-failed board push heals on the focus
+pull; a pollsync records payload lands in localStorage — the no-reload pin).
+Full suite **110 files / 1991 passed** — the only failures are the 2
+pre-existing `App.roster.test.tsx` ones (verified failing with this change
+stashed; not from this work — needs its own look). `tsc --noEmit`, `eslint`
+(all touched files), `vite build` clean.
+
+### Verify after deploy (can't be proven locally — the blobs emulator has no etags)
+1. Network tab on the live site: two consecutive `/pollsync` responses while
+   idle must be ~300 bytes (stores answer etag-only).
+2. After saving a board edit, the NEXT `/pollsync` should also be small —
+   if it re-downloads 2 MB once, the `setJSON` etag format differs from
+   `getMetadata`'s (harmless but worth normalizing).
+3. Two browsers: a draft edit in one appears in the other's Post column
+   within ~15 s without a reload.
+
+### Known behaviour changes to tell the team
+- Records now sync live: a teammate editing the SAME draft can collide with
+  you mid-edit — last write (per record, by updatedAt) wins. Same LWW model
+  the board always had, just visible now.
+- Board changes land in ~5–11 s instead of ~16 s.
+
+**Deliberately NOT built** (deferred with Aboud, in order): Supabase /
+realtime push — the proper fix, a real project because the LWW merge layer
+is also the offline engine (see `supabase-selfhost-and-sow-db` memory).

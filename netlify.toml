@@ -95,6 +95,14 @@
   to = "/.netlify/functions/run-sow-bot"
   status = 200
 
+# ETag poll (2026-12-03) — ONE request for all four shared stores; answers
+# etag-only for stores that didn't change. Replaced the client's 15 s
+# full-body board+extrawork GET pair.
+[[redirects]]
+  from = "/api/:token/pollsync"
+  to = "/.netlify/functions/pollsync"
+  status = 200
+
 # Bot API (Aboud 2026-11-23) — the BEARER lane. A splat, because the router
 # inside bot.mts handles /api/bot/v1/<anything>. The :token rules above never
 # match these (they are 4+ segments), so order is not load-bearing.
