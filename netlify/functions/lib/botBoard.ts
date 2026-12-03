@@ -6,6 +6,8 @@
 // rules the API needs, so the function bundle never has to import the whole
 // client tree. They operate on the loose blob shapes.
 
+import { type SfNotes, sfNotesSummary } from './botSfNotes';
+
 export interface Label {
   id: string;
   columnKey: string;
@@ -82,6 +84,16 @@ export interface Project {
   redesignHistory?: RedesignHistoryEntry[];
   /** Server-stamped whenever any field above changes. */
   redesignUpdatedAt?: string;
+  /**
+   * The five Salesforce note fields the Compose banner reads (SOW Bot
+   * request, 2026-12-04). Two writers now: the board tab's "Import from
+   * Salesforce" .xlsx flow, which may overwrite and clear, and
+   * `PATCH`/`POST /projects` on this API, which may only FILL AN EMPTY
+   * SECTION — see lib/botSfNotes for the whole rule.
+   */
+  sfNotes?: SfNotes;
+  /** When sfNotes was last mirrored — the banner's "as of" line. */
+  sfNotesAt?: string;
   createdAt?: string;
   createdBy?: string;
   updatedAt?: string;
@@ -422,6 +434,15 @@ export interface BoardRow {
   /** 'possible' untouched for REDESIGN_STALE_DAYS — mirrors
    *  src/lib/boardViews.isRedesignStale, same client/server split as `stale`. */
   redesignStale: boolean;
+  /**
+   * When the Salesforce notes were last mirrored onto this row, or null
+   * (SOW Bot request, 2026-12-04). A SCALAR, deliberately: the five note
+   * bodies are `GET /projects/:id`-only, same "light row, full object on
+   * request" rule as installFeedback. This one timestamp is what lets the
+   * morning run see which of 61 rows still need notes from ONE `GET /board`
+   * call, instead of 61 full per-project fetches.
+   */
+  sfNotesAt: string | null;
 }
 
 export function serializeRow(
@@ -475,6 +496,7 @@ export function serializeRow(
     redesignHistoryCount: (p.redesignHistory ?? []).length,
     redesignUpdatedAt: p.redesignUpdatedAt ?? null,
     redesignStale: isRedesignStale(p, nowIso),
+    sfNotesAt: p.sfNotesAt ?? null,
   };
 }
 
@@ -620,6 +642,11 @@ function displayOf(project: Project, labels: Label[], key: string): string {
     const arr = Array.isArray(v) ? (v as string[]) : [];
     return arr.length ? arr.join(', ') : DASH;
   }
+  // sfNotes is an OBJECT, so it must be rendered the SAME way the log wrote
+  // it (section labels, never the text) — `String(v)` would compare the stored
+  // notes as "[object Object]", which matches no logged value and would turn
+  // every sfNotes entry into a phantom conflict (2026-12-04).
+  if (key === 'sfNotes') return sfNotesSummary(v as SfNotes | undefined);
   if (v === null || v === undefined || v === '') return DASH;
   if (key === 'statusId' || key === 'phaseId' || key === 'preDesignStatusId') return labelName(labels, v as string) ?? DASH;
   if (key === 'rating') return `${v} star${v === 1 ? '' : 's'}`;
@@ -656,6 +683,15 @@ function resolveOld(key: string, display: string, labels: Label[]): { value: unk
     return { value: display === DASH ? undefined : display };
   }
   if (key === 'designedDate') return { value: display === DASH ? null : display };
+  // sfNotes is NOT REVERSIBLE, on purpose (2026-12-04). The log stores the
+  // section LABELS ("Scheduling alerts · AHJ — design requirements"), never
+  // the note bodies — there is no function from that string back to five
+  // paragraphs of AHJ prose. Returning `undefined` lands the key in
+  // `skipped`, which the revert route reports; the alternative (guessing, or
+  // writing `{}`) would delete text the API never saw. A human undoes a notes
+  // mistake by re-running the Salesforce .xlsx import, which is the only
+  // writer allowed to overwrite them anyway.
+  if (key === 'sfNotes') return undefined;
   return undefined;
 }
 

@@ -314,6 +314,93 @@ describe('botBoard — reverseFromActivity restores Redesign fields', () => {
   });
 });
 
+// Salesforce notes (SOW Bot request, 2026-12-04). The light row carries only
+// the TIMESTAMP — the five note bodies are `GET /projects/:id`-only, same
+// "light row, full object on request" rule as installFeedback.
+describe('botBoard — serializeRow carries sfNotesAt (not the notes)', () => {
+  it('is null on a row that was never mirrored', () => {
+    const p: Project = { id: 'p1', name: 'Row', statusId: 'status-working' };
+    const row = serializeRow(p, labels, [], { installDate: null, address: null }, '2026-12-04');
+    expect(row.sfNotesAt).toBeNull();
+  });
+
+  it('carries the timestamp, and never the note text itself', () => {
+    const p: Project = {
+      id: 'p1',
+      name: 'Row',
+      statusId: 'status-working',
+      sfNotes: { alerts: 'Tree trims.', utilityDesign: 'Main breaker upgrade.' },
+      sfNotesAt: '2026-12-04T06:30:00.000Z',
+    };
+    const row = serializeRow(p, labels, [], { installDate: null, address: null }, '2026-12-04');
+    expect(row.sfNotesAt).toBe('2026-12-04T06:30:00.000Z');
+    expect((row as unknown as { sfNotes?: unknown }).sfNotes).toBeUndefined();
+  });
+});
+
+// A summary string ("Scheduling alerts · AHJ — design requirements") is NOT a
+// value — there is no way back from it to the five note bodies. So a logged
+// sfNotes change is reported as SKIPPED and no patch is built for it: revert
+// must never crash on it, and must never write a half-understood object over
+// real notes.
+describe('botBoard — reverseFromActivity refuses to reverse sfNotes', () => {
+  const p: Project = {
+    id: 'p1',
+    name: 'Row',
+    statusId: 'status-working',
+    sfNotes: { alerts: 'Tree trims.' },
+    sfNotesAt: '2026-12-04T06:30:00.000Z',
+  };
+
+  it('skips it — no patch key, no conflict, nothing thrown', () => {
+    const entry: Activity = {
+      id: 'a1',
+      projectId: 'p1',
+      action: 'update',
+      changes: { sfNotes: { old: '—', new: 'Scheduling alerts' } },
+      at: '2026-12-04T06:30:00.000Z',
+    };
+    const { patch, conflicts, skipped } = reverseFromActivity(entry, p, labels);
+    expect(patch).toEqual({});
+    expect(conflicts).toEqual([]);
+    expect(skipped).toEqual(['sfNotes']);
+  });
+
+  it('reverses the OTHER fields in the same entry and leaves sfNotes alone', () => {
+    const withDate: Project = { ...p, designedDate: '2026-12-09' };
+    const entry: Activity = {
+      id: 'a1',
+      projectId: 'p1',
+      action: 'update',
+      changes: {
+        designedDate: { old: '2026-12-04', new: '2026-12-09' },
+        sfNotes: { old: '—', new: 'Scheduling alerts' },
+      },
+      at: '2026-12-04T06:30:00.000Z',
+    };
+    const { patch, conflicts, skipped } = reverseFromActivity(entry, withDate, labels);
+    expect(patch).toEqual({ designedDate: '2026-12-04' });
+    expect(conflicts).toEqual([]);
+    expect(skipped).toEqual(['sfNotes']);
+  });
+
+  it('displays as the section summary, so a moved-on row reads as a conflict rather than garbage', () => {
+    const entry: Activity = {
+      id: 'a1',
+      projectId: 'p1',
+      action: 'update',
+      // The row now carries MORE sections than this entry logged — somebody
+      // (an xlsx import) wrote to it since.
+      changes: { sfNotes: { old: '—', new: 'AHJ — battery requirements' } },
+      at: '2026-12-04T06:30:00.000Z',
+    };
+    const { patch, conflicts, skipped } = reverseFromActivity(entry, p, labels);
+    expect(conflicts).toEqual(['sfNotes']);
+    expect(skipped).toEqual([]);
+    expect(patch).toEqual({});
+  });
+});
+
 describe('botBoard — agingState (mirror of src/lib/boardViews.agingState)', () => {
   it('overdue wins when the install date has passed, even if also stale', () => {
     const p: Project = { id: 'p1', name: 'X', updatedAt: '2026-10-01T00:00:00.000Z' };

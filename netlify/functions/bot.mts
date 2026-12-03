@@ -39,6 +39,7 @@ import {
   serializeRow,
 } from './lib/botBoard';
 import { type AhjLike, type RecordLike as MatchRecord, matchReport } from './lib/botMatch';
+import { type SfNotes, type SfNotesFill, fillEmptySfNotes, parseSfNotes, sfNotesSummary } from './lib/botSfNotes';
 
 type Store = ReturnType<typeof getSowpostStore>;
 
@@ -135,7 +136,11 @@ const FIELD_COLUMN: Record<string, string> = {
 // `redesign`/`redesignNote`/`redesignSource` (Aboud 2026-11-29) have no entry
 // here either, but for the opposite reason to `installFeedback` below: there
 // is no board UI column for them to restrict in the first place — the field
-// is bot-written only, with no human editor to scope against.
+// is bot-written only, with no human editor to scope against. `sfNotes`
+// (2026-12-04) is absent for that same reason — it is a Compose banner, not a
+// board column, so there is no columnPerms rule that could name it; what
+// protects it instead is that this API may only FILL AN EMPTY SECTION and can
+// neither overwrite nor clear one (see lib/botSfNotes).
 // `installFeedback` is deliberately NOT a board-project field and has no
 // entry here, no PATCH route, and no body handling anywhere in this file
 // (2026-11-27, SOW Bot's own request: block the bot specifically, not just
@@ -179,6 +184,11 @@ async function recordIdempotency(store: Store, key: string | null, batchId: stri
 
 function displayValue(key: string, value: unknown, labels: Label[]): string {
   if (key === 'redesignTypes') return Array.isArray(value) && value.length ? value.join(', ') : '—';
+  // sfNotes is an OBJECT — `String(value)` below would log "[object Object]".
+  // The log carries the section LABELS and never the text, exactly as the
+  // browser's own xlsx-import path logs it (src/lib/board.activityForPatch),
+  // because both lanes feed the same activity bell (2026-12-04).
+  if (key === 'sfNotes') return sfNotesSummary(value as SfNotes | undefined);
   if (value === null || value === undefined || value === '') return '—';
   if (key === 'statusId' || key === 'phaseId' || key === 'preDesignStatusId') return labelName(labels, value as string) ?? '—';
   if (key === 'rating') return `${value} star${value === 1 ? '' : 's'}`;
@@ -366,6 +376,14 @@ function projectPayload(
     // Full array, the per-project routes only — same "light row, full object
     // on request" rule as installFeedback above.
     redesignHistory: p.redesignHistory ?? [],
+    // The five Salesforce note bodies, the per-project routes ONLY — same
+    // rule again (2026-12-04). Five free-text fields on every row would
+    // multiply `GET /board`, which the app itself polls every 10 seconds; the
+    // light row carries `sfNotesAt` alone so a run can tell which rows still
+    // need notes without fetching any of this. `sfNotesAt` is repeated here
+    // so this payload is self-contained.
+    sfNotes: p.sfNotes ?? null,
+    sfNotesAt: p.sfNotesAt ?? null,
     updates: (board.updates ?? []).filter((u) => (u as { projectId?: string }).projectId === p.id),
     activity: activity.filter((a) => a.projectId === p.id),
   };
@@ -530,6 +548,21 @@ async function createProject(store: Store, req: Request, who: BotIdentity): Prom
     designedDate = body.designedDate.trim();
   }
 
+  // Salesforce notes (SOW Bot request, 2026-12-04). On CREATE there is no
+  // existing text to protect, so every non-blank section is simply written —
+  // the fill-only-empty rule only has anything to say on PATCH. Reported back
+  // as `sfNotesFilled` so the bot's run log can show what actually landed
+  // rather than what it sent.
+  const sfNotesGiven = body.sfNotes !== undefined;
+  let sfNotesFill: SfNotesFill = { merged: {}, filled: [], skipped: [] };
+  if (sfNotesGiven) {
+    const parsed = parseSfNotes(body.sfNotes);
+    if (!parsed.ok) return err(400, parsed.error);
+    // Through the same merge helper as PATCH, against an empty row — one
+    // definition of "which sections got written", in canonical order.
+    sfNotesFill = fillEmptySfNotes(undefined, parsed.notes);
+  }
+
   const now = new Date().toISOString();
   const batchId = uuid();
   const project: Project = {
@@ -544,12 +577,19 @@ async function createProject(store: Store, req: Request, who: BotIdentity): Prom
     position: Date.parse(now),
     ...(typeof body.sourceUrl === 'string' ? { sourceUrl: body.sourceUrl } : {}),
     ...(typeof body.requestedBy === 'string' ? { requestedBy: body.requestedBy } : {}),
+    // Only when at least one section survived the trim — an all-blank
+    // `sfNotes` must not leave an `sfNotesAt` stamp claiming notes were
+    // mirrored, which is what the Compose banner's "as of" line reads.
+    ...(sfNotesFill.filled.length ? { sfNotes: sfNotesFill.merged, sfNotesAt: now } : {}),
     createdAt: now,
     createdBy: who.displayName,
     updatedAt: now,
     updatedBy: who.displayName,
     schemaVersion: 1,
   };
+  // The create entry logs the NAME only, unchanged by sfNotes support: a
+  // creation is one event ("the bot added this row"), not a diff of every
+  // field it was born with, and `botRemovable` reads this entry's shape.
   const activity: Activity = {
     id: uuid(),
     projectId: project.id,
@@ -568,7 +608,10 @@ async function createProject(store: Store, req: Request, who: BotIdentity): Prom
   const row = serializeRow(project, labels, [activity], { installDate: null, address: null }, now, loads.get((project.coordinator ?? '').trim()));
   await sendWebhook(store, 'project.created', row);
   console.log(JSON.stringify({ at: now, endpoint: 'bot', op: 'create', by: who.username, batchId: batchId.slice(0, 8) }));
-  return jsonResponse(201, { project: row, batchId }, undefined);
+  // `sfNotesFilled` only when `sfNotes` was in the body — absent means "you
+  // did not ask", `[]` means "you asked and every section was blank". A
+  // caller that always sees the key cannot tell those apart.
+  return jsonResponse(201, { project: row, batchId, ...(sfNotesGiven ? { sfNotesFilled: sfNotesFill.filled } : {}) }, undefined);
 }
 
 // ---- PATCH /projects/:id ----------------------------------------------------
@@ -577,8 +620,28 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
   const body = (await readJsonBody(req)) as Record<string, unknown> | null | 'too-large';
   if (body === 'too-large') return err(413, 'payload too large');
   if (!body) return err(400, 'bad payload');
+
+  /**
+   * `dryRun: true` — validate and compute the whole result, write NOTHING
+   * (SOW Bot request, 2026-12-04: "I never test against production data").
+   * Before this, the only way to find out whether a PATCH body was accepted
+   * was to send it at a real row on the live board and then clean up, which
+   * is exactly the loop that created the 321 stray archived rows in November.
+   *
+   * It must be the SAME code path, not a parallel validator: a dry run that
+   * validates differently from the real write is worse than no dry run at
+   * all. So everything below runs normally and only the three side effects
+   * (applyToBoard, recordIdempotency, sendWebhook) are skipped.
+   */
+  if (body.dryRun !== undefined && typeof body.dryRun !== 'boolean') {
+    return err(400, 'dryRun must be a boolean');
+  }
+  const dryRun = body.dryRun === true;
+
   const idemKey = req.headers.get('idempotency-key');
-  const prior = await idempotentBatch(store, idemKey);
+  // A dry run neither consumes nor records an Idempotency-Key — it did not
+  // write, so the key must still be spendable on the real call afterwards.
+  const prior = dryRun ? null : await idempotentBatch(store, idemKey);
   if (prior) return jsonResponse(200, { idempotent: true, batchId: prior }, undefined);
 
   const board = await readBoard(store);
@@ -654,7 +717,28 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
   // shows a warning icon rather than silently losing one side.
   if (typeof body.redesignConflict === 'string') patch.redesignConflict = body.redesignConflict.trim();
   if (body.redesignConflict === null) patch.redesignConflict = undefined;
-  if (Object.keys(patch).length === 0) return err(400, 'nothing to change');
+
+  // Salesforce notes (SOW Bot request, 2026-12-04) — FILL-ONLY-EMPTY, per
+  // section. Deliberately NOT routed through `patch`: it is an object, so
+  // `changesFor`'s `before[key] === patch[key]` identity test would call every
+  // write a change, and the "did this actually change anything" question is
+  // per-section here, not per-field. There is no null-to-clear either — the
+  // Salesforce .xlsx import stays the only writer allowed to overwrite or
+  // clear notes.
+  const sfNotesGiven = body.sfNotes !== undefined;
+  let sfNotesFill: SfNotesFill | null = null;
+  if (sfNotesGiven) {
+    const parsed = parseSfNotes(body.sfNotes);
+    if (!parsed.ok) return err(400, parsed.error);
+    sfNotesFill = fillEmptySfNotes(before.sfNotes, parsed.notes);
+  }
+
+  // Offering notes COUNTS as asking for something, even when every section
+  // ends up skipped — that case answers 200 with the skipped list below, not
+  // a 400 that reads as "you sent me an empty body". `sfNotes: {}` (or five
+  // blank strings) offers nothing at all, so it does not count.
+  const sfNotesOffered = !!sfNotesFill && sfNotesFill.filled.length + sfNotesFill.skipped.length > 0;
+  if (Object.keys(patch).length === 0 && !sfNotesOffered) return err(400, 'nothing to change');
 
   // Permission check — members are scoped by columnPerms, admins pass.
   for (const field of Object.keys(patch)) {
@@ -672,17 +756,18 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
   const now = new Date().toISOString();
   const batchId = uuid();
   const changes = changesFor(before, patch, labels);
-  if (Object.keys(changes).length === 0) {
-    const noopLoads = coordinatorLoads(board.projects as unknown as Project[], labels);
-    const noopRow = serializeRow(
-      before,
-      labels,
-      board.activity as unknown as Activity[],
-      { installDate: null, address: null },
-      now,
-      noopLoads.get((before.coordinator ?? '').trim()),
-    );
-    return jsonResponse(200, { project: noopRow, batchId, noop: true }, undefined);
+  // The two report fields, present on every response ONLY when `sfNotes` was
+  // in the body — absent means "you did not ask", `[]` means "you asked and
+  // nothing qualified". Same reasoning as `sfNotesFilled` on create.
+  const sfNotesReport = sfNotesFill
+    ? { sfNotesFilled: sfNotesFill.filled, sfNotesSkipped: sfNotesFill.skipped }
+    : {};
+  // One logged change for the whole object, carrying the section-label
+  // summaries on both sides — the exact pair the browser's xlsx import writes
+  // (src/lib/board.activityForPatch), so the activity bell cannot tell the two
+  // lanes apart. `sfNotesAt` rides along and is never its own event.
+  if (sfNotesFill && sfNotesFill.filled.length) {
+    changes.sfNotes = { old: sfNotesSummary(before.sfNotes), new: sfNotesSummary(sfNotesFill.merged) };
   }
 
   // Server-stamped, never client-supplied — same "don't trust the caller's
@@ -708,15 +793,65 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
       redesignHistory: [...(before.redesignHistory ?? []), entry].slice(-REDESIGN_HISTORY_CAP),
     };
   }
-  const after: Project = { ...before, ...patch, updatedAt: now, updatedBy: who.displayName, ...redesignExtra };
+  // Notes are stamped only when a section was actually FILLED — a call where
+  // every section was skipped leaves both `sfNotes` and `sfNotesAt` exactly as
+  // they were, so the Compose banner's "as of" date keeps telling the truth
+  // about when the text in it arrived.
+  const sfNotesExtra =
+    sfNotesFill && sfNotesFill.filled.length ? { sfNotes: sfNotesFill.merged, sfNotesAt: now } : {};
+  const after: Project = {
+    ...before,
+    ...patch,
+    updatedAt: now,
+    updatedBy: who.displayName,
+    ...redesignExtra,
+    ...sfNotesExtra,
+  };
   const activity: Activity = { id: uuid(), projectId: id, actor: who.displayName, action: 'update', changes, batchId, source: 'api', at: now };
+
+  const records = ((await store.get('records', { type: 'json' })) as Parameters<typeof linkFromRecords>[0] | null) ?? [];
+  const loads = coordinatorLoads(board.projects as unknown as Project[], labels);
+
+  // --- dryRun: everything above ran, nothing below runs -----------------------
+  //
+  // Returned BEFORE the noop check, so a dry run always answers in the dryRun
+  // shape: `wouldChange: {}` is the honest answer to "would this change
+  // anything?", and a caller testing a body should not have to handle two
+  // different response shapes depending on the row's current values.
+  // `coordinatorLoad` on the projected row is the CURRENT board's number — a
+  // dry run does not re-simulate everyone else's workload.
+  if (dryRun) {
+    const dryRow = serializeRow(
+      after,
+      labels,
+      board.activity as unknown as Activity[],
+      linkFromRecords(records, id),
+      now,
+      loads.get((after.coordinator ?? '').trim()),
+    );
+    return jsonResponse(200, { dryRun: true, project: dryRow, wouldChange: changes, ...sfNotesReport }, undefined);
+  }
+
+  if (Object.keys(changes).length === 0) {
+    const noopRow = serializeRow(
+      before,
+      labels,
+      board.activity as unknown as Activity[],
+      linkFromRecords(records, id),
+      now,
+      loads.get((before.coordinator ?? '').trim()),
+    );
+    return jsonResponse(200, { project: noopRow, batchId, noop: true, ...sfNotesReport }, undefined);
+  }
 
   const merged = await applyToBoard(store, { projects: [after as never], activity: [activity as never] });
   if (!merged) return err(503, 'conflict, retry');
   await recordIdempotency(store, idemKey, batchId, Date.parse(now));
-  const records = ((await store.get('records', { type: 'json' })) as Parameters<typeof linkFromRecords>[0] | null) ?? [];
-  const loads = coordinatorLoads(merged.projects as unknown as Project[], labels);
-  const row = serializeRow(after, labels, merged.activity as unknown as Activity[], linkFromRecords(records, id), now, loads.get((after.coordinator ?? '').trim()));
+  // Recomputed from the MERGED board — this row's own write can change a
+  // coordinator's load, which the pre-write `loads` above (used by the dryRun
+  // and noop paths, where nothing was written) cannot see.
+  const mergedLoads = coordinatorLoads(merged.projects as unknown as Project[], labels);
+  const row = serializeRow(after, labels, merged.activity as unknown as Activity[], linkFromRecords(records, id), now, mergedLoads.get((after.coordinator ?? '').trim()));
   // Light, consistent shape — SAME as board.mts's human-edit path (SOW Bot,
   // 2026-11-30): {id, name, status} only, not the full row. SOW Bot fetches
   // full project details itself via GET /projects/:id if it decides to act;
@@ -731,7 +866,7 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
     });
   }
   console.log(JSON.stringify({ at: now, endpoint: 'bot', op: 'patch', id: id.slice(0, 8), by: who.username, batchId: batchId.slice(0, 8) }));
-  return jsonResponse(200, { project: row, batchId }, undefined);
+  return jsonResponse(200, { project: row, batchId, ...sfNotesReport }, undefined);
 }
 
 // ---- DELETE /projects/:id ---------------------------------------------------
@@ -923,6 +1058,14 @@ async function revertBatch(store: Store, batchId: string, who: BotIdentity): Pro
   const newActivity: Activity[] = [];
   const reverted: string[] = [];
   const conflicts: { projectId: string; fields: string[] }[] = [];
+  // Fields whose logged change CANNOT be turned back into a value, as opposed
+  // to `conflicts` (= it moved on) and `blocked` (= refused). Surfaced from
+  // 2026-12-04: reverseFromActivity has always computed it, revertBatch always
+  // threw it away, and `sfNotes` made that silence load-bearing — its log
+  // entry is a list of section names, not the five note bodies, so a revert
+  // leaves it alone and the caller has to be told so rather than inferring it
+  // from an empty `reverted`.
+  const skipped: { projectId: string; fields: string[] }[] = [];
   const blocked: BlockedRevert[] = [];
   const archived: Project[] = [];
 
@@ -985,8 +1128,9 @@ async function revertBatch(store: Store, batchId: string, who: BotIdentity): Pro
     }
 
     // --- field diffs (unchanged behaviour) ---
-    const { patch, conflicts: c } = reverseFromActivity(entry, p, labels);
+    const { patch, conflicts: c, skipped: s } = reverseFromActivity(entry, p, labels);
     if (c.length) conflicts.push({ projectId: p.id, fields: c });
+    if (s.length) skipped.push({ projectId: p.id, fields: s });
     if (Object.keys(patch).length === 0) continue;
     const after: Project = { ...p, ...patch, updatedAt: now, updatedBy: who.displayName };
     const changes = changesFor(p, patch, labels);
@@ -998,8 +1142,10 @@ async function revertBatch(store: Store, batchId: string, who: BotIdentity): Pro
   if (changedProjects.length === 0) {
     const note = blocked.length
       ? 'nothing reverted — see `blocked`'
-      : 'nothing reverted — every field changed since';
-    return jsonResponse(200, { batchId: newBatch, reverted: [], conflicts, blocked, note }, undefined);
+      : skipped.length
+        ? 'nothing reverted — see `skipped`, those fields cannot be reversed from the log'
+        : 'nothing reverted — every field changed since';
+    return jsonResponse(200, { batchId: newBatch, reverted: [], conflicts, skipped, blocked, note }, undefined);
   }
   const merged = await applyToBoard(store, { projects: changedProjects as never[], activity: newActivity as never[] });
   if (!merged) return err(503, 'conflict, retry');
@@ -1007,5 +1153,5 @@ async function revertBatch(store: Store, batchId: string, who: BotIdentity): Pro
     await sendWebhook(store, 'project.archived', archivedPayload(p, labels, who.displayName, now));
   }
   console.log(JSON.stringify({ at: now, endpoint: 'bot', op: 'revert', of: batchId.slice(0, 8), into: newBatch.slice(0, 8), by: who.username }));
-  return jsonResponse(200, { batchId: newBatch, reverted, conflicts, blocked }, undefined);
+  return jsonResponse(200, { batchId: newBatch, reverted, conflicts, skipped, blocked }, undefined);
 }

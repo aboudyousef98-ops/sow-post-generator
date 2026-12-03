@@ -147,6 +147,7 @@ const html = `<!DOCTYPE html>
       <li><a href="#get-requirements">GET /requirements</a></li>
       <li><a href="#get-matchreport">GET /match-report</a></li>
       <li><a href="#post-projects">POST /projects</a></li>
+      <li><a href="#sfnotes">Salesforce notes</a></li>
       <li><a href="#patch-project">PATCH /projects/:id</a></li>
       <li><a href="#delete-project">DELETE /projects/:id</a></li>
       <li><a href="#post-update">POST /projects/:id/updates</a></li>
@@ -195,10 +196,18 @@ const html = `<!DOCTYPE html>
       "sourceUrl": "https://...",
       "requestedBy": "field-bot",
       "lastUpdatedBy": "jsmith",
-      "lastUpdatedAt": "2026-11-20T14:02:00.000Z"
+      "lastUpdatedAt": "2026-11-20T14:02:00.000Z",
+      "sfNotesAt": "2026-12-04T06:30:00.000Z"
     }
   ]
 }</code></pre>
+    <p class="muted">
+      <code>sfNotesAt</code> is when the <a href="#sfnotes">Salesforce notes</a> were last mirrored
+      onto this row, or <code>null</code> if never. The note bodies are deliberately <strong>not</strong>
+      here &mdash; five free-text fields on every row would bloat a response the app itself polls every
+      few seconds. This one timestamp lets a morning run see which rows still need notes from a single
+      call, and the text is on <a href="#get-project">GET /projects/:id</a> when you need it.
+    </p>
     <p class="muted">
       <code>address</code>, <code>installDate</code>, <code>jurisdiction</code> and
       <code>utility</code> are all joined read-only from the Compose records layer (posted record
@@ -249,6 +258,11 @@ const html = `<!DOCTYPE html>
     "editedBy": "Omar Rajab",
     "editedAt": "2026-11-27T18:00:00.000Z"
   },
+  "sfNotes": {
+    "alerts": "Dog on site, call ahead.",
+    "ahjDesign": "Stamped plans required."
+  },
+  "sfNotesAt": "2026-12-04T06:30:00.000Z",
   "updates": [
     { "id": "u_1", "text": "Called AHJ", "author": "jsmith", "at": "2026-11-20T14:02:00.000Z" }
   ],
@@ -259,6 +273,13 @@ const html = `<!DOCTYPE html>
     <p class="muted">
       <code>installFeedback</code> is <code>null</code> when nobody has entered any yet — read-only
       here too, same rule as <code>installFeedbackOutcome</code> on <code>GET /board</code>.
+    </p>
+    <p class="muted">
+      <code>sfNotes</code> carries only the sections that have text, and is <code>null</code> when the
+      project has none. This is the only place the note bodies are returned (here and
+      <a href="#get-projects">GET /projects?ids=</a>) &mdash; read it before sending your own, to see
+      which sections a <code>PATCH</code> would actually fill. See
+      <a href="#sfnotes">Salesforce notes</a>.
     </p>
   </div>
 
@@ -272,7 +293,7 @@ const html = `<!DOCTYPE html>
     </p>
     <div class="note">
       <strong>Only reach for this when you need the per-project extras</strong> &mdash; updates,
-      activity, install feedback, redesign history. If the board row is enough,
+      activity, install feedback, Salesforce notes, redesign history. If the board row is enough,
       <a href="#get-board">GET /board</a> already returns every live row in a single call and is far
       smaller.
     </div>
@@ -290,6 +311,8 @@ const html = `<!DOCTYPE html>
     {
       "project": { "id": "p_123", "name": "123 Main St", "status": "Working on it" },
       "installFeedback": null,
+      "sfNotes": { "alerts": "Dog on site, call ahead." },
+      "sfNotesAt": "2026-12-04T06:30:00.000Z",
       "redesignHistory": [],
       "updates": [ { "id": "u_1", "text": "Called AHJ", "by": "jsmith" } ],
       "activity": [ { "action": "update", "actor": "jsmith" } ]
@@ -354,6 +377,7 @@ const html = `<!DOCTYPE html>
       <tr><td><code>designedDate</code></td><td>Optional. Design completion date, <strong><code>YYYY-MM-DD</code> only</strong>. Must be a real calendar date &mdash; <code>2026-02-31</code> is a <code>400</code></td></tr>
       <tr><td><code>sourceUrl</code></td><td>Optional. Link back to the source record (e.g. the Salesforce opportunity)</td></tr>
       <tr><td><code>requestedBy</code></td><td>Optional. Who/what asked for the project</td></tr>
+      <tr><td><code>sfNotes</code></td><td>Optional. The five Salesforce note fields the team reads on Compose &mdash; see <a href="#sfnotes">Salesforce notes</a> below</td></tr>
       <tr><td><code>force</code></td><td>Optional. <code>true</code> to create despite a fuzzy-duplicate name</td></tr>
     </table>
     <h3>Example</h3>
@@ -361,18 +385,91 @@ const html = `<!DOCTYPE html>
   -H "Authorization: Bearer $SOW_BOT_TOKEN" \\
   -H "Content-Type: application/json" \\
   -H "Idempotency-Key: create-123-main" \\
-  -d '{"name":"123 Main St","status":"New","coordinator":null}'</code></pre>
+  -d '{"name":"123 Main St","status":"New","coordinator":null,
+       "sfNotes":{"alerts":"Dog on site, call ahead.",
+                  "utilityDesign":"Main breaker upgrade required."}}'</code></pre>
     <h3>Response — 201</h3>
     <pre><code>{
-  "project": { "id": "p_123", "name": "123 Main St", "status": "New" },
-  "batchId": "b_42"
+  "project": { "id": "p_123", "name": "123 Main St", "status": "New", "sfNotesAt": "2026-12-04T06:30:00.000Z" },
+  "batchId": "b_42",
+  "sfNotesFilled": ["alerts", "utilityDesign"]
 }</code></pre>
+    <p class="muted">
+      <code>sfNotesFilled</code> appears <strong>only when you sent <code>sfNotes</code></strong>, and
+      lists the sections that were actually stored, in canonical order. An empty array means every
+      section you sent was blank after trimming, so nothing was written and no
+      <code>sfNotesAt</code> stamp was set &mdash; check it rather than assuming what you sent landed.
+      The <code>create</code> activity entry still logs the project NAME only; notes are not part of a
+      creation diff.
+    </p>
     <h3>Response — 409 (fuzzy duplicate)</h3>
     <p>Returned when the name resembles an existing project, unless <code>force: true</code> is sent.</p>
     <pre><code>{
   "error": "duplicate",
   "duplicates": [ { "id": "p_120", "name": "123 Main Street", "score": 0.92 } ]
 }</code></pre>
+  </div>
+
+  <h2 id="sfnotes">Salesforce notes</h2>
+  <div class="ep">
+    <p>
+      The five Salesforce note fields the team reads as a banner at the top of Compose before a
+      design goes out. They are accepted on <a href="#post-projects">POST /projects</a> and
+      <a href="#patch-project">PATCH /projects/:id</a>, returned on
+      <a href="#get-project">GET /projects/:id</a> and
+      <a href="#get-projects">GET /projects?ids=</a>, and summarised as <code>sfNotesAt</code> on
+      every <a href="#get-board">GET /board</a> row.
+    </p>
+    <p>
+      <strong>You supply the values.</strong> This app has no Salesforce connection of any kind
+      &mdash; until now the only writer was a human dropping the
+      "Export &rarr; Details Only" <code>.xlsx</code> into the board's <strong>Import from
+      Salesforce</strong> button, which usually happened well after the rows for the day existed.
+      Send what you already read out of the report and the banner is populated before anyone opens
+      the project.
+    </p>
+    <h3>The five sections</h3>
+    <table>
+      <tr><th>Key</th><th>Salesforce export column</th></tr>
+      <tr><td><code>alerts</code></td><td><code>Fulfillment: Scheduling Alerts!</code></td></tr>
+      <tr><td><code>ahjDesign</code></td><td><code>Fulfillment: Jurisdiction: Design/City Requirements</code></td></tr>
+      <tr><td><code>ahjBattery</code></td><td><code>Fulfillment: Jurisdiction: Battery Requirements</code></td></tr>
+      <tr><td><code>utilityDesign</code></td><td><code>Fulfillment: Utility Company: Requirements - Design</code></td></tr>
+      <tr><td><code>utilityBattery</code></td><td><code>Fulfillment: Utility Company: Battery Requirements</code></td></tr>
+    </table>
+    <div class="note">
+      <strong>Fill-only-empty, per section.</strong> On <code>PATCH</code>, a section the project
+      already has text in is <strong>skipped</strong> and left byte-identical &mdash; it is reported
+      back in <code>sfNotesSkipped</code>, never overwritten. Whoever got there first wins, which in
+      practice means a human's <code>.xlsx</code> import always beats you, and your morning fill
+      beats an empty banner. The import stays the <strong>only</strong> thing that may overwrite or
+      clear these fields: there is <strong>no null-to-clear</strong> on this API, for the whole
+      object or for one section &mdash; <code>null</code> is a <code>400</code>.
+    </div>
+    <h3>Validation</h3>
+    <table>
+      <tr><th>Rule</th><th>Violation</th></tr>
+      <tr><td>Must be a plain object</td><td><code>400</code> &mdash; a string, number, array or <code>null</code> is rejected</td></tr>
+      <tr><td>Only the five keys above</td><td><code>400</code>, naming the offending key (a typo like <code>ahjNotes</code> is never silently dropped)</td></tr>
+      <tr><td>Every value a string</td><td><code>400</code>, naming the section. <code>null</code> included &mdash; it does not clear</td></tr>
+      <tr><td>Max <strong>8,000 characters</strong> per section, after trimming</td><td><code>400</code>, naming the section and the cap</td></tr>
+      <tr><td>Values are trimmed; blank-after-trim sections are dropped</td><td>Not an error &mdash; they simply do not count as filled</td></tr>
+    </table>
+    <p class="muted">
+      Every <code>400</code> here carries the usual <code>{ error, code: "bad_request" }</code>
+      shape. Validation is all-or-nothing: one bad section rejects the whole call and <strong>nothing
+      is written</strong>, so you never end up with a half-filled banner.
+    </p>
+    <p class="muted">
+      <strong>Attribution is automatic.</strong> A notes fill is attributed to your token's user
+      exactly like any other write &mdash; <code>lastUpdatedBy</code> on the row, and one
+      <code>update</code> entry in <a href="#get-changes">GET /changes</a> whose
+      <code>changes.sfNotes</code> carries the SECTION NAMES on both sides
+      (<code>{ "old": "—", "new": "Scheduling alerts · AHJ — design requirements" }</code>), never
+      the note text. That is the same entry the browser's own import writes, so the activity bell
+      cannot tell the two apart. <code>sfNotesAt</code> rides along and is not logged as its own
+      change.
+    </p>
   </div>
 
   <h2 id="patch-project">Update a project</h2>
@@ -387,6 +484,8 @@ const html = `<!DOCTYPE html>
       <tr><td><code>coordinator</code></td><td>Optional</td></tr>
       <tr><td><code>stars</code></td><td>Optional. <code>1</code>&ndash;<code>5</code> or <code>null</code> to clear</td></tr>
       <tr><td><code>designedDate</code></td><td>Optional. <code>YYYY-MM-DD</code>, or <code>null</code> to clear. Permission-checked against the <code>designedDate</code> column, same as the board checks a human</td></tr>
+      <tr><td><code>sfNotes</code></td><td>Optional. <strong>Fills empty sections only</strong>, never overwrites, never clears &mdash; see <a href="#sfnotes">Salesforce notes</a></td></tr>
+      <tr><td><code>dryRun</code></td><td>Optional boolean. <code>true</code> validates and computes the whole result and <strong>writes nothing</strong> &mdash; see below</td></tr>
     </table>
     <h3>Example</h3>
     <pre><code>curl -X PATCH "$SITE/api/bot/v1/projects/p_123" \\
@@ -399,6 +498,81 @@ const html = `<!DOCTYPE html>
   "project": { "id": "p_123", "status": "Working on it", "stars": 4 },
   "batchId": "b_43"
 }</code></pre>
+    <h3>With <code>sfNotes</code></h3>
+    <pre><code>curl -X PATCH "$SITE/api/bot/v1/projects/p_123" \\
+  -H "Authorization: Bearer $SOW_BOT_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{"designedDate":"2026-12-04",
+       "sfNotes":{"alerts":"Dog on site, call ahead.",
+                  "ahjDesign":"Stamped plans required."}}'</code></pre>
+    <pre><code>{
+  "project": { "id": "p_123", "designedDate": "2026-12-04", "sfNotesAt": "2026-12-04T06:30:00.000Z" },
+  "batchId": "b_43",
+  "sfNotesFilled": ["alerts"],
+  "sfNotesSkipped": ["ahjDesign"]
+}</code></pre>
+    <p class="muted">
+      <code>sfNotesFilled</code> / <code>sfNotesSkipped</code> appear <strong>only when you sent
+      <code>sfNotes</code></strong>, both in canonical section order. Here the project already had
+      AHJ design requirements (from an <code>.xlsx</code> import), so that section was left exactly
+      as it was and only the scheduling alert was written. Notes and other fields land in
+      <strong>one</strong> activity entry under one <code>batchId</code>.
+    </p>
+    <h3>Response &mdash; 200 with <code>"noop": true</code></h3>
+    <p>
+      Sending only notes the project already has changes nothing, so it answers the usual noop shape
+      with the skipped list &mdash; <strong>not</strong> a <code>400</code>:
+    </p>
+    <pre><code>{
+  "project": { "id": "p_123", "sfNotesAt": "2026-12-01T09:00:00.000Z" },
+  "batchId": "b_44",
+  "noop": true,
+  "sfNotesFilled": [],
+  "sfNotesSkipped": ["alerts", "ahjDesign"]
+}</code></pre>
+    <p class="muted">
+      No activity entry is logged, no <code>sfNotesAt</code> stamp is moved, and nothing is written
+      &mdash; so re-sending the same notes every morning is safe and idempotent without an
+      <code>Idempotency-Key</code>. A body with <strong>no</strong> recognised field at all (and an
+      <code>sfNotes</code> offering no non-blank section) is still <code>400 nothing to change</code>.
+    </p>
+    <h3><code>dryRun: true</code> &mdash; check a body without writing</h3>
+    <p>
+      Runs the <strong>same</strong> code path as a real <code>PATCH</code> &mdash; the same
+      validation, the same permission check, the same computed row and change set &mdash; and then
+      skips every side effect: no board write, <strong>no activity entry</strong>, no webhook, and
+      your <code>Idempotency-Key</code> is not consumed (the same key still works on the real call
+      afterwards). Built so a bot never has to test a request shape against live project data.
+    </p>
+    <pre><code>curl -X PATCH "$SITE/api/bot/v1/projects/p_123" \\
+  -H "Authorization: Bearer $SOW_BOT_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{"status":"Working on it","sfNotes":{"alerts":"Dog on site."},"dryRun":true}'</code></pre>
+    <pre><code>{
+  "dryRun": true,
+  "project": { "id": "p_123", "status": "Working on it", "sfNotesAt": "2026-12-04T06:30:00.000Z" },
+  "wouldChange": {
+    "statusId": { "old": "New", "new": "Working on it" },
+    "sfNotes": { "old": "—", "new": "Scheduling alerts" }
+  },
+  "sfNotesFilled": ["alerts"],
+  "sfNotesSkipped": []
+}</code></pre>
+    <table>
+      <tr><th>Field</th><th>Meaning</th></tr>
+      <tr><td><code>project</code></td><td>The row <strong>as it would be</strong> after the patch &mdash; not what is stored. Nothing was stored</td></tr>
+      <tr><td><code>wouldChange</code></td><td>The <code>changes</code> map that <strong>would</strong> have been logged. <code>{}</code> means the patch is valid but would change nothing</td></tr>
+      <tr><td><code>sfNotesFilled</code> / <code>sfNotesSkipped</code></td><td>Only when you sent <code>sfNotes</code>, same meaning as above</td></tr>
+    </table>
+    <p class="muted">
+      Validation and permission errors answer with the <strong>real</strong> status code &mdash; a
+      bad <code>designedDate</code>, an unknown <code>status</code>, a malformed
+      <code>sfNotes</code>, an empty body and a restricted column are still
+      <code>400</code>/<code>403</code> under <code>dryRun</code>, and an unknown project id is
+      still <code>404</code>. That is the point of it. A non-boolean <code>dryRun</code> is itself a
+      <code>400</code>, rather than being guessed at &mdash; <code>"dryRun": "yes"</code> must never
+      read as <code>false</code> and write for real.
+    </p>
   </div>
 
   <h2 id="delete-project">Remove a project you created</h2>
@@ -611,6 +785,7 @@ const html = `<!DOCTYPE html>
   "batchId": "b_99",
   "reverted": ["p_123"],
   "conflicts": [ { "projectId": "p_124", "fields": ["status"] } ],
+  "skipped": [ { "projectId": "p_123", "fields": ["sfNotes"] } ],
   "blocked": [
     {
       "projectId": "p_125",
@@ -625,12 +800,14 @@ const html = `<!DOCTYPE html>
       <tr><td><code>batchId</code></td><td>The <strong>new</strong> batch the revert itself was logged under &mdash; revert that one to undo the undo</td></tr>
       <tr><td><code>reverted</code></td><td>Project ids actually changed</td></tr>
       <tr><td><code>conflicts</code></td><td>Skipped because the value moved on since. For a lifecycle revert the field is <code>archivedAt</code> &mdash; e.g. the row is already archived, so there is nothing to do</td></tr>
+      <tr><td><code>skipped</code></td><td>Fields whose logged change <strong>cannot be turned back into a value</strong>. Today that is <code>sfNotes</code>: the log stores the section NAMES, not the note bodies, so there is nothing to restore from &mdash; the notes are left exactly as they are, and every other field in the same batch still reverts normally. Re-run the Salesforce <code>.xlsx</code> import to undo a notes mistake</td></tr>
       <tr><td><code>blocked</code></td><td>Refused outright, with the same <code>reason</code> vocabulary as <a href="#delete-project">DELETE</a>, plus <code>not_own_action</code> for a lifecycle entry that was not yours</td></tr>
     </table>
     <p class="muted">
       When nothing could be reverted the call still answers <code>200</code>, with an empty
       <code>reverted</code> and a <code>note</code> saying why &mdash; check
-      <code>conflicts</code> and <code>blocked</code> rather than the status code.
+      <code>conflicts</code>, <code>skipped</code> and <code>blocked</code> rather than the status
+      code.
     </p>
   </div>
 

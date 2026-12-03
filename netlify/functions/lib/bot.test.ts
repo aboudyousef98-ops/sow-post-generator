@@ -80,11 +80,11 @@ function seed() {
   });
 }
 
-function patch(path: string, body: unknown, token = BOT_TOKEN) {
+function patch(path: string, body: unknown, token = BOT_TOKEN, extra: Record<string, string> = {}) {
   return handler(
     new Request(`${SITE}/api/bot/v1${path}`, {
       method: 'PATCH',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...extra },
       body: JSON.stringify(body),
     }),
   );
@@ -620,6 +620,376 @@ describe('designedDate on create and PATCH', () => {
     const res = await patch('/projects/p1', { designedDate: '2026-12-04' }, HUMAN_TOKEN);
     expect(res.status).toBe(403);
     expect((await res.json()).error).toContain('designedDate');
+  });
+});
+
+// Salesforce notes through the bot API (SOW Bot request, 2026-12-04). The bot
+// SUPPLIES the five values — there is no server-side Salesforce access
+// anywhere in this app and none was added. Until now the board tab's
+// "Import from Salesforce" .xlsx flow was the only writer, so the rows the bot
+// creates each weekday reached the team with an empty Compose banner.
+describe('POST /projects — sfNotes', () => {
+  const NOTES = { alerts: 'Dog on site, call ahead.', utilityDesign: 'Main breaker upgrade required.' };
+
+  it('stores the notes, stamps sfNotesAt, and reports which sections it filled', async () => {
+    const res = await post('/projects', { name: 'Notes On Create', sfNotes: NOTES });
+    expect(res.status).toBe(201);
+    const json = await res.json();
+    expect(json.sfNotesFilled).toEqual(['alerts', 'utilityDesign']);
+    expect(typeof json.project.sfNotesAt).toBe('string');
+
+    const board = await readBoard();
+    const p = board.projects.find((x) => x.name === 'Notes On Create')!;
+    expect(p.sfNotes).toEqual(NOTES);
+    expect(p.sfNotesAt).toBe(p.createdAt);
+  });
+
+  it('trims each section and drops the blank ones — all-blank is an empty fill list, not a write', async () => {
+    const res = await post('/projects', { name: 'Blank Notes', sfNotes: { alerts: '   ', ahjBattery: '\n\t' } });
+    expect(res.status).toBe(201);
+    expect((await res.json()).sfNotesFilled).toEqual([]);
+    const p = (await readBoard()).projects.find((x) => x.name === 'Blank Notes')!;
+    expect(p.sfNotes).toBeUndefined();
+    expect(p.sfNotesAt).toBeUndefined();
+
+    const trimmed = await post('/projects', { name: 'Trimmed Notes', sfNotes: { alerts: '  Dog on site.  ' } });
+    expect(((await trimmed.json()).project as { sfNotesAt: string }).sfNotesAt).toBeTruthy();
+    expect((await readBoard()).projects.find((x) => x.name === 'Trimmed Notes')!.sfNotes).toEqual({ alerts: 'Dog on site.' });
+  });
+
+  it('a create WITHOUT sfNotes is unchanged — no fields, no sfNotesFilled key at all', async () => {
+    const res = await post('/projects', { name: 'No Notes At All' });
+    const json = await res.json();
+    expect(json.sfNotesFilled).toBeUndefined();
+    expect(json.project.sfNotesAt).toBeNull();
+    const p = (await readBoard()).projects.find((x) => x.name === 'No Notes At All')!;
+    expect(p.sfNotes).toBeUndefined();
+    expect(p.sfNotesAt).toBeUndefined();
+  });
+
+  it('the create activity entry still logs the name only — notes are not a create diff', async () => {
+    await post('/projects', { name: 'Create Log Shape', sfNotes: NOTES });
+    const board = await readBoard();
+    const entry = board.activity.find((a) => a.action === 'create' && a.projectId !== 'p1')!;
+    expect(Object.keys(entry.changes as Record<string, unknown>)).toEqual(['name']);
+  });
+
+  it('400s on every validation failure, naming the problem', async () => {
+    const bad = async (sfNotes: unknown) => {
+      const res = await post('/projects', { name: `Bad ${JSON.stringify(sfNotes)}`, sfNotes });
+      expect(res.status).toBe(400);
+      const json = await res.json();
+      expect(json.code).toBe('bad_request');
+      return json.error as string;
+    };
+    expect(await bad({ ahjNotes: 'typo' })).toContain('ahjNotes');
+    expect(await bad({ alerts: 42 })).toContain('sfNotes.alerts');
+    expect(await bad({ alerts: null })).toContain('sfNotes.alerts');
+    expect(await bad({ ahjDesign: 'x'.repeat(8001) })).toContain('8000');
+    expect(await bad('alerts: dog on site')).toContain('must be an object');
+    expect(await bad(null)).toContain('null');
+    // Nothing was created by any of those.
+    expect((await readBoard()).projects.filter((p) => String(p.name).startsWith('Bad '))).toEqual([]);
+  });
+});
+
+// FILL-ONLY-EMPTY, per section. The bot fills a gap; it never arbitrates. The
+// .xlsx import remains the only writer allowed to overwrite or clear notes.
+describe('PATCH /projects/:id — sfNotes (fill-only-empty)', () => {
+  it('fills an empty row, stamps sfNotesAt, and logs the section summary pair', async () => {
+    const res = await patch('/projects/p1', { sfNotes: { alerts: 'Dog on site, call ahead.' } });
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.sfNotesFilled).toEqual(['alerts']);
+    expect(json.sfNotesSkipped).toEqual([]);
+    expect(typeof json.project.sfNotesAt).toBe('string');
+
+    const board = await readBoard();
+    const p = board.projects.find((x) => x.id === 'p1')!;
+    expect(p.sfNotes).toEqual({ alerts: 'Dog on site, call ahead.' });
+    expect(p.sfNotesAt).toBe(p.updatedAt);
+
+    const entry = board.activity.find((a) => a.action === 'update')!;
+    // Section LABELS, never the text — the exact client convention
+    // (src/lib/board.activityForPatch).
+    expect(entry.changes).toMatchObject({ sfNotes: { old: '—', new: 'Scheduling alerts' } });
+    expect(entry.changes).not.toHaveProperty('sfNotesAt');
+  });
+
+  it('a second identical PATCH is a noop: all skipped, no new activity, sfNotesAt unchanged', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      await patch('/projects/p1', { sfNotes: { alerts: 'Dog on site.' } });
+      const stampedAt = (await readBoard()).projects.find((x) => x.id === 'p1')!.sfNotesAt;
+
+      tick(2);
+      const res = await patch('/projects/p1', { sfNotes: { alerts: 'Dog on site.' } });
+      expect(res.status).toBe(200);
+      const json = await res.json();
+      expect(json.noop).toBe(true);
+      expect(json.sfNotesFilled).toEqual([]);
+      expect(json.sfNotesSkipped).toEqual(['alerts']);
+
+      const board = await readBoard();
+      expect(board.activity.filter((a) => a.action === 'update')).toHaveLength(1);
+      expect(board.projects.find((x) => x.id === 'p1')!.sfNotesAt).toBe(stampedAt);
+    });
+  });
+
+  it('per section: an already-filled section is SKIPPED and its text never altered', async () => {
+    // A prior xlsx import wrote AHJ design requirements; the bot has both that
+    // and a scheduling alert to offer.
+    const seeded = await readBoard();
+    const p = seeded.projects.find((x) => x.id === 'p1')!;
+    p.sfNotes = { ahjDesign: 'From the xlsx import — stamped plans required.' };
+    p.sfNotesAt = NOW;
+    await store.setJSON('board', seeded);
+
+    const res = await patch('/projects/p1', {
+      sfNotes: { ahjDesign: 'The bot would have written this.', alerts: 'Dog on site.' },
+    });
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.sfNotesFilled).toEqual(['alerts']);
+    expect(json.sfNotesSkipped).toEqual(['ahjDesign']);
+
+    const board = await readBoard();
+    const after = board.projects.find((x) => x.id === 'p1')!;
+    expect(after.sfNotes).toEqual({
+      ahjDesign: 'From the xlsx import — stamped plans required.',
+      alerts: 'Dog on site.',
+    });
+    const entry = board.activity.find((a) => a.action === 'update')!;
+    expect(entry.changes).toMatchObject({
+      sfNotes: { old: 'AHJ — design requirements', new: 'Scheduling alerts · AHJ — design requirements' },
+    });
+  });
+
+  it('rides in ONE activity batch alongside another field', async () => {
+    const res = await patch('/projects/p1', { designedDate: '2026-12-04', sfNotes: { alerts: 'Dog on site.' } });
+    expect(res.status).toBe(200);
+    const { batchId } = await res.json();
+    const board = await readBoard();
+    const entries = board.activity.filter((a) => a.batchId === batchId);
+    expect(entries).toHaveLength(1);
+    expect(Object.keys(entries[0].changes as Record<string, unknown>).sort()).toEqual(['designedDate', 'sfNotes']);
+  });
+
+  it('never touches redesignUpdatedAt or redesignHistory', async () => {
+    await patch('/projects/p1', { sfNotes: { alerts: 'Dog on site.' } });
+    const p = (await readBoard()).projects.find((x) => x.id === 'p1')!;
+    expect(p.redesignUpdatedAt).toBeUndefined();
+    expect(p.redesignHistory).toBeUndefined();
+  });
+
+  it('sfNotes alone counts as "something to change" — never the 400 nothing-to-change guard', async () => {
+    // Even when every provided section is skipped, the call is a 200 noop with
+    // the skipped list, not a 400 that reads as "you sent me nothing".
+    const seeded = await readBoard();
+    seeded.projects.find((x) => x.id === 'p1')!.sfNotes = { alerts: 'already here' };
+    await store.setJSON('board', seeded);
+    const res = await patch('/projects/p1', { sfNotes: { alerts: 'bot version' } });
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.noop).toBe(true);
+    expect(json.sfNotesSkipped).toEqual(['alerts']);
+    expect((await readBoard()).projects.find((x) => x.id === 'p1')!.sfNotes).toEqual({ alerts: 'already here' });
+  });
+
+  it('a PATCH with no sfNotes in the body carries neither report field', async () => {
+    const json = await (await patch('/projects/p1', { stars: 3 })).json();
+    expect(json.sfNotesFilled).toBeUndefined();
+    expect(json.sfNotesSkipped).toBeUndefined();
+  });
+
+  it('400s on the same validation failures as create, and writes nothing', async () => {
+    for (const sfNotes of [{ ahjNotes: 'typo' }, { alerts: 7 }, { alerts: null }, { alerts: 'x'.repeat(8001) }, 'nope', null, []]) {
+      const res = await patch('/projects/p1', { sfNotes });
+      expect(res.status, `expected 400 for ${JSON.stringify(sfNotes)}`).toBe(400);
+      expect((await res.json()).code).toBe('bad_request');
+    }
+    const board = await readBoard();
+    expect(board.projects.find((x) => x.id === 'p1')!.sfNotes).toBeUndefined();
+    expect(board.activity).toEqual([]);
+  });
+
+  it('an empty sfNotes object is a 400 only when nothing else is in the body', async () => {
+    // `{}` passes validation (no bad section) but asks for nothing — with no
+    // other field there is genuinely nothing to change.
+    expect((await patch('/projects/p1', { sfNotes: {} })).status).toBe(400);
+    const withField = await patch('/projects/p1', { sfNotes: {}, stars: 2 });
+    expect(withField.status).toBe(200);
+    const json = await withField.json();
+    expect(json.sfNotesFilled).toEqual([]);
+    expect(json.sfNotesSkipped).toEqual([]);
+  });
+});
+
+// dryRun (SOW Bot request, 2026-12-04): "I never test against production
+// data." Full validation and the full computed result, zero writes.
+describe('PATCH /projects/:id — dryRun', () => {
+  it('computes the whole result and writes absolutely nothing', async () => {
+    const snapshot = JSON.stringify(await readBoard());
+    const res = await patch('/projects/p1', {
+      designedDate: '2026-12-09',
+      sfNotes: { alerts: 'Dog on site.' },
+      dryRun: true,
+    });
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.dryRun).toBe(true);
+    expect(json.project.designedDate).toBe('2026-12-09');
+    expect(typeof json.project.sfNotesAt).toBe('string');
+    expect(Object.keys(json.wouldChange).sort()).toEqual(['designedDate', 'sfNotes']);
+    expect(json.wouldChange.sfNotes).toEqual({ old: '—', new: 'Scheduling alerts' });
+    expect(json.sfNotesFilled).toEqual(['alerts']);
+    expect(json.sfNotesSkipped).toEqual([]);
+
+    // The board blob is byte-identical, there is no activity, no idempotency
+    // record, and no webhook went out.
+    expect(JSON.stringify(await readBoard())).toBe(snapshot);
+    expect(await store.get('idempotency')).toBeNull();
+    expect(sendWebhookMock).not.toHaveBeenCalled();
+  });
+
+  it('reports the per-section skips without writing them either', async () => {
+    const seeded = await readBoard();
+    seeded.projects.find((x) => x.id === 'p1')!.sfNotes = { alerts: 'already here' };
+    await store.setJSON('board', seeded);
+    const snapshot = JSON.stringify(await readBoard());
+
+    const json = await (await patch('/projects/p1', { sfNotes: { alerts: 'bot', ahjBattery: 'new' }, dryRun: true })).json();
+    expect(json.sfNotesFilled).toEqual(['ahjBattery']);
+    expect(json.sfNotesSkipped).toEqual(['alerts']);
+    expect(json.project.sfNotesAt).toBeTruthy();
+    expect(JSON.stringify(await readBoard())).toBe(snapshot);
+  });
+
+  it('a status dryRun never fires project.status_changed', async () => {
+    const board = await readBoard();
+    board.labels.push({ id: 'status-review', columnKey: 'status', name: 'Installation Review' });
+    await store.setJSON('board', board);
+    const res = await patch('/projects/p1', { status: 'Installation Review', dryRun: true });
+    expect(res.status).toBe(200);
+    expect((await res.json()).project.status).toBe('Installation Review');
+    expect(sendWebhookMock).not.toHaveBeenCalled();
+    expect((await readBoard()).projects.find((x) => x.id === 'p1')!.statusId).toBeNull();
+  });
+
+  it('still returns the real 4xx on invalid input — that is the whole point', async () => {
+    expect((await patch('/projects/p1', { sfNotes: { ahjNotes: 'typo' }, dryRun: true })).status).toBe(400);
+    expect((await patch('/projects/p1', { designedDate: '12/09/2026', dryRun: true })).status).toBe(400);
+    expect((await patch('/projects/p1', { status: 'No Such Status', dryRun: true })).status).toBe(400);
+    expect((await patch('/projects/p1', { dryRun: true })).status).toBe(400); // nothing to change
+    expect((await patch('/projects/nope', { stars: 3, dryRun: true })).status).toBe(404);
+  });
+
+  it('is permission-checked like a real write — a restricted column still 403s', async () => {
+    const board = await readBoard();
+    (board as Record<string, unknown>).columnPerms = [
+      { id: 'designedDate', columnKey: 'designedDate', editors: ['aboudyousef'], updatedAt: NOW, updatedBy: 'aboudyousef' },
+    ];
+    await store.setJSON('board', board);
+    const res = await patch('/projects/p1', { designedDate: '2026-12-04', dryRun: true }, HUMAN_TOKEN);
+    expect(res.status).toBe(403);
+  });
+
+  it('wouldChange is empty when the patch would change nothing', async () => {
+    const json = await (await patch('/projects/p1', { coordinator: '', dryRun: true })).json();
+    expect(json.dryRun).toBe(true);
+    expect(json.wouldChange).toEqual({});
+  });
+
+  it('burns no Idempotency-Key — the same key still works for the real write afterwards', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      await patch('/projects/p1', { stars: 4, dryRun: true }, BOT_TOKEN, { 'Idempotency-Key': 'sf-notes-dry' });
+      tick(2);
+      const real = await patch('/projects/p1', { stars: 4 }, BOT_TOKEN, { 'Idempotency-Key': 'sf-notes-dry' });
+      expect((await real.json()).idempotent).toBeUndefined();
+      expect((await readBoard()).projects.find((x) => x.id === 'p1')!.rating).toBe(4);
+    });
+  });
+
+  it('400s on a non-boolean dryRun rather than guessing', async () => {
+    expect((await patch('/projects/p1', { stars: 3, dryRun: 'yes' })).status).toBe(400);
+    // Explicit false is the normal write path.
+    expect((await patch('/projects/p1', { stars: 3, dryRun: false })).status).toBe(200);
+  });
+});
+
+describe('sfNotes on the read routes', () => {
+  it('GET /projects/:id carries the full notes object and the timestamp, null when never mirrored', async () => {
+    const empty = await (await get('/projects/p1')).json();
+    expect(empty.sfNotes).toBeNull();
+    expect(empty.sfNotesAt).toBeNull();
+
+    await patch('/projects/p1', { sfNotes: { alerts: 'Dog on site.' } });
+    const filled = await (await get('/projects/p1')).json();
+    expect(filled.sfNotes).toEqual({ alerts: 'Dog on site.' });
+    expect(typeof filled.sfNotesAt).toBe('string');
+  });
+
+  it('GET /projects?ids= answers identically — one builder, two routes', async () => {
+    await patch('/projects/p1', { sfNotes: { ahjBattery: 'Battery disconnect outside.' } });
+    const single = await (await get('/projects/p1')).json();
+    const batch = await (await get('/projects?ids=p1')).json();
+    expect(batch.projects[0]).toEqual(single);
+    expect(batch.projects[0].sfNotes).toEqual({ ahjBattery: 'Battery disconnect outside.' });
+  });
+
+  it('GET /board carries sfNotesAt ONLY — never the note bodies', async () => {
+    const before = (await (await get('/board')).json()).projects.find((r: { id: string }) => r.id === 'p1');
+    expect(before.sfNotesAt).toBeNull();
+    expect(before.sfNotes).toBeUndefined();
+
+    await patch('/projects/p1', { sfNotes: { alerts: 'Dog on site.' } });
+    const after = (await (await get('/board')).json()).projects.find((r: { id: string }) => r.id === 'p1');
+    expect(typeof after.sfNotesAt).toBe('string');
+    expect(after.sfNotes).toBeUndefined();
+  });
+});
+
+describe('POST /changes/:batchId/revert — an sfNotes change cannot be reversed', () => {
+  it('reverts the other fields, reports sfNotes as skipped, and leaves the notes intact', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      await patch('/projects/p1', { designedDate: '2026-12-04' });
+      tick(2);
+      const { batchId } = await (await patch('/projects/p1', {
+        designedDate: '2026-12-09',
+        sfNotes: { alerts: 'Dog on site.' },
+      })).json();
+
+      tick(3);
+      const res = await post(`/changes/${batchId}/revert`, {});
+      expect(res.status).toBe(200);
+      const json = await res.json();
+      expect(json.reverted).toEqual(['p1']);
+      expect(json.skipped).toEqual([{ projectId: 'p1', fields: ['sfNotes'] }]);
+      expect(json.conflicts).toEqual([]);
+
+      const p = (await readBoard()).projects.find((x) => x.id === 'p1')!;
+      expect(p.designedDate).toBe('2026-12-04');
+      // Untouched — a summary string has no way back to the note bodies.
+      expect(p.sfNotes).toEqual({ alerts: 'Dog on site.' });
+      expect(p.sfNotesAt).toBeTruthy();
+    });
+  });
+
+  it('a batch whose ONLY change is sfNotes reverts nothing, 200, notes intact', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      const { batchId } = await (await patch('/projects/p1', { sfNotes: { alerts: 'Dog on site.' } })).json();
+      tick(2);
+      const res = await post(`/changes/${batchId}/revert`, {});
+      expect(res.status).toBe(200);
+      const json = await res.json();
+      expect(json.reverted).toEqual([]);
+      expect(json.skipped).toEqual([{ projectId: 'p1', fields: ['sfNotes'] }]);
+      expect(json.note).toContain('skipped');
+      expect((await readBoard()).projects.find((x) => x.id === 'p1')!.sfNotes).toEqual({ alerts: 'Dog on site.' });
+    });
   });
 });
 

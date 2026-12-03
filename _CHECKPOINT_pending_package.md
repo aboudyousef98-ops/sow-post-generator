@@ -3272,6 +3272,109 @@ Still not deployed — holds for Aboud's "yalla deploy."
 
 ---
 
+## 2026-12-04 — Bot API: Salesforce notes + `dryRun` (built, NOT deployed)
+
+**What and why.** SOW Bot creates the weekday rows from the Salesforce report
+*before* anyone opens the "Export → Details Only" `.xlsx`, so the Compose
+**⚠ Salesforce notes** banner reached the team empty — the five note fields
+had exactly one writer, the board tab's **Import from Salesforce** button.
+The bot can now **supply** those five values on `POST /projects` and
+`PATCH /projects/:id`, so the banner is populated the moment the row exists.
+
+**Option chosen: the bot supplies the values.** There is no server-side
+Salesforce access anywhere in this app and none was added — the bot already
+reads the report, so it sends what it read. No new credential, no new
+integration, no new polling.
+
+### Decisions
+
+- **FILL-ONLY-EMPTY, per section.** A section the row already has text in is
+  **skipped** and left byte-identical. Whoever got there first wins → a
+  human's `.xlsx` import always beats the bot; the bot's morning fill beats an
+  empty banner. Per-section, not all-or-nothing: the common real case is a row
+  that has AHJ requirements from an import but no scheduling alerts.
+- **No overwrite, no clear, no `null`.** `sfNotes: null` and
+  `sfNotes: {alerts: null}` are both `400`. The `.xlsx` import stays the only
+  writer allowed to overwrite or clear. An API that can clear notes can lose a
+  human's imported text to a bot bug, and there is no undo for text the API
+  never saw.
+- **Unknown keys are rejected, not ignored** (`400`, naming the key). A
+  silently-dropped `ahjNotes` typo reads to the bot's author as "the API
+  accepted my AHJ requirements" while nothing was stored.
+- **8,000 characters per section**, after trim. The whole board is ONE blob
+  that the app polls every 10s; five unbounded strings across 300+ rows is how
+  1.2 MB becomes 20 MB. Longest real section observed: a few hundred chars.
+- **Light row carries `sfNotesAt` only** — a scalar. The five bodies are
+  `GET /projects/:id` / `GET /projects?ids=`-only, same "light row, full object
+  on request" rule as `installFeedback`. That one timestamp is what lets the
+  morning run see which of 61 rows still need notes from ONE `GET /board`,
+  instead of 61 full fetches.
+- **`sfNotes` is NOT in `FIELD_COLUMN`** — same documented reason as the
+  redesign fields: it is a Compose banner, not a board column, so there is no
+  `columnPerms` rule that could name it. What protects it is fill-only-empty.
+- **Activity shape is the client's, exactly**: one `update` entry whose
+  `changes.sfNotes` is `{old: <summary>, new: <summary>}` where a summary is
+  the section LABELS joined with ` · ` (`'—'` when empty) — byte-identical to
+  `src/lib/board.activityForPatch`, because both lanes feed the same bell.
+  `sfNotesAt` rides along and is never its own event. Attribution is the
+  token's user, as for every other write.
+- **Offering notes counts as "something to change"** — all-skipped answers
+  `200 {noop: true, sfNotesFilled: [], sfNotesSkipped: [...]}`, never the
+  `400 nothing to change` guard. `sfNotes: {}` offers nothing, so with no
+  other field it is still a `400`. Re-sending the same notes every morning is
+  therefore safe without an `Idempotency-Key`.
+- **`dryRun: true` on PATCH** (SOW Bot's own rule: "I never test against
+  production data"). The SAME code path — same validation, same permission
+  check, same computed row and change map — with all three side effects
+  skipped: no `applyToBoard`, no activity, no idempotency record, no webhook,
+  and the `Idempotency-Key` is **not consumed**. Returns
+  `{dryRun, project (as it WOULD be), wouldChange, sfNotesFilled,
+  sfNotesSkipped}`. Validation/permission errors return the REAL 4xx — that is
+  the point of it. A non-boolean `dryRun` is itself a `400`: `"yes"` must never
+  read as `false` and write for real.
+- **Revert of an `sfNotes` change is explicitly SKIPPED, never guessed.** The
+  log holds section NAMES, not the five bodies — there is no function back. So
+  `resolveOld` returns undefined → the key lands in `reverseFromActivity`'s
+  `skipped`, and `POST /changes/:batchId/revert` now **surfaces** that list
+  (`skipped: [{projectId, fields}]`, new response field; it was always
+  computed and always thrown away). Every other field in the same batch still
+  reverts normally and the notes are left untouched. `displayOf` also learned
+  `sfNotes` → summary, so a moved-on row reads as an honest `conflict` instead
+  of comparing `"[object Object]"`.
+- **`sfNotes` never touches `redesignUpdatedAt`/`redesignHistory`.**
+
+### Files
+
+| File | What changed |
+|---|---|
+| `netlify/functions/lib/botSfNotes.ts` | **NEW.** Server mirror of `src/lib/sfNotes.ts` (MUST-MIRROR header): the 5 keys with their exact SF export column names in comments, labels, `sfNotesSummary`, `hasSfNotes`, `SF_NOTE_MAX_CHARS`, `parseSfNotes` (validation), `fillEmptySfNotes` (the fill-only-empty merge). |
+| `netlify/functions/lib/botBoard.ts` | `Project.sfNotes`/`sfNotesAt`; `BoardRow.sfNotesAt` + `serializeRow`; `displayOf`/`resolveOld` sfNotes branches. |
+| `netlify/functions/bot.mts` | `sfNotes` on create + PATCH, `dryRun`, `sfNotes`/`sfNotesAt` in `projectPayload`, `displayValue` branch, `skipped` surfaced on revert, `FIELD_COLUMN` comment extended. |
+| `netlify/functions/botdocs.mts` | New **Salesforce notes** section (5 keys ↔ SF columns, fill-only-empty, validation table, attribution), `sfNotes` rows on both body tables, `dryRun` block with response shapes, `sfNotesAt` on the `GET /board` example, `sfNotes` on both read-route examples, `skipped` on the revert table. |
+
+**Gates:** 47 new tests — `netlify/functions/lib/botSfNotes.test.ts` (15:
+mirror order, summary, validation incl. unknown key / non-string / null /
+8,000-char cap / whitespace drop, fill-only-empty incl. canonical ordering and
+no input mutation), `bot.test.ts` (+27: create stores/trims/omits + 400s + the
+create entry still logging the name only; PATCH fill + activity summary pair,
+second identical PATCH = noop with no new entry and an unmoved `sfNotesAt`,
+per-section fill/skip against an imported section, one batch with
+`designedDate`, no redesign stamping, the `{}`-is-still-400 edge; dryRun writes
+nothing / no webhook / no key burnt / real 4xx / 403 / empty `wouldChange` /
+non-boolean 400; read routes incl. batch≡single; revert skipped both with and
+without a co-reverting field), `botBoard.test.ts` (+5: `serializeRow.sfNotesAt`
+and the three revert cases).
+
+Full suite **115 files / 2095 tests — 2093 passed**, with the **same 2
+pre-existing `App.roster.test.tsx` failures** as every entry above (baseline
+was 114 files / 2048, 2046 passed). `tsc --noEmit` clean, `eslint src netlify`
+clean, `vite build` clean (`index` chunk 953.25 kB / 278.18 kB gzip —
+unchanged, this is server-only code), `check:nosecrets` OK.
+
+Still not deployed — holds for Aboud's "yalla deploy."
+
+---
+
 ## ⚠ DEPLOY-TIME GATHER STEP (Aboud 2026-12-03)
 
 Aboud is running a SECOND Claude Code session in parallel ("i will tell u
