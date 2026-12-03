@@ -104,6 +104,11 @@ describe('Phase 9 navigation and sessions', () => {
     render(<App session={MEMBER} />);
     expect(screen.queryByRole('button', { name: 'Admin' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Settings' })).toBeNull();
+    // Insights is an admin sub-tab (2026-12-03) and rides the same gate: no
+    // button, and nothing of the deck rendered anywhere.
+    expect(screen.queryByRole('button', { name: 'Insights' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'SOW Insights' })).toBeNull();
+    expect(document.querySelector('.insightsRoot')).toBeNull();
   });
 
   it('Admin opens on Settings, and the Users sub-tab loads the roster screen', async () => {
@@ -116,6 +121,21 @@ describe('Phase 9 navigation and sessions', () => {
     await waitFor(() => expect(screen.getByText('Team members')).toBeTruthy());
     expect(screen.getByText('Add a team member')).toBeTruthy();
     expect(screen.getByText('Change my password')).toBeTruthy();
+  });
+
+  it('Admin › Insights renders the analytics deck off the in-memory board', async () => {
+    render(<App session={ADMIN} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Admin' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Insights' }));
+
+    // An empty board with the first pull still in flight shows the skeleton;
+    // the deck follows once the sync round trip has reported.
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'SOW Insights' })).toBeTruthy());
+    expect(screen.getByRole('button', { name: 'Today' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByText('ADMIN ONLY')).toBeTruthy();
+    // Wide page cap, like the Board — this is a grid, not a reading column.
+    expect(document.querySelector('main.page-wide')).toBeTruthy();
   });
 
   it('signed in: the author is the session name, fixed — no picker — and Log out works', () => {

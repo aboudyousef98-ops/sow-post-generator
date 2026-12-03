@@ -8,6 +8,7 @@ import DailyProgressTab from './components/DailyProgressTab';
 import DraftsTab from './components/DraftsTab';
 import ExtraWorkTab from './components/ExtraWorkTab';
 import HistoryTab from './components/HistoryTab';
+import InsightsTab from './components/InsightsTab';
 import SettingsTab from './components/SettingsTab';
 import SowNotesTab from './components/SowNotesTab';
 import UsersTab from './components/UsersTab';
@@ -73,7 +74,8 @@ type Tab =
   | 'extrawork'
   | 'settings'
   | 'users'
-  | 'progress';
+  | 'progress'
+  | 'insights';
 type MainTab = 'board' | 'compose' | 'ahj' | 'sownotes' | 'extrawork' | 'admin';
 
 const MAIN_OF: Record<Tab, MainTab> = {
@@ -89,6 +91,10 @@ const MAIN_OF: Record<Tab, MainTab> = {
   settings: 'admin',
   users: 'admin',
   progress: 'admin',
+  // Admin-only analytics (2026-12-03). It belongs to the admin group, which
+  // is what gates it: the main strip only offers 'admin' to an admin session,
+  // and the view below is guarded again on the same test.
+  insights: 'admin',
 };
 
 /** Which requirement kind each board tab edits. */
@@ -973,6 +979,7 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
               ['settings', 'Settings'],
               ['users', 'Users'],
               ['progress', 'Daily Progress'],
+              ['insights', 'Insights'],
             ] as [Tab, string][]
           ).map(([key, label]) => (
             <button key={key} className={tab === key ? 'active' : ''} onClick={() => setTab(key)}>
@@ -982,8 +989,10 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
         </nav>
       )}
 
-      {/* The board gets a wider cap than the form tabs — see .page-wide. */}
-      <main className={tab === 'board' ? 'page page-wide' : 'page'}>
+      {/* The board gets a wider cap than the form tabs — see .page-wide. So
+          does Insights: it is a 6-across KPI grid and side-by-side cards, not
+          a reading column. */}
+      <main className={tab === 'board' || tab === 'insights' ? 'page page-wide' : 'page'}>
         {tab === 'board' && (
           <BoardTab
             board={boardState}
@@ -1100,6 +1109,17 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
           ))}
         {tab === 'progress' && (
           <DailyProgressTab board={boardState} records={records} toast={toast} />
+        )}
+        {/* Insights derives everything from the board already in memory — no
+            fetch, no poll of its own. Guarded on the same admin test as the
+            Admin strip itself, so the view cannot render for a member even if
+            something else ever sets the tab. */}
+        {tab === 'insights' && (!session || session.role === 'admin') && (
+          <InsightsTab
+            board={boardState}
+            roster={accountRoster}
+            loading={syncStatus === 'checking' && boardState.projects.length === 0}
+          />
         )}
         {tab === 'settings' && (
           <SettingsTab
