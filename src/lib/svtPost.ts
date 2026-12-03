@@ -43,6 +43,15 @@ export const SVT_PATHS: {
 export const ONE_DAY_LINE = 'One-day job — one crew day covers it.';
 export const TWO_DAY_LINE = 'Two-day job — schedule two consecutive crew days.';
 
+/**
+ * Scanifly (Aboud 2026-12-03). At pre-design a Scanifly model has no module
+ * layout yet — the post flags it and tags who adds one. One constant so the
+ * tag can be flipped (open question: Sara Al Najjar vs the Solrite design
+ * team). Derived, never a PolishKey.
+ */
+export const SCANIFLY_TAG = '@Sara Al Najjar';
+export const SCANIFLY_LINE = `This project does not have a module layout on their Scanifly model — ${SCANIFLY_TAG}.`;
+
 export const HO_AGREES_LINE = 'The homeowner agrees with the proposed battery location.';
 
 /**
@@ -235,6 +244,11 @@ function siteConditionLines(record: PostRecord): string[] {
   return lines;
 }
 
+/** The Scanifly bullet — the fixed missing-layout flag, or nothing. */
+function scaniflyLines(record: PostRecord): string[] {
+  return record.svt?.scanifly ? [SCANIFLY_LINE] : [];
+}
+
 /**
  * The Homeowner Actions bullet: one lead line with the picked actions nested
  * under it, which is how all three notes phrase it.
@@ -365,6 +379,9 @@ export function buildSvtLines(record: PostRecord): PostItem[] {
     // ("detached buildings, so the garage would need an attic run and a
     // trench"), and clearance follows as the verdict on the chosen wall.
     { label: 'Site Conditions', values: siteConditionLines(record) },
+    // Scanifly sits with the site facts: it is a survey-time fact about the
+    // model, not a routing decision.
+    { label: 'Scanifly', values: scaniflyLines(record) },
     // Wall fit before clearance: width decides whether the run goes on that
     // wall at all, clearance decides whether you can stand in front of it.
     { label: 'Wall Fit', values: wallFitLines(record) },

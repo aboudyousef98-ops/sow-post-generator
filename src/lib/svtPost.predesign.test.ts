@@ -11,6 +11,7 @@ import {
   buildSvtSfText,
   BATTERY_WIDTH,
   HO_UNKNOWN_LINE,
+  SCANIFLY_LINE,
   STACK_KWH,
   wallNeeded,
 } from './svtPost';
@@ -250,6 +251,28 @@ describe('wall fit', () => {
     );
     expect(text.indexOf('Most Likely Conduit Path')).toBeLessThan(text.indexOf('Site Conditions'));
     expect(text.indexOf('Site Conditions')).toBeLessThan(text.indexOf('Clearance'));
+  });
+});
+
+describe('scanifly', () => {
+  // Aboud 2026-12-03: a ticked box flags that a pre-design Scanifly model has
+  // no module layout yet, and tags who adds one.
+  it('checked prints the fixed missing-layout line, tagging Sara Al Najjar', () => {
+    const text = buildSvtPostText(svtRecord({ svt: { scanifly: true } }));
+    expect(text).toContain(
+      '*Scanifly:* This project does not have a module layout on their Scanifly model — @Sara Al Najjar.',
+    );
+  });
+
+  it('unchecked and absent both print nothing', () => {
+    expect(buildSvtPostText(svtRecord({ svt: { scanifly: false } }))).not.toContain('Scanifly');
+    expect(buildSvtPostText(svtRecord({ svt: {} }))).not.toContain('Scanifly');
+  });
+
+  it('SF renders the Scanifly section with the same fixed line', () => {
+    const text = buildSvtSfText(svtRecord({ svt: { scanifly: true } }));
+    expect(text).toContain('Scanifly\n--------');
+    expect(text).toContain(SCANIFLY_LINE);
   });
 });
 

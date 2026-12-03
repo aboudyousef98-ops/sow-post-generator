@@ -311,6 +311,14 @@ export interface SvtNotes {
   /** Anything about the path the ticks cannot say. */
   pathNotes?: string;
   /**
+   * Does this project have a Scanifly model? (Aboud 2026-12-03.) At pre-design
+   * the model exists but no module layout has been drawn yet, so a ticked box
+   * prints SCANIFLY_LINE (svtPost.ts) — the missing-layout flag with the tag of
+   * who adds layouts. OPTIONAL — same no-migration contract as the path ticks.
+   * Derived, never typed: not a PolishKey, so no AI path can reword the tag.
+   */
+  scanifly?: boolean;
+  /**
    * Paths CONSIDERED AND REJECTED, held as `SVT_PATHS[].field` keys so the two
    * groups print the same names.
    *

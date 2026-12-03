@@ -3100,3 +3100,41 @@ stashed; not from this work — needs its own look). `tsc --noEmit`, `eslint`
 **Deliberately NOT built** (deferred with Aboud, in order): Supabase /
 realtime push — the proper fix, a real project because the LWW merge layer
 is also the offline engine (see `supabase-selfhost-and-sow-db` memory).
+
+---
+
+## 2026-12-03 — Scanifly checkbox on the SVT pre-design form (built, NOT deployed)
+
+**Ask (Aboud):** "DOES THIS PROJECT HAS SCANIFLY? ← add this to pre-design
+SVT form, as a checkbox; if checked it writes to the post: this project does
+not have a modules layout on their scanifly model, and tags @Sara Al Najjar
+or maybe design Solrite?"
+
+**Built** — the `trench` precedent throughout: optional field (no-migration
+contract), fixed derived sentence, never a PolishKey so no AI path can
+reword the tag.
+
+- `src/types.ts` — `SvtNotes.scanifly?: boolean`, after the path ticks.
+- `src/lib/svtPost.ts` — `SCANIFLY_TAG = '@Sara Al Najjar'`,
+  `SCANIFLY_LINE`, and a `Scanifly` bullet in `buildSvtLines` between Site
+  Conditions and Wall Fit — flows into all three outputs (Slack, SF, HTML).
+- `src/components/SvtCard.tsx` — tick "Does this project have Scanifly?"
+  under Site conditions, with a hint saying exactly what it prints.
+  Store-undefined-when-false, like the path ticks.
+
+**Printed line (checked):**
+`*Scanifly:* This project does not have a module layout on their Scanifly model — @Sara Al Najjar.`
+Unchecked/absent prints nothing (house tri-state/empty-bullet contract).
+
+**⚠ OPEN — who gets tagged.** Aboud himself wrote "@sara al najjar or maybe
+design solrite?" — went with Sara (named first). It is ONE constant,
+`SCANIFLY_TAG` in `svtPost.ts`; flipping it to the Solrite design team is a
+one-line change. Confirm with Aboud before/at deploy.
+
+**Gates:** 3 new tests in `svtPost.predesign.test.ts` (checked line, SF
+section, unchecked prints nothing). Full suite 110 files / 1994 passed —
+same 2 pre-existing `App.roster.test.tsx` failures as the sync-fix entry
+above, verified unrelated (fail with this change stashed). `tsc --noEmit`
+clean.
+
+Still not deployed — holds for Aboud's "yalla deploy."

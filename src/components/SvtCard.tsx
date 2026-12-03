@@ -462,6 +462,21 @@ export default function SvtCard({
         </div>
       )}
 
+      {/* Scanifly (Aboud 2026-12-03): a survey-time fact about the model,
+          not a routing decision, so it sits with the other site facts. */}
+      <div className="install-row">
+        <div className="field">
+          <div className="service-ticks">
+            {tick('scanifly', 'Does this project have Scanifly?', s.scanifly ?? false, () =>
+              setSvt({ scanifly: !s.scanifly || undefined }),
+            )}
+          </div>
+          <span className="field-hint">
+            Checked → the post flags that the Scanifly model has no module layout yet and tags Sara Al Najjar
+          </span>
+        </div>
+      </div>
+
       <div className="install-subhead">Clearance check</div>
       <div className="install-row">
         <label className="field">
