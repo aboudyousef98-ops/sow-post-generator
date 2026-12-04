@@ -1,11 +1,13 @@
-# Pending feature package — 2 PENDING items (bot API `phase`, board Ctrl+Z undo), everything else below is SHIPPED
+# Pending feature package — 3 PENDING items (bot API phase, board Ctrl+Z undo, SVT roof rating), everything else below is SHIPPED
 
 > **PENDING, NOT DEPLOYED:** the bot API `phase` field — see
-> **"2026-12-04 (cont.) — Bot API: `phase` on read, create and PATCH"** — and
+> **"2026-12-04 (cont.) — Bot API: `phase` on read, create and PATCH"** —
 > **Ctrl+Z on the board** — see **"2026-12-04 (cont.) — Ctrl+Z on the board:
-> undo your own last edit"** — both at the bottom of this file. Built and gated
-> after the 00:19 UTC deploy below, so neither is in
-> `6b12071cbc7e6c5a03d7100c`. They hold for Aboud's deploy word.
+> undo your own last edit"** — and **Roof rating on the SVT card** — see
+> **"2026-12-04 (cont.) — Roof rating on the SVT pre-design card"** — all three
+> at the bottom of this file. Built and gated after the 00:19 UTC deploy below,
+> so none of them is in `6b12071cbc7e6c5a03d7100c`. They hold for Aboud's
+> deploy word.
 
 > **2026-12-04: THE WHOLE PACKAGE SHIPPED** in deploy
 > `6b12071cbc7e6c5a03d7100c` (00:19 UTC) on Aboud's "finalize everything…
@@ -3581,6 +3583,81 @@ chunk 956.73 kB / 279.37 kB gzip), `check:nosecrets` OK.
 **Can't be proven in jsdom:** that the real browser's native text undo still
 works inside the Compose/panel textareas (the guard is tested, the browser's
 own behaviour is not ours to assert) — worth one pass on the deploy URL.
+
+Still not deployed — holds for Aboud's "yalla deploy."
+
+---
+
+## 2026-12-04 (cont.) — Roof rating on the SVT pre-design card (built, NOT deployed)
+
+**The ask.** Aboud, with a screenshot of the SVT card's Stories / Roof
+material / Power disconnect duration row: *"we need to sync the 'Roof rating'
+between the SVT and SOW compose boards … lets have it somewhere here."*
+
+**The diagnosis, which shrank the job.** There was nothing to sync. The roof
+rating has lived on the **shared** `InstallNotes` since the Roof Rating System
+went in (Mohammed Azizi, design-sow-team 2026-09-24): one key,
+`installNotes.roofRating`, read by `installNoteLines` — and the SVT post calls
+that exact builder, omitting only `batteryLocation` and `other`
+(`src/lib/svtPost.ts:393`), so **a rating set anywhere has always printed in
+the SVT post too**. The only thing missing was the control: the SVT card
+rendered Roof *material* but never the rating, so a surveyor at pre-design had
+no way to enter the one fact the pre-design post was already prepared to print.
+So this is a **form gap, not a sync gap** — no new key, no migration, no server
+change, and post output is untouched (verified: `svtPost` tests unchanged).
+
+### Decisions
+
+- **Bind to the same field, don't copy it.** The SVT control writes
+  `installNotes.roofRating` through the card's existing `setNotes`. No second
+  key, no mirroring effect, no reconciliation — the two boards cannot drift
+  because there is only one value. Same approach the card already takes for
+  walls, stories, services, roof material and the disconnect duration (see its
+  header comment, extended to name the rating).
+- **One source for the options AND the warnings.** The 10 → 1 list, the
+  `"8 — Good"` label format and both warning sentences moved out of
+  `InstallNotesCard` into `src/lib/installNotes.ts` (`ROOF_OPTIONS`,
+  `roofOptionLabel`, `roofRatingWarnings`), beside `roofBand` which already
+  lived there. Duplicating ten options and two sentences into a second card is
+  exactly how two forms start wording the same fact differently. The SOW card's
+  rendering is byte-equivalent (same textContent) — **its tests were not
+  touched and all 27 still pass**.
+- **Both warnings show at pre-design, not just on the SOW card.** ≤2
+  (Unviable) → *"do not install."*; 3–4 (Poor) **and** an
+  `sf.installScheduledDate` already on the record → *"alert the team."*
+  Pre-design is the earliest point either can be acted on, before a crew day
+  is booked against a roof that needs work first. A Poor roof with nothing
+  booked still says nothing — the warning is about the booking.
+- **Advisory only.** Nothing added to `missingRequired()` (house rule: *"we
+  dont use Required on this website"*), nothing gated, nothing blocked.
+- **Placement = where he pointed.** It joined the existing Stories / Roof
+  material / Power disconnect duration row, immediately before Roof material,
+  which puts rating→material→duration in the same left-to-right order the SOW
+  card uses. That row gained `install-row-even` so the four picks read as equal
+  columns — the class whose comment in `theme.css` literally says "roof rating
+  + duration", and 4×230 + 3×10 gap = 950px, the same fit Aboud accepted for
+  the Clearance row on 2026-12-03. No new CSS.
+
+### Files
+
+| File | What changed |
+|---|---|
+| `src/lib/installNotes.ts` | NEW exports `ROOF_OPTIONS` (10→1), `roofOptionLabel` (`"8 — Good"`), `roofRatingWarnings(n, installScheduledDate)` → the warning sentences, worst first. Pure; takes the date, not the record. Now imports `isoToUs` from `./dates`. |
+| `src/lib/installNotes.test.ts` | +6 tests on the three new exports (order, band labels, each warning's threshold, and that 5+ never warns). |
+| `src/components/InstallNotesCard.tsx` | Renders from the shared exports instead of its own local `ROOF_OPTIONS` + two inline JSX warnings. Behaviour and markup unchanged; the `isoToUs` import moved down into the lib with the sentence. |
+| `src/components/SvtCard.tsx` | The Roof rating select, in the Stories row before Roof material; that row is now `install-row install-row-even`; the two warnings below it. Header comment lists roof rating among the SHARED fields. |
+| `src/components/SvtCard.roof.test.tsx` | NEW — 10 tests. Six on the SVT control (option set and order, band labels, write-through to `installNotes.roofRating`, clear back to `undefined`, each warning, and Poor-without-a-date staying quiet) and four that render **SvtCard and InstallNotesCard over one record** and check each reflects the other's edit and clear — that pair is the regression guard against anyone ever introducing a second key. |
+
+**Gates:** 16 new tests. Full suite **117 files / 2161 tests — 2159 passed**,
+the **same 2 pre-existing `App.roster.test.tsx` failures** as every entry
+above. `tsc --noEmit` clean, `eslint src netlify` clean, `vite build` clean
+(`index` chunk 957.09 kB / 279.44 kB gzip), `check:nosecrets` OK.
+
+**Nothing for the post to verify on deploy:** output is unchanged by design —
+the SVT post already printed `Roof rating: N/10 (Band) — <outcome>.` whenever
+the field was set. What IS new on prod is that pre-design can set it, so the
+one-pass check is the SVT tab's new row at desktop width (four equal columns,
+no wrap) and that picking 2 raises the banner.
 
 Still not deployed — holds for Aboud's "yalla deploy."
 

@@ -9,6 +9,9 @@ import {
   needsRoofConduitRework,
   POLISH_KEYS,
   rawTextFor,
+  ROOF_OPTIONS,
+  roofOptionLabel,
+  roofRatingWarnings,
   TRENCH_LINE,
 } from './installNotes';
 import { makeRecord } from './__fixtures__/makeRecord';
@@ -194,6 +197,50 @@ describe('installNoteLines — roof rating (Roof Rating System, design-sow-team 
 
   it('no rating chosen → no roof line', () => {
     expect(installNoteLines(n(), off)).toEqual([DUR_12]);
+  });
+});
+
+// The dropdown and its warnings live here, not in a card, because BOTH the SOW
+// Installation Notes card and the SVT pre-design card render them (Aboud
+// 2026-12-04: "we need to sync the 'Roof rating' between the SVT and SOW
+// compose boards"). One list and one wording, or the two forms drift.
+describe('ROOF_OPTIONS / roofOptionLabel — the dropdown both cards render', () => {
+  it('is 10 → 1, worst last', () => {
+    expect(ROOF_OPTIONS).toEqual([10, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
+  });
+
+  it('labels each rating with its band name', () => {
+    expect(roofOptionLabel(10)).toBe('10 — Prime');
+    expect(roofOptionLabel(8)).toBe('8 — Good');
+    expect(roofOptionLabel(5)).toBe('5 — Conditional');
+    expect(roofOptionLabel(3)).toBe('3 — Poor');
+    expect(roofOptionLabel(1)).toBe('1 — Unviable');
+  });
+});
+
+describe('roofRatingWarnings — advisory only, never a gate', () => {
+  it('no notes and no rating warn nothing', () => {
+    expect(roofRatingWarnings(undefined)).toEqual([]);
+    expect(roofRatingWarnings(n())).toEqual([]);
+  });
+
+  it('1–2 (Unviable) says do not install, with or without an install date', () => {
+    expect(roofRatingWarnings(n({ roofRating: 2 }))).toEqual(['Roof rated 2/10 (Unviable) — do not install.']);
+    expect(roofRatingWarnings(n({ roofRating: 1 }), '2026-10-07')).toEqual([
+      'Roof rated 1/10 (Unviable) — do not install.',
+    ]);
+  });
+
+  it('3–4 (Poor) only warns once an installation is actually booked', () => {
+    expect(roofRatingWarnings(n({ roofRating: 3 }))).toEqual([]);
+    expect(roofRatingWarnings(n({ roofRating: 4 }), '2026-10-07')).toEqual([
+      'Roof rated 4/10 (Poor) and this project already has an installation date (10/07/2026) — alert the team.',
+    ]);
+  });
+
+  it('5 and up are not warnings at all, booked or not', () => {
+    expect(roofRatingWarnings(n({ roofRating: 5 }), '2026-10-07')).toEqual([]);
+    expect(roofRatingWarnings(n({ roofRating: 10 }), '2026-10-07')).toEqual([]);
   });
 });
 

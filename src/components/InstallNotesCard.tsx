@@ -3,7 +3,6 @@
 // free-text boxes. What is in these fields is exactly what the post prints —
 // there is no intermediate editable note.
 
-import { isoToUs } from '../lib/dates';
 import {
   BATTERY_BASES,
   disconnectDurationFor,
@@ -14,8 +13,10 @@ import {
   ORIENTATIONS,
   ROOF_CONDUIT_REWORK,
   ROOF_MATERIALS,
-  roofBand,
+  ROOF_OPTIONS,
   roofMaterialLabel,
+  roofOptionLabel,
+  roofRatingWarnings,
   SERVICE_WORK,
   servicesOf,
 } from '../lib/installNotes';
@@ -31,9 +32,6 @@ import type {
   Settings,
 } from '../types';
 import NoteBox from './NoteBox';
-
-/** 10 → 1, labelled with the Roof Rating System band names. */
-const ROOF_OPTIONS: RoofRating[] = [10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
 
 /**
  * The battery questions are tri-state: '' is "not answered yet", which is what
@@ -265,7 +263,7 @@ export default function InstallNotesCard({
             <option value="">—</option>
             {ROOF_OPTIONS.map((r) => (
               <option key={r} value={r}>
-                {r} — {roofBand(r).name}
+                {roofOptionLabel(r)}
               </option>
             ))}
           </select>
@@ -316,17 +314,14 @@ export default function InstallNotesCard({
           <span className="field-hint">Automatic: MPU/FSU or TNMP utility → 4–6, otherwise 1–2</span>
         </label>
       </div>
-      {n.roofRating !== undefined && n.roofRating <= 2 && (
-        <p className="roof-warning">
-          Roof rated {n.roofRating}/10 (Unviable) — do not install.
+      {/* The wording moved to roofRatingWarnings() on 2026-12-04 so the SVT
+          pre-design card shows the identical sentences — same rating, same
+          warning, whichever board you are on. */}
+      {roofRatingWarnings(n, record.sf.installScheduledDate).map((w) => (
+        <p className="roof-warning" key={w}>
+          {w}
         </p>
-      )}
-      {n.roofRating !== undefined && n.roofRating >= 3 && n.roofRating <= 4 && record.sf.installScheduledDate && (
-        <p className="roof-warning">
-          Roof rated {n.roofRating}/10 (Poor) and this project already has an installation date (
-          {isoToUs(record.sf.installScheduledDate)}) — alert the team.
-        </p>
-      )}
+      ))}
       {/* Metal / clay-tile conduit rework (Aboud 2026-10-27). Display-only,
           like the aluminum-wiring banner — it is never posted. */}
       {needsRoofConduitRework(n) && (

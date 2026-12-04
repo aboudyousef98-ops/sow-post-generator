@@ -18,6 +18,7 @@ import type {
   ServiceWork,
   SvtTextField,
 } from '../types';
+import { isoToUs } from './dates';
 import { effectiveText, noteLines, punctuate, stripBullet, type PolishState } from './noteText';
 
 // Re-exported so callers of installNoteLines/conduitRunLines get the type from
@@ -90,6 +91,44 @@ export function roofBand(rating: RoofRating): { name: string; outcome: string } 
   if (rating >= 5) return { name: 'Conditional', outcome: 'strongly recommend replacing the roof first' };
   if (rating >= 3) return { name: 'Poor', outcome: 'the roof must be repaired or replaced before mounting' };
   return { name: 'Unviable', outcome: 'do not install' };
+}
+
+/**
+ * The Roof rating dropdown, 10 → 1 (worst last). Moved out of
+ * InstallNotesCard on 2026-12-04: the SVT pre-design card renders the same
+ * control now (Aboud: "we need to sync the 'Roof rating' between the SVT and
+ * SOW compose boards"), and the sync is simply that there is ONE list, one
+ * label format and one stored key — `installNotes.roofRating` — behind both.
+ */
+export const ROOF_OPTIONS: RoofRating[] = [10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
+
+/** "8 — Good": the number a surveyor is given, plus the band it falls in. */
+export const roofOptionLabel = (rating: RoofRating) => `${rating} — ${roofBand(rating).name}`;
+
+/**
+ * The roof-rating warnings both cards show, worst first. ADVISORY ONLY — they
+ * never gate submission (house rule: "we dont use Required on this website").
+ * Shared with the SVT card on 2026-12-04; pre-design is where they matter
+ * most, since that is before anyone has committed to a mount.
+ *   - 1–2 (Unviable): do not install, whatever the schedule says;
+ *   - 3–4 (Poor) AND an installation already booked: somebody has to be told,
+ *     because the booking was made against a roof that needs work first. A
+ *     Poor roof with nothing booked is just a rating — the post states it.
+ * Takes the date rather than the record so it stays a pure string builder.
+ */
+export function roofRatingWarnings(n: InstallNotes | undefined, installScheduledDate?: string): string[] {
+  const rating = n?.roofRating;
+  if (rating === undefined) return [];
+  const warnings: string[] = [];
+  if (rating <= 2) warnings.push(`Roof rated ${rating}/10 (Unviable) — do not install.`);
+  if (rating >= 3 && rating <= 4 && installScheduledDate) {
+    warnings.push(
+      `Roof rated ${rating}/10 (Poor) and this project already has an installation date (${isoToUs(
+        installScheduledDate,
+      )}) — alert the team.`,
+    );
+  }
+  return warnings;
 }
 
 /** Roof material picklist, in the form's dropdown order (Aboud 2026-10-27). */

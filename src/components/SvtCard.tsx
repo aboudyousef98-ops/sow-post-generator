@@ -3,8 +3,8 @@
 // block, the likely conduit path, and the handful of shared facts the SVT
 // post needs early.
 //
-// SHARED fields (walls, stories, services, roof material, disconnect
-// duration, battery location, special cases) are the SAME InstallNotes fields
+// SHARED fields (walls, stories, services, roof rating, roof material,
+// disconnect duration, battery location, special cases) are the SAME InstallNotes fields
 // the SOW tab edits — rendered here a second time, bound to the same record,
 // so pre-design work pre-fills the full SOW compose with no sync layer. The
 // control markup mirrors InstallNotesCard on purpose; the state cannot drift
@@ -17,6 +17,9 @@ import {
   INSTALL_TEXT_FIELDS,
   ORIENTATIONS,
   ROOF_MATERIALS,
+  ROOF_OPTIONS,
+  roofOptionLabel,
+  roofRatingWarnings,
   SERVICE_WORK,
   servicesOf,
   SVT_TEXT_FIELDS,
@@ -32,6 +35,7 @@ import type {
   PolishKey,
   PostRecord,
   RoofMaterial,
+  RoofRating,
   ServiceWork,
   Settings,
   SvtAsk,
@@ -707,7 +711,13 @@ export default function SvtCard({
           </label>
         ))}
       </div>
-      <div className="install-row">
+      {/* Roof rating joined this row on 2026-12-04 (Aboud: "we need to sync
+          the 'Roof rating' between the SVT and SOW compose boards … lets have
+          it somewhere here", pointing at Stories / Roof material / Power
+          disconnect duration). `install-row-even` makes the four picks read as
+          equal columns, the way the SOW card pairs rating with duration —
+          4x230 + 3x10 gap = 950px, the same fit as the Clearance row. */}
+      <div className="install-row install-row-even">
         <label className="field">
           Stories
           <select
@@ -735,6 +745,25 @@ export default function SvtCard({
             />
           </label>
         )}
+        {/* The SAME installNotes.roofRating the SOW card edits and the post
+            prints — no copy, no sync layer, so the two boards cannot disagree
+            (header note above). Options and labels come from installNotes.ts. */}
+        <label className="field">
+          Roof rating
+          <select
+            value={n.roofRating ?? ''}
+            onChange={(e) =>
+              setNotes({ roofRating: e.target.value ? (Number(e.target.value) as RoofRating) : undefined })
+            }
+          >
+            <option value="">—</option>
+            {ROOF_OPTIONS.map((r) => (
+              <option key={r} value={r}>
+                {roofOptionLabel(r)}
+              </option>
+            ))}
+          </select>
+        </label>
         <label className="field">
           Roof material
           <select
@@ -775,6 +804,14 @@ export default function SvtCard({
           <span className="field-hint">Automatic: MPU/FSU or TNMP utility → 4–6, otherwise 1–2</span>
         </label>
       </div>
+      {/* The same two warnings the SOW card shows, from the same builder —
+          pre-design is where they matter most, before anyone has committed to
+          a mount or a crew day. Advisory only, nothing is gated. */}
+      {roofRatingWarnings(n, record.sf.installScheduledDate).map((w) => (
+        <p className="roof-warning" key={w}>
+          {w}
+        </p>
+      ))}
 
       <div className="install-subhead">Special</div>
       <div className="note-grid">{installBox('specialCases', 'Anything special about this project?', 3)}</div>
