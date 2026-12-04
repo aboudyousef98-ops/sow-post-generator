@@ -40,6 +40,13 @@ import {
 } from './lib/botBoard';
 import { type AhjLike, type RecordLike as MatchRecord, matchReport } from './lib/botMatch';
 import { type SfNotes, type SfNotesFill, fillEmptySfNotes, parseSfNotes, sfNotesSummary } from './lib/botSfNotes';
+import {
+  type SowBotEvent,
+  appendSowBotEvents,
+  parseSowBotEvents,
+  parseSowBotHeadline,
+  sameSowBotEvents,
+} from './lib/botEvents';
 
 type Store = ReturnType<typeof getSowpostStore>;
 
@@ -1001,10 +1008,53 @@ async function addUpdate(store: Store, req: Request, id: string, who: BotIdentit
   const body = (await readJsonBody(req)) as Record<string, unknown> | null | 'too-large';
   if (body === 'too-large') return err(413, 'payload too large');
   if (!body || typeof body.text !== 'string' || !body.text.trim()) return err(400, 'text required');
+
+  // `headline` + `events[]` (Aboud 2026-12-04, timeline approval on the
+  // _PROPOSAL mockup). Both OPTIONAL and both additive: a post without them
+  // writes the exact same seven-key object this route has always written, and
+  // the card renders the exact same parsed-from-text card it always has. See
+  // lib/botEvents for the whole validation surface.
+  //
+  // `text` stays REQUIRED here. The timeline replaces the card's body, not the
+  // post: the raw note still renders in the thread below with its Edit/Delete,
+  // it is what "Copy note" copies, and it is what update search indexes. What
+  // SOW Bot is asked to do instead is shorten it to a stub (see botdocs) —
+  // not to stop sending one.
+  let headline: string | null = null;
+  if (body.headline !== undefined) {
+    const parsed = parseSowBotHeadline(body.headline, false);
+    if (!parsed.ok) return err(400, parsed.error);
+    headline = parsed.headline;
+  }
+  let events: SowBotEvent[] = [];
+  if (body.events !== undefined) {
+    const parsed = parseSowBotEvents(body.events, 'events');
+    if (!parsed.ok) return err(400, parsed.error);
+    events = parsed.events;
+  }
+  // There is nothing to append to on a note that does not exist yet — a loud
+  // 400 rather than a silently dropped key, which would read as "my events
+  // were stored".
+  if (body.appendEvents !== undefined) {
+    return err(400, 'appendEvents is for PATCH only — on create, send the events list as "events"');
+  }
+
   const board = await readBoard(store);
   if (!(board.projects as unknown as Project[]).some((p) => p.id === id)) return err(404, 'no such project');
   const now = new Date().toISOString();
-  const update = { id: uuid(), projectId: id, text: body.text.trim(), by: who.displayName, at: now, kind: 'note', updatedAt: now };
+  const update = {
+    id: uuid(),
+    projectId: id,
+    text: body.text.trim(),
+    by: who.displayName,
+    at: now,
+    kind: 'note',
+    updatedAt: now,
+    // Only when there is something to store, so the stored shape of a note
+    // with no timeline is byte-identical to every note written before today.
+    ...(headline ? { headline } : {}),
+    ...(events.length ? { events } : {}),
+  };
   const activity: Activity = { id: uuid(), projectId: id, actor: who.displayName, action: 'update-post', batchId: uuid(), source: 'api', at: now };
   const merged = await applyToBoard(store, { updates: [update as never], activity: [activity as never] });
   if (!merged) return err(503, 'conflict, retry');
@@ -1025,12 +1075,81 @@ interface ApiUpdate {
   editedAt?: string;
   editedBy?: string;
   deleted?: { at: string; by: string };
+  /** The red line at the top of the timeline card (2026-12-04). */
+  headline?: string;
+  /** The timeline itself (2026-12-04). Absent on every note written before. */
+  events?: SowBotEvent[];
 }
 
+/**
+ * Edit the bot's own note. From 2026-12-04 this writes THREE things, any of
+ * which may appear alone: `text`, `headline` and the `events` timeline.
+ *
+ * `text` therefore became OPTIONAL — the body must simply carry at least one
+ * of the four keys. That is the whole reason this route changed shape: once
+ * the timeline is the card, the common daily write is "one more event
+ * happened", and forcing the bot to re-send a 2,000-character text body to
+ * append one line meant the text and the events could drift apart on every
+ * single call.
+ *
+ * Two write modes for events, mutually exclusive:
+ *   • `events`       — replace wholesale. The correction path, and the only
+ *                      way to prune a note that has hit the 50 cap.
+ *   • `appendEvents` — append, deduped by id (see lib/botEvents). The daily
+ *                      path, and retry-safe by construction.
+ */
 async function editUpdate(store: Store, req: Request, projectId: string, updateId: string, who: BotIdentity): Promise<Response> {
   const body = (await readJsonBody(req)) as Record<string, unknown> | null | 'too-large';
   if (body === 'too-large') return err(413, 'payload too large');
-  if (!body || typeof body.text !== 'string' || !body.text.trim()) return err(400, 'text required');
+  if (!body) return err(400, 'bad payload');
+
+  // `dryRun: true` — full validation and the update as it WOULD be, zero
+  // writes. The exact precedent from PATCH /projects/:id, for the same reason
+  // (SOW Bot, 2026-12-04: "I never test against production data"), and the
+  // same discipline: everything below runs normally and only the two side
+  // effects (applyToBoard, the activity entry) are skipped.
+  if (body.dryRun !== undefined && typeof body.dryRun !== 'boolean') return err(400, 'dryRun must be a boolean');
+  const dryRun = body.dryRun === true;
+
+  // text: optional from 2026-12-04, but an EMPTY text is still refused. Before
+  // this, `{}` and `{text: ""}` were the same 400; now they are different
+  // mistakes and get different messages, because "I meant to leave the text
+  // alone" and "I meant to blank the note" need different corrections.
+  if (body.text !== undefined && typeof body.text !== 'string') return err(400, 'text must be a string');
+  if (typeof body.text === 'string' && !body.text.trim()) {
+    return err(400, 'text cannot be empty — omit it to leave the text unchanged');
+  }
+
+  const wantsHeadline = body.headline !== undefined;
+  const wantsEvents = body.events !== undefined;
+  const wantsAppend = body.appendEvents !== undefined;
+  // Checked before either is parsed: a body carrying both has no defensible
+  // reading — "replace with these, and also append those" is two intentions.
+  if (wantsEvents && wantsAppend) {
+    return err(400, 'send either events (a full replace) or appendEvents (an append), never both');
+  }
+  if (body.text === undefined && !wantsHeadline && !wantsEvents && !wantsAppend) {
+    return err(400, 'nothing to change — send text, headline, events or appendEvents');
+  }
+
+  let headline: string | null = null;
+  if (wantsHeadline) {
+    const parsed = parseSowBotHeadline(body.headline, true);
+    if (!parsed.ok) return err(400, parsed.error);
+    headline = parsed.headline;
+  }
+  let replacement: SowBotEvent[] | null = null;
+  if (wantsEvents) {
+    const parsed = parseSowBotEvents(body.events, 'events');
+    if (!parsed.ok) return err(400, parsed.error);
+    replacement = parsed.events;
+  }
+  let incoming: SowBotEvent[] | null = null;
+  if (wantsAppend) {
+    const parsed = parseSowBotEvents(body.appendEvents, 'appendEvents');
+    if (!parsed.ok) return err(400, parsed.error);
+    incoming = parsed.events;
+  }
 
   const board = await readBoard(store);
   const updates = (board.updates ?? []) as unknown as ApiUpdate[];
@@ -1043,13 +1162,51 @@ async function editUpdate(store: Store, req: Request, projectId: string, updateI
   // bot token has no "act as anyone" mode; it is one fixed identity.
   if (before.by !== who.displayName) return err(403, 'can only edit your own updates');
 
-  const text = body.text.trim();
-  const now = new Date().toISOString();
-  if (text === before.text) {
-    return jsonResponse(200, { update: before, noop: true }, undefined);
+  const text = typeof body.text === 'string' ? body.text.trim() : before.text;
+
+  let events: SowBotEvent[] | undefined = before.events;
+  let appendReport: { appendedIds: string[]; skippedIds: string[] } | Record<string, never> = {};
+  if (replacement) {
+    events = replacement;
+  } else if (incoming) {
+    const appended = appendSowBotEvents(before.events, incoming);
+    // Over the cap: nothing is written and the message says what to send
+    // instead, because the bot cannot discover the prune path from a bare 400.
+    if (!appended.ok) return err(400, appended.error);
+    events = appended.events;
+    appendReport = { appendedIds: appended.appendedIds, skippedIds: appended.skippedIds };
   }
 
+  const now = new Date().toISOString();
   const after: ApiUpdate = { ...before, text, editedAt: now, editedBy: who.displayName, updatedAt: now };
+  // `headline: null` clears it, and a cleared headline DROPS the key rather
+  // than storing '' — a note that never had one and a note that lost one are
+  // the same state to the card.
+  if (wantsHeadline) {
+    if (headline) after.headline = headline;
+    else delete after.headline;
+  }
+  // Same for an empty events list: `events: []` is the clear, and it leaves
+  // the row shaped exactly like a note that never carried a timeline, which is
+  // what makes the old card path reachable again.
+  if (events && events.length) after.events = events;
+  else delete after.events;
+
+  // Before the noop check, exactly as PATCH /projects/:id returns its dryRun
+  // before its own: a caller testing a body should get ONE response shape,
+  // whatever the row happens to hold already.
+  if (dryRun) return jsonResponse(200, { dryRun: true, update: after, ...appendReport }, undefined);
+
+  // Nothing actually moved — the retried append lands here, which is what
+  // makes a repeat call cost no activity entry and no `editedAt` bump.
+  const unchanged =
+    text === before.text &&
+    (after.headline ?? null) === (before.headline ?? null) &&
+    sameSowBotEvents(after.events, before.events);
+  if (unchanged) {
+    return jsonResponse(200, { update: before, noop: true, ...appendReport }, undefined);
+  }
+
   const activity: Activity = {
     id: uuid(),
     projectId,
@@ -1063,7 +1220,7 @@ async function editUpdate(store: Store, req: Request, projectId: string, updateI
   const merged = await applyToBoard(store, { updates: [after as never], activity: [activity as never] });
   if (!merged) return err(503, 'conflict, retry');
   console.log(JSON.stringify({ at: now, endpoint: 'bot', op: 'update-edit', id: updateId.slice(0, 8), by: who.username }));
-  return jsonResponse(200, { update: after }, undefined);
+  return jsonResponse(200, { update: after, ...appendReport }, undefined);
 }
 
 // ---- POST /changes/:batchId/revert ------------------------------------------

@@ -1,0 +1,145 @@
+<!doctype html>
+<!-- PROPOSAL MOCKUP ONLY (Aboud 2026-12-04) — the SOW Bot note as a vertical
+     event timeline, per his sketch: date in the circle, newest on top, circles
+     colored by event type, red status headline kept at the top. Not app code. -->
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Proposal — SOW Bot timeline card</title>
+<style>
+  :root {
+    --ink: #0f172a; --muted: #64748b; --line: #e2e8f0; --card: #ffffff;
+    --bot-bar: #eaf3fb; --accent: #2563eb; --red: #dc2626;
+    --survey: #16a34a; --design: #2563eb; --ahj: #7c3aed;
+    --install: #ea580c; --blocker: #dc2626; --other: #94a3b8;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 32px; background: #f1f5f9;
+         font: 14px/1.45 "Segoe UI", system-ui, sans-serif; color: var(--ink); }
+  .wrap { max-width: 580px; margin: 0 auto; }
+  .note { color: var(--muted); font-size: 12px; margin: 0 0 10px; }
+
+  /* ---- the panel card, mimicking the Updates panel ---- */
+  .panel { background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+           box-shadow: 0 1px 3px rgba(15,23,42,.06); overflow: hidden; }
+  .panel-top { display:flex; align-items:center; justify-content:space-between;
+               padding: 10px 14px; border-bottom: 1px solid var(--line); }
+  .panel-top b { font-size: 16px; }
+  .close { color: var(--muted); }
+
+  .bot-card { margin: 12px; border: 1px solid #d7e7f5; border-radius: 10px; overflow:hidden; }
+  .bot-head { display:flex; align-items:center; gap:8px; padding: 8px 12px;
+              background: var(--bot-bar); font-size: 13px; }
+  .bot-head .ava { width:22px; height:22px; border-radius:50%; background:#1d4ed8;
+                   color:#fff; font-size:11px; display:flex; align-items:center;
+                   justify-content:center; }
+  .bot-head b { color:#1e40af; }
+  .bot-head .when { color: var(--muted); margin-inline-start: auto; }
+  .bot-head .copy { color: var(--accent); font-weight: 600; cursor: pointer; }
+
+  .headline { padding: 10px 14px 2px; color: var(--red); font-weight: 700; }
+
+  /* ---- legend ---- */
+  .legend { display:flex; flex-wrap:wrap; gap: 4px 12px; padding: 8px 14px 0;
+            font-size: 11.5px; color: var(--muted); }
+  .legend i { display:inline-block; width: 9px; height: 9px; border-radius:50%;
+              margin-inline-end: 5px; }
+
+  /* ---- the timeline ---- */
+  .tl { position: relative; margin: 12px 14px 14px; padding-inline-start: 62px; }
+  .tl::before { content:""; position:absolute; top: 20px; bottom: 18px;
+                inset-inline-start: 25px; width: 2px; background: var(--line); }
+  .evt { position: relative; padding: 0 0 18px; }
+  .evt:last-child { padding-bottom: 0; }
+  .dot { position:absolute; inset-inline-start: -62px; top: 0;
+         width: 50px; height: 50px; border-radius: 50%;
+         background:#fff; border: 2.5px solid var(--other);
+         display:flex; flex-direction:column; align-items:center; justify-content:center;
+         font-weight: 700; font-size: 11px; line-height: 1.05; z-index: 1; }
+  .dot small { font-weight: 600; font-size: 10px; color: var(--muted); }
+  .evt.survey  .dot { border-color: var(--survey); }
+  .evt.design  .dot { border-color: var(--design); }
+  .evt.ahj     .dot { border-color: var(--ahj); }
+  .evt.install .dot { border-color: var(--install); }
+  .evt.blocker .dot { border-color: var(--blocker); background:#fef2f2; }
+  .summary { font-weight: 600; padding-top: 4px; }
+  .evt.blocker .summary { color: var(--red); }
+  .detail { color: #334155; font-size: 13px; margin-top: 2px; }
+  .meta { display:flex; align-items:center; gap:8px; margin-top: 5px; }
+  .chan { color: var(--muted); font-size: 12px; }
+  .slack { font-size: 11.5px; border: 1px solid var(--line); border-radius: 999px;
+           padding: 1.5px 9px; color: var(--ink); background:#fff; white-space:nowrap; }
+  .slack b { color:#611f69; }
+
+  .foot { border-top: 1px solid var(--line); margin: 0 14px 12px; padding: 8px 0 0;
+          color: var(--muted); font-size: 12.5px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <p class="note">PROPOSAL — SOW Bot note as a timeline (Doris Spencer's real story). Old notes without events keep today's card.</p>
+
+  <div class="panel">
+    <div class="panel-top"><b>Doris Spencer</b><span class="close">✕</span></div>
+
+    <div class="bot-card">
+      <div class="bot-head">
+        <span class="ava">SB</span><b>SOW Bot</b>
+        <span class="when">Updated Dec 1, 2026, 11:48 PM Amman</span>
+        <span class="copy">Copy note</span>
+      </div>
+
+      <div class="headline">⚠ Working on it — x1 tree removal needed for promised production (paused since Nov 18).</div>
+
+      <div class="legend">
+        <span><i style="background:var(--survey)"></i>Survey</span>
+        <span><i style="background:var(--design)"></i>Design</span>
+        <span><i style="background:var(--ahj)"></i>AHJ / Utility</span>
+        <span><i style="background:var(--install)"></i>Install</span>
+        <span><i style="background:var(--blocker)"></i>Blocker</span>
+        <span><i style="background:var(--other)"></i>Other</span>
+      </div>
+
+      <div class="tl">
+        <div class="evt design">
+          <div class="dot">Dec 1<small>2026</small></div>
+          <div class="summary">TA sent to the client for fulfillment</div>
+          <div class="detail">Promised 9,649 kWh vs true 9,434 kWh (−2%); x1 tree removal + x1 additional module required.</div>
+          <div class="meta"><span class="chan">#design-sow-team</span><span class="slack"><b>⧉</b> Slack ↗</span></div>
+        </div>
+
+        <div class="evt design">
+          <div class="dot">Nov 30<small>2026</small></div>
+          <div class="summary">Revisions done; design uploaded to SF</div>
+          <div class="detail">Maria Jackson: done and uploaded Dec 1, 2:12 AM — includes scheduling alert for the added module.</div>
+          <div class="meta"><span class="chan">#design-sow-team</span><span class="slack"><b>⧉</b> Slack ↗</span></div>
+        </div>
+
+        <div class="evt ahj">
+          <div class="dot">Nov 26<small>2026</small></div>
+          <div class="summary">Pre-design notes by Maria Jackson</div>
+          <div class="detail">Roof 6/10, tight attic blocked by furnace, CenterPoint 200A ACD with 200A fuses, concrete pads due to failed concrete rating.</div>
+          <div class="meta"><span class="chan">#sow-svt-collab</span><span class="slack"><b>⧉</b> Slack ↗</span></div>
+        </div>
+
+        <div class="evt blocker">
+          <div class="dot">Nov 18<small>2026</small></div>
+          <div class="summary">Design paused — x1 tree removal needed</div>
+          <div class="detail">Tree removal + x1 added module required to hit promised production.</div>
+          <div class="meta"><span class="chan">#sow-svt-collab</span><span class="slack"><b>⧉</b> Slack ↗</span></div>
+        </div>
+
+        <div class="evt survey">
+          <div class="dot">Nov 18<small>2026</small></div>
+          <div class="summary">SVT completed by Mohammad Alhawari</div>
+          <div class="detail">Survey video by Everick Kincaid. Concrete rated failed 1/5 on SS; Everick said Nov 30 it should be fine for batteries.</div>
+          <div class="meta"><span class="chan">#sow-svt-collab</span><span class="slack"><b>⧉</b> Slack ↗</span></div>
+        </div>
+      </div>
+
+      <div class="foot">CenterPoint · TA sent to client Dec 1 · Last word: Dec 1, 5:52 PM — TA sent to client for fulfillment <span class="slack" style="margin-inline-start:6px"><b>⧉</b> Slack ↗</span></div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

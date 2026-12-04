@@ -5,6 +5,7 @@
 // session. "Live updates" are polling, which is plenty for 3 users.
 
 import type { SfNotes } from '../lib/sfNotes';
+import type { SowBotEvent } from '../lib/sowBotEvents';
 
 /**
  * 'predesign' added 2026-11-15: the per-project sub-status shown only in the
@@ -297,6 +298,23 @@ export interface ProjectUpdate {
   editedAt?: string;
   editedBy?: string;
   deleted?: { at: string; by: string };
+  /**
+   * SOW Bot timeline (Aboud 2026-12-04, timeline approval on the _PROPOSAL
+   * mockup). Both OPTIONAL and bot-written only — no human composer sets
+   * either, and every update written before this date has neither, which is
+   * exactly what makes the old SowBotCard path the default.
+   *
+   * `headline` is the red line at the top of the card; `events` is the
+   * timeline. They ride through the board merge for free: `updates` is unioned
+   * by `id` with whole-element last-writer-wins (`mergeStamped`, mirrored in
+   * src/lib/board.ts and netlify/functions/lib/boardMerge.ts), and the strict
+   * top-level `PutSchema` on the browser PUT lane validates each element with
+   * the LOOSE `Stamped` schema (`{id, updatedAt}` + `.loose()`,
+   * boardMerge.ts:12) — so a new optional element field needs no server
+   * schema change at all. See src/lib/sowBotEvents.ts for the shape.
+   */
+  headline?: string;
+  events?: SowBotEvent[];
   /** Merge key — newer wins, same contract as everything else here. */
   updatedAt: string;
 }

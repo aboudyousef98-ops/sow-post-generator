@@ -9755,3 +9755,209 @@ tr:hover .board-label-cell.empty {
     transition: none;
   }
 }
+
+/* ---- SOW Bot EVENT timeline (Aboud 2026-12-04, timeline approval on the
+   _PROPOSAL mockup) ---------------------------------------------------------
+
+   Geometry straight off `_PROPOSAL_sowbot_timeline.html`: a ~50px circle
+   carrying the date, hung outside the text column on a 2px vertical rail,
+   newest on top. Logical properties throughout, so the whole thing mirrors
+   under RTL with no second ruleset.
+
+   The six type colours are custom properties, one per type — a categorical
+   6-way palette, which is a different job from the app's semantic tokens, so
+   it is declared here rather than borrowed from them. The ONE exception is
+   blocker: that reads as the app's danger red (`--dyn-danger`), the same red
+   the headline and every other warning in this card already use, because a
+   blocker is not a category to this team, it is a problem. */
+.sowbot-card {
+  --sowbot-evt-survey: #16a34a;
+  --sowbot-evt-design: #2563eb;
+  --sowbot-evt-ahj-utility: #7c3aed;
+  --sowbot-evt-install: #ea580c;
+  --sowbot-evt-blocker: var(--dyn-danger);
+  --sowbot-evt-other: #94a3b8;
+  /* Circle size and the rail's offset are derived from each other, so the
+     narrow-column override below is two numbers, not six. */
+  --sowbot-evt-dot: 50px;
+  --sowbot-evt-gap: 12px;
+}
+
+/* The red verdict line, in the position the lead sentence holds on the field
+   card — the headline is the one thing the timeline does NOT make you read a
+   list to learn. */
+.sowbot-tl-headline {
+  margin: 11px 14px 0;
+  font-size: 14.5px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--dyn-danger);
+}
+
+/* One line, wrapping only when it must. */
+.sowbot-tl-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 8px 14px 0;
+  padding: 0;
+  list-style: none;
+  font-size: 11.5px;
+  color: var(--dyn-muted);
+}
+.sowbot-tl-legend-item {
+  display: inline-flex;
+  align-items: center;
+}
+.sowbot-tl-swatch {
+  inline-size: 9px;
+  block-size: 9px;
+  border-radius: 50%;
+  margin-inline-end: 5px;
+  flex: 0 0 auto;
+}
+.sowbot-tl-swatch.t-survey {
+  background: var(--sowbot-evt-survey);
+}
+.sowbot-tl-swatch.t-design {
+  background: var(--sowbot-evt-design);
+}
+.sowbot-tl-swatch.t-ahj-utility {
+  background: var(--sowbot-evt-ahj-utility);
+}
+.sowbot-tl-swatch.t-install {
+  background: var(--sowbot-evt-install);
+}
+.sowbot-tl-swatch.t-blocker {
+  background: var(--sowbot-evt-blocker);
+}
+.sowbot-tl-swatch.t-other {
+  background: var(--sowbot-evt-other);
+}
+
+.sowbot-tl {
+  position: relative;
+  margin: 12px 14px 14px;
+  /* Room for the circle, which is hung into this gutter. */
+  padding: 0 0 0;
+  padding-inline-start: calc(var(--sowbot-evt-dot) + var(--sowbot-evt-gap));
+  list-style: none;
+}
+/* The rail, stopping short at both ends so it never pokes out past the first
+   and last circles. */
+.sowbot-tl::before {
+  content: '';
+  position: absolute;
+  inset-block: 20px 18px;
+  inset-inline-start: calc(var(--sowbot-evt-dot) / 2 - 1px);
+  inline-size: 2px;
+  background: var(--dyn-border);
+}
+.sowbot-evt {
+  position: relative;
+  padding-block-end: 18px;
+}
+.sowbot-evt:last-child {
+  padding-block-end: 0;
+}
+.sowbot-evt-dot {
+  position: absolute;
+  inset-inline-start: calc(-1 * (var(--sowbot-evt-dot) + var(--sowbot-evt-gap)));
+  inset-block-start: 0;
+  inline-size: var(--sowbot-evt-dot);
+  block-size: var(--sowbot-evt-dot);
+  border-radius: 50%;
+  background: #fff;
+  border: 2.5px solid var(--sowbot-evt-other);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.05;
+  color: var(--dyn-ink);
+  z-index: 1;
+}
+.sowbot-evt-dot small {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--dyn-muted);
+}
+.sowbot-evt.t-survey .sowbot-evt-dot {
+  border-color: var(--sowbot-evt-survey);
+}
+.sowbot-evt.t-design .sowbot-evt-dot {
+  border-color: var(--sowbot-evt-design);
+}
+.sowbot-evt.t-ahj-utility .sowbot-evt-dot {
+  border-color: var(--sowbot-evt-ahj-utility);
+}
+.sowbot-evt.t-install .sowbot-evt-dot {
+  border-color: var(--sowbot-evt-install);
+}
+/* A blocker is the one type that tints its circle and reddens its summary —
+   the two signals Aboud's mockup gives it, so a stuck project is visible
+   without reading a word. */
+.sowbot-evt.t-blocker .sowbot-evt-dot {
+  border-color: var(--sowbot-evt-blocker);
+  background: #fdf1f1;
+}
+.sowbot-evt.t-blocker .sowbot-evt-summary {
+  color: var(--dyn-danger);
+}
+.sowbot-evt-summary {
+  padding-block-start: 4px;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--dyn-ink);
+  /* A long unbroken Slack word must wrap, not widen the card. */
+  overflow-wrap: anywhere;
+}
+.sowbot-evt-detail {
+  margin-block-start: 2px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--dyn-text);
+  overflow-wrap: anywhere;
+}
+.sowbot-evt-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  margin-block-start: 5px;
+}
+.sowbot-evt-chan {
+  font-size: 12px;
+  color: var(--dyn-muted);
+}
+/* Summary and detail go through <RichText>, which brings its own `.rich`
+   type scale and ink colour (14.5px / --dyn-ink). Both must defer to the row
+   they sit in — otherwise the mockup's 13.5/13 sizes are ignored and, worse,
+   `.rich`'s colour on the inner element beats the blocker's red on the outer
+   one, so a blocker's summary quietly stops being red. Same override the
+   field list already carries on `.sowbot-field dd .rich`. */
+.sowbot-evt-summary .rich,
+.sowbot-evt-detail .rich {
+  font: inherit;
+  line-height: inherit;
+  color: inherit;
+}
+
+/* Narrow column — the panel is ~560px on the desktop board, but it is a
+   percentage of a resizable window and the same card has to survive a
+   phone-width column. Two numbers shrink and the geometry follows. */
+@media (max-width: 480px) {
+  .sowbot-card {
+    --sowbot-evt-dot: 42px;
+    --sowbot-evt-gap: 10px;
+  }
+  .sowbot-evt-dot {
+    font-size: 10px;
+  }
+  .sowbot-evt-dot small {
+    font-size: 9px;
+  }
+}

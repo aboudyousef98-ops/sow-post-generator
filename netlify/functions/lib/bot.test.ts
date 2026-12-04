@@ -1767,3 +1767,482 @@ describe('outgoing webhook payload shapes', () => {
     });
   });
 });
+
+// ---------------------------------------------------------------------------
+// SOW Bot timeline events (Aboud 2026-12-04, timeline approval on the
+// _PROPOSAL mockup). `headline` + `events[]` on the update object, written
+// either wholesale (`events`) or appended (`appendEvents`), and `text` finally
+// optional on the PATCH.
+// ---------------------------------------------------------------------------
+
+const EV = {
+  svt: {
+    id: 'e-svt',
+    date: '2026-11-18',
+    type: 'survey',
+    summary: 'SVT completed by Mohammad Alhawari',
+    detail: 'Survey video by Everick Kincaid.',
+    channel: '#sow-svt-collab',
+    url: 'https://dynamicecohome.slack.com/archives/C01/p1',
+  },
+  pause: { id: 'e-pause', date: '2026-11-18', type: 'blocker', summary: 'Design paused — x1 tree removal needed' },
+  ta: { id: 'e-ta', date: '2026-12-01', type: 'design', summary: 'TA sent to the client for fulfillment' },
+};
+
+const manyEvents = (n: number, from = 0) =>
+  Array.from({ length: n }, (_, i) => ({
+    id: `bulk-${from + i}`,
+    date: '2026-12-01',
+    type: 'other',
+    summary: `bulk event ${from + i}`,
+  }));
+
+/** The stored update row, straight out of the board blob. */
+const storedUpdate = async (id: string) =>
+  (await readBoard()).updates.find((u) => u.id === id) as Record<string, unknown> | undefined;
+
+describe('POST /projects/:id/updates — headline and events', () => {
+  it('stores the headline and the events alongside the required text', async () => {
+    const res = await post('/projects/p1/updates', {
+      text: '*SOW Bot notes* — see the timeline.',
+      headline: 'Working on it — x1 tree removal needed.',
+      events: [EV.svt, EV.pause, EV.ta],
+    });
+    expect(res.status).toBe(201);
+    const { update } = await res.json();
+    expect(update.headline).toBe('Working on it — x1 tree removal needed.');
+    expect(update.events).toHaveLength(3);
+    expect(update.events[0]).toEqual(EV.svt);
+    // Persisted, not just echoed.
+    const stored = await storedUpdate(update.id);
+    expect((stored!.events as unknown[]).length).toBe(3);
+    expect(stored!.headline).toBe('Working on it — x1 tree removal needed.');
+  });
+
+  it('generates an id for any event that arrives without one', async () => {
+    const { update } = await (
+      await post('/projects/p1/updates', {
+        text: 'note',
+        events: [{ date: '2026-12-01', type: 'design', summary: 'no id supplied' }],
+      })
+    ).json();
+    expect(update.events[0].id).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it('trims the strings and drops the keys nobody sent', async () => {
+    const { update } = await (
+      await post('/projects/p1/updates', {
+        text: 'note',
+        headline: '   padded headline  ',
+        events: [{ date: '2026-12-01', type: 'other', summary: '  padded summary  ', id: 'x' }],
+      })
+    ).json();
+    expect(update.headline).toBe('padded headline');
+    expect(update.events[0]).toEqual({ id: 'x', date: '2026-12-01', type: 'other', summary: 'padded summary' });
+  });
+
+  it('a post WITHOUT either key is byte-identical to what it always wrote', async () => {
+    const { update } = await (await post('/projects/p1/updates', { text: 'plain note' })).json();
+    expect(Object.keys(update).sort()).toEqual(['at', 'by', 'id', 'kind', 'projectId', 'text', 'updatedAt']);
+  });
+
+  it('an empty events array stores no events key at all', async () => {
+    const { update } = await (await post('/projects/p1/updates', { text: 'plain note', events: [] })).json();
+    expect(update.events).toBeUndefined();
+  });
+
+  it('still requires text — events are an addition, not a replacement', async () => {
+    const res = await post('/projects/p1/updates', { events: [EV.ta] });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe('text required');
+  });
+
+  it('404s for a project that does not exist, writing nothing', async () => {
+    const snapshot = JSON.stringify(await readBoard());
+    expect((await post('/projects/nope/updates', { text: 'x', events: [EV.ta] })).status).toBe(404);
+    expect(JSON.stringify(await readBoard())).toBe(snapshot);
+  });
+
+  it('refuses appendEvents on create — there is nothing to append to yet', async () => {
+    const res = await post('/projects/p1/updates', { text: 'x', appendEvents: [EV.ta] });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe('appendEvents is for PATCH only — on create, send the events list as "events"');
+  });
+});
+
+describe('PATCH /projects/:id/updates/:updateId — text is now optional', () => {
+  it('a headline-only PATCH leaves the text exactly as it was', async () => {
+    const res = await patch('/projects/p1/updates/u-bot', { headline: 'Blocked on the AHJ.' });
+    expect(res.status).toBe(200);
+    const { update } = await res.json();
+    expect(update.text).toBe('Original bot text');
+    expect(update.headline).toBe('Blocked on the AHJ.');
+    expect(typeof update.editedAt).toBe('string');
+    expect(update.editedBy).toBe('SOW Bot - Aboud');
+  });
+
+  it('an events-only PATCH replaces the events wholesale and leaves the text alone', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      await patch('/projects/p1/updates/u-bot', { events: [EV.svt, EV.pause] });
+      tick(2);
+      const { update } = await (await patch('/projects/p1/updates/u-bot', { events: [EV.ta] })).json();
+      expect(update.events).toHaveLength(1);
+      expect(update.events[0].id).toBe('e-ta');
+      expect(update.text).toBe('Original bot text');
+    });
+  });
+
+  it('`events: []` clears them — the note goes back to its plain-text self', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      await patch('/projects/p1/updates/u-bot', { events: [EV.ta] });
+      tick(2);
+      const { update } = await (await patch('/projects/p1/updates/u-bot', { events: [] })).json();
+      expect(update.events).toBeUndefined();
+      expect((await storedUpdate('u-bot'))!.events).toBeUndefined();
+    });
+  });
+
+  it('`headline: null` clears it', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      await patch('/projects/p1/updates/u-bot', { headline: 'temporary' });
+      tick(2);
+      const { update } = await (await patch('/projects/p1/updates/u-bot', { headline: null })).json();
+      expect(update.headline).toBeUndefined();
+      expect((await storedUpdate('u-bot'))!.headline).toBeUndefined();
+    });
+  });
+
+  it('text still works on its own, exactly as before', async () => {
+    const { update } = await (await patch('/projects/p1/updates/u-bot', { text: 'new text' })).json();
+    expect(update.text).toBe('new text');
+    expect(update.headline).toBeUndefined();
+    expect(update.events).toBeUndefined();
+  });
+
+  it('400s on an EMPTY body — there has to be something to change', async () => {
+    const res = await patch('/projects/p1/updates/u-bot', {});
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe('nothing to change — send text, headline, events or appendEvents');
+  });
+
+  it('400s on an empty-string text rather than silently wiping the note', async () => {
+    const res = await patch('/projects/p1/updates/u-bot', { text: '   ' });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe('text cannot be empty — omit it to leave the text unchanged');
+  });
+
+  it('re-sending identical everything is a noop — no activity, no editedAt stamp', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      await patch('/projects/p1/updates/u-bot', { headline: 'Same', events: [EV.ta] });
+      const countBefore = (await readBoard()).activity.length;
+      tick(2);
+      const res = await patch('/projects/p1/updates/u-bot', { headline: 'Same', events: [EV.ta] });
+      expect((await res.json()).noop).toBe(true);
+      expect((await readBoard()).activity.length).toBe(countBefore);
+    });
+  });
+
+  it('the own-notes-only rule is untouched — a human note is still 403', async () => {
+    const res = await patch('/projects/p1/updates/u-human', { headline: 'mine now' });
+    expect(res.status).toBe(403);
+    expect((await res.json()).error).toBe('can only edit your own updates');
+    expect((await storedUpdate('u-human'))!.headline).toBeUndefined();
+  });
+});
+
+describe('appendEvents — append, dedupe, cap', () => {
+  it('appends to what is already there and reports the ids it wrote', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      await patch('/projects/p1/updates/u-bot', { events: [EV.svt] });
+      tick(2);
+      const res = await patch('/projects/p1/updates/u-bot', { appendEvents: [EV.pause, EV.ta] });
+      expect(res.status).toBe(200);
+      const json = await res.json();
+      expect(json.appendedIds).toEqual(['e-pause', 'e-ta']);
+      expect(json.skippedIds).toEqual([]);
+      // Append order is preserved on the stored array — the card's tie-break
+      // reads "later in the array = later appended".
+      expect(json.update.events.map((e: { id: string }) => e.id)).toEqual(['e-svt', 'e-pause', 'e-ta']);
+    });
+  });
+
+  it('appending onto a note with no events at all just creates them', async () => {
+    const json = await (await patch('/projects/p1/updates/u-bot', { appendEvents: [EV.ta] })).json();
+    expect(json.appendedIds).toEqual(['e-ta']);
+    expect(json.update.events).toHaveLength(1);
+  });
+
+  it('a supplied id that already exists is SKIPPED — the same call twice is idempotent', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      const first = await (await patch('/projects/p1/updates/u-bot', { appendEvents: [EV.svt, EV.ta] })).json();
+      expect(first.appendedIds).toEqual(['e-svt', 'e-ta']);
+      tick(2);
+      const retry = await (await patch('/projects/p1/updates/u-bot', { appendEvents: [EV.svt, EV.ta] })).json();
+      expect(retry.appendedIds).toEqual([]);
+      expect(retry.skippedIds).toEqual(['e-svt', 'e-ta']);
+      expect(retry.noop).toBe(true);
+      expect(retry.update.events).toHaveLength(2);
+      // The stored event is the FIRST one — a retry never overwrites.
+      expect((await storedUpdate('u-bot'))!.events).toHaveLength(2);
+    });
+  });
+
+  it('dedupes WITHIN one call too — the same id twice lands once', async () => {
+    const json = await (
+      await patch('/projects/p1/updates/u-bot', { appendEvents: [EV.ta, { ...EV.ta, summary: 'again' }] })
+    ).json();
+    expect(json.appendedIds).toEqual(['e-ta']);
+    expect(json.skippedIds).toEqual(['e-ta']);
+    expect(json.update.events).toHaveLength(1);
+    expect(json.update.events[0].summary).toBe('TA sent to the client for fulfillment');
+  });
+
+  it('a partial retry appends only the new one', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      await patch('/projects/p1/updates/u-bot', { appendEvents: [EV.svt] });
+      tick(2);
+      const json = await (await patch('/projects/p1/updates/u-bot', { appendEvents: [EV.svt, EV.ta] })).json();
+      expect(json.appendedIds).toEqual(['e-ta']);
+      expect(json.skippedIds).toEqual(['e-svt']);
+    });
+  });
+
+  it('caps a wholesale replace at 50', async () => {
+    const ok = await patch('/projects/p1/updates/u-bot', { events: manyEvents(50) });
+    expect(ok.status).toBe(200);
+    const res = await patch('/projects/p1/updates/u-bot', { events: manyEvents(51) });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe('too many events (51) — a note holds at most 50');
+  });
+
+  it('caps one appendEvents call at 20', async () => {
+    const res = await patch('/projects/p1/updates/u-bot', { appendEvents: manyEvents(21) });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe('too many appendEvents (21) — at most 20 per call');
+  });
+
+  it('refuses an append that would push the note past 50, and says what to do instead', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      await patch('/projects/p1/updates/u-bot', { events: manyEvents(45) });
+      tick(2);
+      const res = await patch('/projects/p1/updates/u-bot', { appendEvents: manyEvents(10, 100) });
+      expect(res.status).toBe(400);
+      expect((await res.json()).error).toBe(
+        'appending 10 events would put this note at 55, over the 50 cap — send a full "events" list with the old ones pruned instead',
+      );
+      // Nothing was written: still 45.
+      expect((await storedUpdate('u-bot'))!.events).toHaveLength(45);
+    });
+  });
+
+  it('counts only the events it would actually append against the cap', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      await patch('/projects/p1/updates/u-bot', { events: manyEvents(50) });
+      tick(2);
+      // All 10 are duplicates, so the note stays at 50 — not a 400.
+      const json = await (await patch('/projects/p1/updates/u-bot', { appendEvents: manyEvents(10) })).json();
+      expect(json.skippedIds).toHaveLength(10);
+      expect(json.appendedIds).toEqual([]);
+      expect(json.update.events).toHaveLength(50);
+    });
+  });
+
+  it('events and appendEvents in one body is a 400 — they are mutually exclusive', async () => {
+    const res = await patch('/projects/p1/updates/u-bot', { events: [EV.svt], appendEvents: [EV.ta] });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe('send either events (a full replace) or appendEvents (an append), never both');
+  });
+});
+
+describe('event validation — every rule its own 400, and nothing written', () => {
+  const bad = async (body: unknown, message: string) => {
+    const snapshot = JSON.stringify(await readBoard());
+    const res = await patch('/projects/p1/updates/u-bot', body);
+    expect(res.status).toBe(400);
+    const json = await res.json();
+    expect(json.code).toBe('bad_request');
+    expect(json.error).toBe(message);
+    // The whole board blob, byte for byte — a rejected payload writes nothing.
+    expect(JSON.stringify(await readBoard())).toBe(snapshot);
+  };
+  const one = (over: Record<string, unknown>) => ({ events: [{ ...EV.ta, ...over }] });
+
+  it('events must be an array', async () => {
+    await bad({ events: { date: '2026-12-01' } }, 'events must be an array of event objects');
+    await bad({ appendEvents: 'nope' }, 'appendEvents must be an array of event objects');
+  });
+
+  it('each element must be an object', async () => {
+    await bad({ events: ['nope'] }, 'events[0] must be an object');
+    await bad({ events: [EV.ta, null] }, 'events[1] must be an object');
+  });
+
+  it('rejects an unknown field instead of silently dropping it', async () => {
+    await bad(
+      one({ note: 'typo' }),
+      'events[0] has an unknown field "note" — allowed fields: id, date, type, summary, detail, channel, url',
+    );
+  });
+
+  it('date: required, strict YYYY-MM-DD, a real calendar day', async () => {
+    const msg = 'events[0].date is required and must be a calendar date in YYYY-MM-DD form';
+    await bad(one({ date: undefined }), msg);
+    await bad(one({ date: '12/01/2026' }), msg);
+    await bad(one({ date: '2026-02-30' }), msg);
+    await bad(one({ date: '2026-12-01T00:00:00Z' }), msg);
+    await bad(one({ date: 20261201 }), msg);
+  });
+
+  it('type: required, one of the six', async () => {
+    const msg = 'events[0].type is required and must be one of: survey, design, ahj-utility, install, blocker, other';
+    await bad(one({ type: undefined }), msg);
+    await bad(one({ type: 'inspection' }), msg);
+    await bad(one({ type: 'Design' }), msg);
+    await bad(one({ type: 3 }), msg);
+  });
+
+  it('summary: required, 1-200 chars, one line', async () => {
+    await bad(one({ summary: undefined }), 'events[0].summary is required — 1 to 200 characters, one line');
+    await bad(one({ summary: '   ' }), 'events[0].summary is required — 1 to 200 characters, one line');
+    await bad(one({ summary: 42 }), 'events[0].summary is required — 1 to 200 characters, one line');
+    await bad(one({ summary: 'x'.repeat(201) }), 'events[0].summary is 201 characters — the cap is 200');
+    await bad(one({ summary: 'two\nlines' }), 'events[0].summary must be one line — no line breaks');
+  });
+
+  it('detail: optional, a string, max 500', async () => {
+    await bad(one({ detail: 7 }), 'events[0].detail must be a string');
+    await bad(one({ detail: 'x'.repeat(501) }), 'events[0].detail is 501 characters — the cap is 500');
+  });
+
+  it('channel: optional, a string, starts with #, max 60', async () => {
+    await bad(one({ channel: 7 }), 'events[0].channel must be a string');
+    await bad(one({ channel: 'design-sow-team' }), 'events[0].channel must start with "#" — e.g. "#design-sow-team"');
+    await bad(one({ channel: `#${'x'.repeat(60)}` }), 'events[0].channel is 61 characters — the cap is 60');
+  });
+
+  it('url: optional, https:// only, max 500', async () => {
+    await bad(one({ url: 7 }), 'events[0].url must be a string');
+    await bad(one({ url: 'http://slack.com/x' }), 'events[0].url must be an https:// link');
+    await bad(one({ url: 'javascript:alert(1)' }), 'events[0].url must be an https:// link');
+    await bad(one({ url: `https://x.com/${'y'.repeat(490)}` }), 'events[0].url is 504 characters — the cap is 500');
+  });
+
+  it('id: optional, a string, max 40', async () => {
+    await bad(one({ id: 7 }), 'events[0].id must be a string');
+    await bad(one({ id: '   ' }), 'events[0].id must be a string of 1 to 40 characters');
+    await bad(one({ id: 'x'.repeat(41) }), 'events[0].id is 41 characters — the cap is 40');
+  });
+
+  it('headline: a single-line string of max 200, or null to clear', async () => {
+    await bad({ headline: 7 }, 'headline must be a single-line string of at most 200 characters');
+    await bad({ headline: 'x'.repeat(201) }, 'headline is 201 characters — the cap is 200');
+    await bad({ headline: 'two\nlines' }, 'headline must be one line — no line breaks');
+    // Blank is not a headline — ask for the clear explicitly.
+    await bad({ headline: '   ' }, 'headline cannot be blank — send null to clear it');
+  });
+
+  it('names the offending event by INDEX, so a 20-event batch is debuggable', async () => {
+    await bad(
+      { appendEvents: [EV.svt, EV.pause, { ...EV.ta, type: 'nope' }] },
+      'appendEvents[2].type is required and must be one of: survey, design, ahj-utility, install, blocker, other',
+    );
+  });
+
+  it('POST rejects the same payloads, with the same messages', async () => {
+    const res = await post('/projects/p1/updates', { text: 'x', events: [{ ...EV.ta, type: 'nope' }] });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe(
+      'events[0].type is required and must be one of: survey, design, ahj-utility, install, blocker, other',
+    );
+    const h = await post('/projects/p1/updates', { text: 'x', headline: null });
+    expect(h.status).toBe(400);
+    expect((await h.json()).error).toBe(
+      'headline must be a single-line string of at most 200 characters — null only clears an existing one, on PATCH',
+    );
+  });
+});
+
+describe('PATCH /projects/:id/updates/:updateId — dryRun', () => {
+  it('computes the whole update and writes absolutely nothing', async () => {
+    const snapshot = JSON.stringify(await readBoard());
+    const res = await patch('/projects/p1/updates/u-bot', {
+      headline: 'Working on it.',
+      events: [EV.svt, EV.ta],
+      dryRun: true,
+    });
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.dryRun).toBe(true);
+    expect(json.update.headline).toBe('Working on it.');
+    expect(json.update.events).toHaveLength(2);
+    expect(typeof json.update.editedAt).toBe('string');
+    expect(JSON.stringify(await readBoard())).toBe(snapshot);
+  });
+
+  it('reports the append dedupe without writing it', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      await patch('/projects/p1/updates/u-bot', { events: [EV.svt] });
+      const snapshot = JSON.stringify(await readBoard());
+      tick(2);
+      const json = await (
+        await patch('/projects/p1/updates/u-bot', { appendEvents: [EV.svt, EV.ta], dryRun: true })
+      ).json();
+      expect(json.appendedIds).toEqual(['e-ta']);
+      expect(json.skippedIds).toEqual(['e-svt']);
+      expect(json.update.events).toHaveLength(2);
+      expect(JSON.stringify(await readBoard())).toBe(snapshot);
+    });
+  });
+
+  it('answers in the dryRun shape even when nothing would change', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      await patch('/projects/p1/updates/u-bot', { headline: 'Same' });
+      tick(2);
+      const json = await (await patch('/projects/p1/updates/u-bot', { headline: 'Same', dryRun: true })).json();
+      expect(json.dryRun).toBe(true);
+      expect(json.noop).toBeUndefined();
+    });
+  });
+
+  it('still returns the real 4xx on an invalid payload — that is the whole point', async () => {
+    expect((await patch('/projects/p1/updates/u-bot', { events: [{ ...EV.ta, type: 'x' }], dryRun: true })).status).toBe(400);
+    expect((await patch('/projects/p1/updates/u-bot', { dryRun: true })).status).toBe(400);
+    expect((await patch('/projects/p1/updates/u-human', { headline: 'x', dryRun: true })).status).toBe(403);
+    expect((await patch('/projects/p1/updates/nope', { headline: 'x', dryRun: true })).status).toBe(404);
+    expect((await patch('/projects/p1/updates/u-bot', { headline: 'x', dryRun: 'yes' })).status).toBe(400);
+  });
+
+  it('logs no activity entry at all', async () => {
+    const before = (await readBoard()).activity.length;
+    await patch('/projects/p1/updates/u-bot', { headline: 'x', dryRun: true });
+    expect((await readBoard()).activity.length).toBe(before);
+  });
+});
+
+describe('events ride out of the read routes for free', () => {
+  it('GET /projects/:id returns the update with its headline and events', async () => {
+    await patch('/projects/p1/updates/u-bot', { headline: 'Working on it.', events: [EV.svt, EV.ta] });
+    const json = await (await get('/projects/p1')).json();
+    const note = json.updates.find((u: { id: string }) => u.id === 'u-bot');
+    expect(note.headline).toBe('Working on it.');
+    expect(note.events.map((e: { id: string }) => e.id)).toEqual(['e-svt', 'e-ta']);
+  });
+
+  it('GET /projects?ids= answers identically — one builder, two routes', async () => {
+    await patch('/projects/p1/updates/u-bot', { events: [EV.ta] });
+    const single = await (await get('/projects/p1')).json();
+    const batch = await (await get('/projects?ids=p1')).json();
+    expect(batch.projects[0]).toEqual(single);
+  });
+});

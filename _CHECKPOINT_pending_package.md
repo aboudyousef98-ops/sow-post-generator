@@ -1,13 +1,15 @@
-# Pending feature package — 3 PENDING items (bot API phase, board Ctrl+Z undo, SVT roof rating), everything else below is SHIPPED
+# Pending feature package — 4 PENDING items (bot API phase, board Ctrl+Z undo, SVT roof rating, SOW Bot timeline), everything else below is SHIPPED
 
 > **PENDING, NOT DEPLOYED:** the bot API `phase` field — see
 > **"2026-12-04 (cont.) — Bot API: `phase` on read, create and PATCH"** —
 > **Ctrl+Z on the board** — see **"2026-12-04 (cont.) — Ctrl+Z on the board:
-> undo your own last edit"** — and **Roof rating on the SVT card** — see
-> **"2026-12-04 (cont.) — Roof rating on the SVT pre-design card"** — all three
-> at the bottom of this file. Built and gated after the 00:19 UTC deploy below,
-> so none of them is in `6b12071cbc7e6c5a03d7100c`. They hold for Aboud's
-> deploy word.
+> undo your own last edit"** — **Roof rating on the SVT card** — see
+> **"2026-12-04 (cont.) — Roof rating on the SVT pre-design card"** — and the
+> **SOW Bot timeline** (`headline` + `events` on the two update routes, and the
+> card that draws them) — see **"2026-12-04 (cont.) — The SOW Bot note as an
+> event TIMELINE"** — all four at the bottom of this file. Built and gated
+> after the 00:19 UTC deploy below, so none of them is in
+> `6b12071cbc7e6c5a03d7100c`. They hold for Aboud's deploy word.
 
 > **2026-12-04: THE WHOLE PACKAGE SHIPPED** in deploy
 > `6b12071cbc7e6c5a03d7100c` (00:19 UTC) on Aboud's "finalize everything…
@@ -3658,6 +3660,129 @@ the SVT post already printed `Roof rating: N/10 (Band) — <outcome>.` whenever
 the field was set. What IS new on prod is that pre-design can set it, so the
 one-pass check is the SVT tab's new row at desktop width (four equal columns,
 no wrap) and that picking 2 raises the banner.
+
+Still not deployed — holds for Aboud's "yalla deploy."
+
+---
+
+## 2026-12-04 (cont.) — The SOW Bot note as an event TIMELINE (built, NOT deployed)
+
+**The ask.** Aboud sketched the bot's note as a vertical timeline — date inside
+the circle, newest on top, circles coloured by event type, the red status
+headline kept on top — and approved the mockup
+(`_PROPOSAL_sowbot_timeline.html`) verbatim: *"this looks really nice wallah,
+lets have it done."*
+
+**What made it a round and not a restyle.** The card has until now read ONE
+text body and parsed it into 16 named fields — a snapshot of *where each stage
+stands*. The timeline answers the other axis: *what happened, and when*. No
+amount of parsing turns 16 fields into a dated list, so the events arrive as
+**data**: two new optional fields on the update object, `headline` and
+`events[]`, written through the bot API. Old notes carry neither and render
+exactly the card they rendered yesterday — the timeline turns on project by
+project as SOW Bot's notes start carrying events. No migration, no flag day.
+
+### Decisions
+
+- **One source for the conventions, mirrored.** `src/lib/sowBotEvents.ts`
+  (shape, the six types + their legend order and labels, the sort rule, the
+  date-in-the-circle split) and `netlify/functions/lib/botEvents.ts` (same
+  shape + the whole validation surface) carry MUST-MIRROR headers pointing at
+  each other — the sfNotes / botSfNotes arrangement, for the same reason
+  (server functions do not import from `src/`).
+- **The timeline REPLACES the field grid and the stage strip**, Aboud's call —
+  not because they were wrong but because they answer a different question. It
+  keeps the head, the `Next` line and the footer context line, which the mockup
+  keeps verbatim. No verdict callout and no lead sentence: the headline is
+  already that sentence.
+- **The headline has a fallback chain, and can be absent.**
+  `update.headline` → the parsed `Status` bullet (prefix stripped) → the first
+  real text line (skipping the `*SOW Bot notes*` header and any `•` bullet, so
+  the card never headlines "• *AHJ / utility*: CenterPoint"). Nothing left ⇒ no
+  element, rather than an empty red line. It is red either way; the **⚠** only
+  rides along when an event actually is a `blocker` — the same false-alarm trap
+  the lead sentence was fixed for on 2026-11-27.
+- **Read the events BEFORE the unparseable-text fallback.** Once the bot
+  shortens its body to a stub there may be no recognizable bullet left, so
+  `parseSowBotNotes` returns null — and the events are the note at that point.
+  Checking `!parsed` first would have hidden the whole timeline behind the raw
+  text, which is the bug this ordering exists to prevent.
+- **`text` became OPTIONAL on `PATCH …/updates/:updateId`.** The body must
+  carry at least one of `text` / `headline` / `events` / `appendEvents`. Without
+  this the daily write ("one more event happened") meant re-sending a
+  2,000-character text body, which is exactly how the text and the events drift
+  apart. `text: ""` stays a 400 — "leave it alone" is an omission, not a blank.
+- **Two write modes, mutually exclusive.** `events` replaces wholesale (the
+  correction path, and the only way to prune at the cap); `appendEvents` appends
+  server-side, deduped by `id` against the existing list and within the batch.
+  **First write wins** on a duplicate id — a retry is a repeat, not a
+  correction — which is what makes the daily append idempotent with no
+  Idempotency-Key. The dedupe is reported back as `appendedIds`/`skippedIds`.
+- **The cap is checked AFTER the dedupe.** 50 per note, 20 per append call. A
+  retry against a full 50-event note has to stay a 200 noop, not become a 400;
+  and a real overflow is a 400 that *names the prune path* (`send a full
+  "events" list with the old ones pruned`), because the bot cannot discover it
+  from a bare refusal.
+- **Strict validation, every rule its own 400, nothing written.** Unknown
+  fields are rejected rather than dropped (a mistyped `ur1` otherwise reads as
+  "my link was stored"); `date` is strict `YYYY-MM-DD` because the card sorts
+  it as text and slices the string for the circle; `summary` is one line
+  because it IS one line in the card; `url` is https-only checked on the
+  STORED value, since that string becomes an `href`; `channel` must bring its
+  `#` because the card prints it verbatim. Messages name the field and the
+  INDEX (`events[2].type …`).
+- **`dryRun` on the updates PATCH**, following the exact precedent from
+  `PATCH /projects/:id` — same code path, only the side effects skipped, and it
+  returns before the noop check so a caller testing a body sees one shape.
+- **No board schema change was needed, and that was verified, not assumed.**
+  `updates` is unioned by `id` with whole-element last-writer-wins
+  (`mergeStamped`, `netlify/functions/lib/boardMerge.ts:83`), and the strict
+  top-level `PutSchema` validates each element with the LOOSE `Stamped` schema
+  (`{id, updatedAt}` + `.loose()`, `boardMerge.ts:12`, used at
+  `boardMerge.ts:39`) — so new optional element fields ride the browser PUT
+  lane untouched. Asserted from the read side too: `GET /projects/:id` and
+  `GET /projects?ids=` return `updates` whole, so events come out for free.
+- **The timeline is desktop-only today, and still made narrow-tolerant.**
+  `SowBotCard` renders only from `UpdatesPanel`, which renders only from
+  `BoardTab` — `MobileBoard` has no updates panel at all (checked). The panel
+  is a percentage of a resizable window, so the circle size and its gutter are
+  two custom properties with a `max-width: 480px` override; everything else is
+  derived from them.
+- **XSS: summary and detail go through `<RichText>`** — React nodes, never raw
+  HTML — and the `.rich` type scale/ink is overridden to `inherit` inside the
+  rows. That override is load-bearing, not cosmetic: `.rich`'s colour on the
+  inner element beat the blocker's red on the outer one, so a blocker's summary
+  silently stopped being red. jsdom loads no CSS, so no test can catch that
+  class of bug — it was caught by dumping the real markup and reading the
+  cascade.
+
+### Files
+
+| File | What changed |
+|---|---|
+| `src/lib/sowBotEvents.ts` | **NEW** (client mirror). `SowBotEvent`, the six types with labels in legend order, `sortSowBotEvents` (date DESC, same-date tie by reverse array order), `eventDateParts` (reads the STRING, never `new Date` — a UTC parse would print Dec 31 for a Jan 1 event west of Greenwich), `eventTypeLabel`/`eventTypeClass` (an unknown type degrades to Other). |
+| `src/lib/sowBotEvents.test.ts` | **NEW** — 8 tests: sort order, the tie-break, no mutation, the date split incl. the timezone trap, the six types, unknown-type degradation. |
+| `netlify/functions/lib/botEvents.ts` | **NEW** (server mirror). `parseSowBotEvents` (every rule above, id generated when absent), `parseSowBotHeadline` (null clears on PATCH only), `appendSowBotEvents` (dedupe + the post-dedupe cap), `sameSowBotEvents` (drives the noop). |
+| `netlify/functions/bot.mts` | `addUpdate`: optional `headline` + `events`, `appendEvents` refused; stored only when non-empty so a plain note's shape is byte-identical to before. `editUpdate`: rewritten — optional `text`, `headline` (null clears), `events` (replace, `[]` clears), `appendEvents` (append), mutual exclusion, `dryRun`, noop across all three fields, `appendedIds`/`skippedIds` on the response. `ApiUpdate` gained the two fields. |
+| `netlify/functions/lib/bot.test.ts` | **+47 tests** across five new describes: create with events, text-optional PATCH (headline-only / events-only / clears), append + dedupe + partial retry + both caps + the overflow message, every validation rule's 400 with a byte-compare of the board blob, mutual exclusion, dryRun (incl. invalid payloads still 4xx and zero activity), own-note 403 unchanged, and events riding out of both read routes. |
+| `netlify/functions/botdocs.mts` | New TOC entry + a full **"Timeline events"** section: the shape table, caps, both write modes with a worked example, dedupe/idempotency, dryRun, an error-code table, how to read them back, and the ⚠ ask to shorten the text body to a stub. Both update endpoints' bodies documented. |
+| `src/board/types.ts` | `ProjectUpdate` gained optional `headline?` / `events?`, with the merge + PutSchema finding recorded in the comment (file:line). |
+| `src/board/SowBotCard.tsx` | The timeline body: headline (red, ⚠ on a blocker), one-line legend, `<ol>` of events with the date in the circle, detail, channel, Slack chip. The footer context line was lifted into a shared `footer` const so both bodies end on the same line (JSX unchanged). `headlineOf` exported for the fallback chain. A timeline note starts expanded. |
+| `src/board/SowBotCard.timeline.test.tsx` | **NEW** — 18 tests, fixture = the mockup's own Doris Spencer data: order and the tie-break, dates in circles, per-type classes, unknown type, detail/channel/chip (href + target + rel), the sr-only type label, text-not-markup, the six-item legend, all four headline fallbacks, what the timeline replaces, what it keeps, a stub body that does not parse, `events: []`, and a 390px render. |
+| `src/theme.css` | `--sowbot-evt-*` custom properties (one per type; blocker reuses `--dyn-danger`), the headline, legend + swatches, the rail and circles, the blocker's tint, the `.rich` inherit override, and a `max-width: 480px` narrow override. Logical properties throughout. |
+| `_REPLY_sowbot_timeline_api.md` | **NEW** — the reply to SOW Bot: shape, caps, both modes with the real example, dedupe semantics, the text-now-optional change, the headline chain, dryRun, the full error table, and the stub ask. |
+
+**Gates:** 73 new tests. Full suite **119 files / 2,234 tests — 2,232 passed**,
+the **same 2 pre-existing `App.roster.test.tsx` failures** as every entry
+above. `tsc --noEmit` clean, `eslint src netlify` clean, `vite build` clean
+(`index` chunk 959.88 kB / 280.31 kB gzip), `check:nosecrets` OK.
+
+**What to verify on deploy** (needs a real token — the card cannot be seen
+until a note carries events): `PATCH …/updates/:updateId` with `dryRun: true`
+and the example payload from `_REPLY_sowbot_timeline_api.md`, then the real
+call on ONE project, then open that project's panel and compare against
+`_PROPOSAL_sowbot_timeline.html` at desktop width and in a narrow window. Then
+send SOW Bot the reply doc.
 
 Still not deployed — holds for Aboud's "yalla deploy."
 

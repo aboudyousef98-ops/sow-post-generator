@@ -27,11 +27,40 @@
 //
 // The raw post still renders in the thread below with Edit/Delete (rule 7);
 // this card never replaces it.
+//
+// ---------------------------------------------------------------------------
+// 2026-12-04 — THE EVENT TIMELINE (Aboud, timeline approval on the _PROPOSAL
+// mockup: "this looks really nice wallah, lets have it done").
+//
+// A note that carries `update.events` draws a second, different body: a
+// vertical timeline, newest on top, with the DATE inside a ~50px circle whose
+// ring is coloured by event type. It REPLACES the field grid and the stage
+// strip outright (Aboud's call) — not because they were wrong, but because
+// they answer a different question. The strip answers "where is this stuck";
+// the timeline answers "what happened, and when", which is what he asked for.
+//
+// Everything above this comment still runs, unchanged, for a note with no
+// events — which is every note ever written before today. The two bodies share
+// the head, the Next line and the footer context line; the timeline keeps no
+// field grid, no verdict callout and no lead sentence, because its headline
+// already says the one thing those three were for.
+//
+// Data, not prose: the events come from the bot as structured rows (see
+// src/lib/sowBotEvents.ts and its server mirror), because no amount of parsing
+// turns a 16-field text body into a dated list.
 
 import { useState } from 'react';
 import RichText from '../components/RichText';
 import {
+  SOW_BOT_EVENT_TYPES,
+  eventDateParts,
+  eventTypeClass,
+  eventTypeLabel,
+  sortSowBotEvents,
+} from '../lib/sowBotEvents';
+import {
   BARE_URL_RE,
+  SOW_BOT_NOTES_HEADER,
   formatAmmanTime,
   parseSowBotNotes,
   prefixState,
@@ -149,6 +178,37 @@ const proseOf = (value: string) =>
     .filter((l) => !BARE_URL_RE.test(l.trim()))
     .join('\n');
 
+/**
+ * The red line at the top of the timeline card, in order of trust
+ * (2026-12-04):
+ *
+ *   1. `update.headline` — the bot SAYING the one-line verdict. Preferred
+ *      outright: it is the only one of the three written to be a headline.
+ *   2. the note's parsed `Status` bullet, state prefix stripped — the nearest
+ *      thing the old format has to a verdict.
+ *   3. the first real line of the text — a stub body's own opening sentence.
+ *
+ * Step 3 skips the `*SOW Bot notes*` header and any `•` bullet line: a card
+ * headlined "• *AHJ / utility*: CenterPoint" would be reading the field list
+ * out of context, which is worse than no headline. Nothing left ⇒ '' ⇒ no
+ * headline element at all, rather than an empty red line.
+ */
+export function headlineOf(update: ProjectUpdate, parsed: SowBotNotes | null): string {
+  const explicit = update.headline?.trim();
+  if (explicit) return explicit;
+  const status = parsed?.fields.find((f) => f.key === 'status');
+  if (status?.present) {
+    const fromStatus = stripDot(stripPrefix(proseOf(status.value)).trim());
+    if (fromStatus) return fromStatus;
+  }
+  for (const raw of update.text.split('\n')) {
+    const line = raw.trim();
+    if (!line || line.startsWith(SOW_BOT_NOTES_HEADER) || line.startsWith('•')) continue;
+    return line;
+  }
+  return '';
+}
+
 interface Flag {
   label: string;
   field: BotField;
@@ -183,13 +243,22 @@ export default function SowBotCard({
     flags.push({ label: 'SF check', field: sfCheck, warn: sfCheck.state === 'pending' });
   }
 
+  // The event timeline, when the bot sent one (2026-12-04). Read before the
+  // `!parsed` fallback below on purpose: once SOW Bot shortens its text body
+  // to a stub there may be no recognizable bullet left to parse, and the
+  // events ARE the note at that point — they must still draw.
+  const events = update.events ?? [];
+  const hasTimeline = events.length > 0;
+
   // Smart start (collapse): a clean note folds, a note with something to say
   // opens. What survives a fold is the card's own one-glance summary — Next
   // and the timeline — never the answer itself.
   const [open, setOpen] = useState<boolean | null>(null);
   // An unparseable note starts EXPANDED: it has no summary to stand in for
-  // it, so folding it would show a head and nothing else.
-  const expanded = open ?? (parsed ? flags.length > 0 : true);
+  // it, so folding it would show a head and nothing else. A TIMELINE note
+  // also starts expanded, for the opposite reason: all its fold hides is the
+  // one footer context line, which the approved mockup shows.
+  const expanded = open ?? (hasTimeline ? true : parsed ? flags.length > 0 : true);
 
   const boardStatus = statusName || 'No status';
   const prefixed = parsed ? hasPrefixedStages(parsed) : false;
@@ -283,6 +352,111 @@ export default function SowBotCard({
     </div>
   );
 
+  // ---- the footer context line, shared by BOTH bodies ----------------------
+  // Lifted out of the main return (2026-12-04) so the timeline can end on the
+  // same line the field card ends on — Aboud's mockup keeps it verbatim. Its
+  // JSX is unchanged; only where it is declared moved.
+  const context: string[] = [];
+  const ahj = get('ahjUtility');
+  if (ahj?.present && ahj.state !== 'unknown') context.push(stripDot(proseOf(ahj.value)));
+  const shade = get('productionShade');
+  if (shade?.present && shade.state !== 'unknown') context.push(stripDot(proseOf(shade.value)));
+  const slack = get('latestSlackActivity');
+  const footer =
+    context.length > 0 || (slack?.present && slack.state !== 'unknown') ? (
+      <p className="sowbot-ctx">
+        {context.join(' · ')}
+        {context.length > 0 && slack?.present && slack.state !== 'unknown' && ' · '}
+        {slack?.present && slack.state !== 'unknown' && (
+          <>
+            <span className="dim">Last word: </span>
+            {stripDot(proseOf(slack.value))} <Links value={slack.value} />
+          </>
+        )}
+      </p>
+    ) : null;
+
+  // ---- the TIMELINE body (2026-12-04) --------------------------------------
+  if (hasTimeline) {
+    // Newest on top, same-date ties broken by append order — the shared rule,
+    // so the server's stored order and this reading can never disagree.
+    const ordered = sortSowBotEvents(events);
+    // ⚠ marks a real blocker and nothing else. The headline is red either way
+    // (the mockup's own choice), but the icon only rides along when one of the
+    // events actually IS a blocker — an ⚠ on "install booked" is the kind of
+    // false alarm the lead sentence was already fixed for once.
+    const blocked = events.some((e) => e.type === 'blocker');
+    const headline = headlineOf(update, parsed);
+    return (
+      <article className="sowbot-card" aria-label="SOW Bot notes">
+        {head}
+
+        {/* Next survives, when the note still carries the bullet — it is the
+            one line a coordinator opened the drawer for, and it is not part
+            of the grid the timeline replaces. */}
+        {next?.present && next.value && (
+          <p className="sowbot-next">
+            <span className="lbl">Next</span>
+            <b>{stripDot(proseOf(next.value))}</b>
+            <Links value={next.value} />
+          </p>
+        )}
+
+        {headline && (
+          <p className="sowbot-tl-headline" role="status">
+            {blocked && <span aria-hidden="true">⚠ </span>}
+            {headline}
+          </p>
+        )}
+
+        <ul className="sowbot-tl-legend" aria-label="Event types">
+          {SOW_BOT_EVENT_TYPES.map((t) => (
+            <li key={t.key} className="sowbot-tl-legend-item">
+              <i className={`sowbot-tl-swatch ${eventTypeClass(t.key)}`} aria-hidden="true" />
+              {t.label}
+            </li>
+          ))}
+        </ul>
+
+        <ol className="sowbot-tl" aria-label="Project timeline, newest first">
+          {ordered.map((ev) => {
+            const { day, year } = eventDateParts(ev.date);
+            return (
+              <li key={ev.id} className={`sowbot-evt ${eventTypeClass(ev.type)}`}>
+                <span className="sowbot-evt-dot">
+                  {day}
+                  {year && <small>{year}</small>}
+                </span>
+                {/* The ring colour is never the only carrier of the type. */}
+                <span className="visually-hidden">{eventTypeLabel(ev.type)} — </span>
+                <div className="sowbot-evt-summary">
+                  <RichText text={ev.summary} />
+                </div>
+                {ev.detail && (
+                  <div className="sowbot-evt-detail">
+                    <RichText text={ev.detail} linkLabels />
+                  </div>
+                )}
+                {(ev.channel || ev.url) && (
+                  <div className="sowbot-evt-meta">
+                    {ev.channel && <span className="sowbot-evt-chan">{ev.channel}</span>}
+                    {ev.url && (
+                      <a className="link-btn-ro" href={ev.url} target="_blank" rel="noopener noreferrer">
+                        {linkLabel(ev.url)} ↗
+                      </a>
+                    )}
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+
+        {expanded && footer && <div className="sowbot-detail">{footer}</div>}
+      </article>
+    );
+  }
+
   // Rule 6: a body that doesn't fit the expected shape still shows, as-is.
   if (!parsed) {
     return (
@@ -322,13 +496,6 @@ export default function SowBotCard({
       </p>
     );
   })();
-
-  const context: string[] = [];
-  const ahj = get('ahjUtility');
-  if (ahj?.present && ahj.state !== 'unknown') context.push(stripDot(proseOf(ahj.value)));
-  const shade = get('productionShade');
-  if (shade?.present && shade.state !== 'unknown') context.push(stripDot(proseOf(shade.value)));
-  const slack = get('latestSlackActivity');
 
   return (
     <article className="sowbot-card" aria-label="SOW Bot notes">
@@ -437,18 +604,7 @@ export default function SowBotCard({
             </dl>
           )}
 
-          {(context.length > 0 || (slack?.present && slack.state !== 'unknown')) && (
-            <p className="sowbot-ctx">
-              {context.join(' · ')}
-              {context.length > 0 && slack?.present && slack.state !== 'unknown' && ' · '}
-              {slack?.present && slack.state !== 'unknown' && (
-                <>
-                  <span className="dim">Last word: </span>
-                  {stripDot(proseOf(slack.value))} <Links value={slack.value} />
-                </>
-              )}
-            </p>
-          )}
+          {footer}
         </div>
       )}
     </article>

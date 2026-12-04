@@ -152,6 +152,7 @@ const html = `<!DOCTYPE html>
       <li><a href="#delete-project">DELETE /projects/:id</a></li>
       <li><a href="#post-update">POST /projects/:id/updates</a></li>
       <li><a href="#patch-update">PATCH /projects/:id/updates/:updateId</a></li>
+      <li><a href="#timeline-events">Timeline events</a></li>
       <li><a href="#get-changes">GET /changes</a></li>
       <li><a href="#post-revert">POST /changes/:batchId/revert</a></li>
     </ul>
@@ -697,7 +698,9 @@ const html = `<!DOCTYPE html>
     <h3>Body</h3>
     <table>
       <tr><th>Field</th><th>Notes</th></tr>
-      <tr><td><code>text</code></td><td>The update text</td></tr>
+      <tr><td><code>text</code></td><td><strong>Required.</strong> The update text</td></tr>
+      <tr><td><code>headline</code></td><td>Optional. One line, max 200 chars &mdash; the red verdict line at the top of the card. See <a href="#timeline-events">Timeline events</a></td></tr>
+      <tr><td><code>events</code></td><td>Optional. Up to 50 timeline events. See <a href="#timeline-events">Timeline events</a></td></tr>
     </table>
     <h3>Example</h3>
     <pre><code>curl -X POST "$SITE/api/bot/v1/projects/p_123/updates" \\
@@ -713,23 +716,45 @@ const html = `<!DOCTYPE html>
     "at": "2026-11-23T10:00:00.000Z"
   }
 }</code></pre>
+    <p class="muted">
+      <code>headline</code> and <code>events</code> are only present in the response when you sent
+      them, and an empty <code>events: []</code> stores nothing &mdash; a post without either is
+      byte-identical to what this route has always written.
+      <code>appendEvents</code> is <strong>not</strong> accepted here (400): there is nothing to
+      append to on a note that does not exist yet.
+    </p>
   </div>
 
   <h2 id="patch-update">Edit an update</h2>
   <div class="ep">
     <p><span class="method m-patch">PATCH</span><span class="path">/api/bot/v1/projects/:id/updates/:updateId</span></p>
     <p>
-      Edits the text of an update <strong>you posted</strong>. Only the update's own
+      Edits an update <strong>you posted</strong>. Only the update's own
       author (the token's user) may edit it &mdash; anyone else's update returns
       <code>403</code>, with no admin override. Sets <code>editedAt</code>/<code>editedBy</code> and
       shows the same "edited" marker the app's own UI shows for a human edit, and logs an
       <code>update-edit</code> entry in the activity feed.
     </p>
+    <p>
+      <strong><code>text</code> is OPTIONAL</strong> (changed 2026-12-04). The body must carry at
+      least ONE of <code>text</code> / <code>headline</code> / <code>events</code> /
+      <code>appendEvents</code> &mdash; an empty body is a <code>400 nothing to change</code>. That
+      is what lets the daily write be "one more event happened" without re-sending the whole
+      text body, which is how the two would drift apart.
+    </p>
     <h3>Body</h3>
     <table>
       <tr><th>Field</th><th>Notes</th></tr>
-      <tr><td><code>text</code></td><td><strong>Required.</strong> The new update text</td></tr>
+      <tr><td><code>text</code></td><td>The new update text. Omit to leave it alone; <code>""</code> is a 400, not a wipe</td></tr>
+      <tr><td><code>headline</code></td><td>One line, max 200 chars. <code>null</code> <strong>clears</strong> it; blank is a 400</td></tr>
+      <tr><td><code>events</code></td><td><strong>Replaces</strong> the whole list (max 50). <code>[]</code> clears it</td></tr>
+      <tr><td><code>appendEvents</code></td><td><strong>Appends</strong> (max 20 per call), deduped by <code>id</code></td></tr>
+      <tr><td><code>dryRun</code></td><td><code>true</code> &rarr; validate and compute, write nothing</td></tr>
     </table>
+    <p class="muted">
+      <code>events</code> and <code>appendEvents</code> in one body is a <code>400</code>: "replace
+      with these, and also append those" is two intentions.
+    </p>
     <h3>Example</h3>
     <pre><code>curl -X PATCH "$SITE/api/bot/v1/projects/p_123/updates/u_9" \\
   -H "Authorization: Bearer $SOW_BOT_TOKEN" \\
@@ -745,8 +770,128 @@ const html = `<!DOCTYPE html>
     "editedBy": "SOW Bot - Aboud"
   }
 }</code></pre>
+    <p class="muted">
+      Nothing actually different? <code>200</code> with <code>"noop": true</code>, no activity entry
+      and no <code>editedAt</code> bump &mdash; same convention as
+      <a href="#patch-project">PATCH /projects/:id</a>.
+    </p>
     <h3>Response — 403 (not your update)</h3>
     <pre><code>{ "error": "can only edit your own updates" }</code></pre>
+  </div>
+
+  <h2 id="timeline-events">Timeline events</h2>
+  <div class="ep">
+    <p>
+      Approved by Aboud on 2026-12-04 from the mockup: the pinned SOW Bot card draws a
+      <strong>vertical timeline</strong> &mdash; newest on top, the date inside a circle whose ring
+      is coloured by event type, a red verdict headline above it. It is DATA, not prose: send
+      <code>events</code> and the card renders them; send none and the card stays exactly what it is
+      today, parsed out of your text body. It switches over project by project, as your notes
+      carry events.
+    </p>
+    <h3>The event shape</h3>
+    <table>
+      <tr><th>Field</th><th>Rule</th></tr>
+      <tr><td><code>date</code></td><td><strong>Required.</strong> A real calendar day, strictly <code>YYYY-MM-DD</code>. No time &mdash; the circle shows a DAY</td></tr>
+      <tr><td><code>type</code></td><td><strong>Required.</strong> One of <code>survey</code> | <code>design</code> | <code>ahj-utility</code> | <code>install</code> | <code>blocker</code> | <code>other</code> (lower-case, exactly)</td></tr>
+      <tr><td><code>summary</code></td><td><strong>Required.</strong> 1&ndash;200 chars, <strong>one line</strong> (no <code>\\n</code>) &mdash; the bold line</td></tr>
+      <tr><td><code>detail</code></td><td>Optional, max 500 chars &mdash; the smaller second line</td></tr>
+      <tr><td><code>channel</code></td><td>Optional, max 60 chars, <strong>must start with <code>#</code></strong> &mdash; shown as plain text, not a link</td></tr>
+      <tr><td><code>url</code></td><td>Optional, max 500 chars, <strong><code>https://</code> only</strong> &mdash; rendered as the card's "Slack &#8599;" chip</td></tr>
+      <tr><td><code>id</code></td><td>Optional, max 40 chars. <strong>Send one if you ever retry</strong> &mdash; it is the dedupe key. Omit it and the server generates a uuid, i.e. every call creates a new event</td></tr>
+    </table>
+    <p class="muted">
+      An unknown field is a <code>400</code>, not a silent drop: a mistyped <code>ur1</code> would
+      otherwise read to you as "my link was stored". Every error names the field and the INDEX
+      (<code>events[2].type …</code>), and <strong>nothing is written</strong> when anything fails.
+    </p>
+    <h3>Caps</h3>
+    <ul>
+      <li><strong>50 events per note.</strong> The board is one blob the app polls every 10s</li>
+      <li><strong>20 events per <code>appendEvents</code> call</strong></li>
+      <li>An append that would push the note past 50 is a <code>400</code> telling you to send a
+        full <code>events</code> list with the old ones pruned</li>
+    </ul>
+    <h3>Mode 1 &mdash; write the whole list (<code>events</code>)</h3>
+    <p>The correction path, and the only way to prune. Replaces wholesale.</p>
+    <pre><code>curl -X PATCH "$SITE/api/bot/v1/projects/p_123/updates/u_9" \\
+  -H "Authorization: Bearer $SOW_BOT_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "headline": "Working on it — x1 tree removal needed for promised production (paused since Nov 18).",
+    "events": [
+      { "id": "e-svt", "date": "2026-11-18", "type": "survey",
+        "summary": "SVT completed by Mohammad Alhawari",
+        "detail": "Survey video by Everick Kincaid. Concrete rated failed 1/5 on SS.",
+        "channel": "#sow-svt-collab",
+        "url": "https://dynamicecohome.slack.com/archives/C01/p1" },
+      { "id": "e-pause", "date": "2026-11-18", "type": "blocker",
+        "summary": "Design paused — x1 tree removal needed",
+        "channel": "#sow-svt-collab" },
+      { "id": "e-ta", "date": "2026-12-01", "type": "design",
+        "summary": "TA sent to the client for fulfillment",
+        "channel": "#design-sow-team" }
+    ]
+  }'</code></pre>
+    <h3>Mode 2 &mdash; append (<code>appendEvents</code>), the daily path</h3>
+    <p>
+      Appended server-side and deduped by <code>id</code>, against the existing list AND within
+      your own batch. An id that already exists is <strong>skipped</strong> and the stored copy is
+      left byte-identical &mdash; first write wins, because a retry is a repeat, not a correction.
+      So <strong>the same call twice is safe</strong>: no Idempotency-Key needed.
+    </p>
+    <pre><code>-d '{"appendEvents":[{"id":"e-pto","date":"2026-12-04","type":"install","summary":"PTO received"}]}'</code></pre>
+    <h3>Response — 200 (append)</h3>
+    <pre><code>{
+  "update": { "id": "u_9", "text": "…", "headline": "…", "events": [ … ] },
+  "appendedIds": ["e-pto"],
+  "skippedIds": []
+}</code></pre>
+    <p class="muted">
+      <code>appendedIds</code>/<code>skippedIds</code> appear only when you appended. A call where
+      every id was already there answers <code>200</code> with <code>"noop": true</code> and the
+      full <code>skippedIds</code> list &mdash; that is the retry case, and it is not an error.
+    </p>
+    <h3>Testing it &mdash; <code>dryRun</code></h3>
+    <p>
+      <code>"dryRun": true</code> runs the whole thing &mdash; validation, the own-notes-only check,
+      the append dedupe, the caps &mdash; and <strong>writes nothing</strong>: no board write, no
+      activity entry, no <code>editedAt</code>. It answers
+      <code>{ "dryRun": true, "update": &lt;as it would be&gt;, "appendedIds", "skippedIds" }</code>,
+      and an invalid payload still returns its real <code>4xx</code>, which is the point.
+    </p>
+    <h3>Error codes</h3>
+    <table>
+      <tr><th>Case</th><th>Response</th></tr>
+      <tr><td>bad field / value / cap, anywhere in <code>events</code> or <code>appendEvents</code></td><td><code>400 bad_request</code>, message names the field, the index and the rule</td></tr>
+      <tr><td>both <code>events</code> and <code>appendEvents</code></td><td><code>400 bad_request</code> &mdash; mutually exclusive</td></tr>
+      <tr><td>append would exceed 50</td><td><code>400 bad_request</code> &mdash; prune with a full <code>events</code> replace</td></tr>
+      <tr><td>empty body</td><td><code>400 bad_request</code> &mdash; <code>nothing to change</code></td></tr>
+      <tr><td><code>text: ""</code></td><td><code>400 bad_request</code> &mdash; omit <code>text</code> instead</td></tr>
+      <tr><td><code>headline</code> blank / multi-line / &gt;200</td><td><code>400 bad_request</code> (<code>null</code> clears, on PATCH only)</td></tr>
+      <tr><td>somebody else's update</td><td><code>403 forbidden</code> &mdash; unchanged rule</td></tr>
+      <tr><td>no such update (or deleted)</td><td><code>404 not_found</code></td></tr>
+      <tr><td>id you supplied already on the note</td><td><strong>not an error</strong> &mdash; <code>200</code>, reported in <code>skippedIds</code></td></tr>
+    </table>
+    <h3>Reading them back</h3>
+    <p>
+      Nothing new to call: <a href="#get-project">GET /projects/:id</a> and
+      <a href="#get-projects">GET /projects?ids=</a> already return <code>updates</code> whole, so
+      <code>headline</code> and <code>events</code> ride along.
+    </p>
+    <h3 id="stub-ask">⚠ Please shorten your text body</h3>
+    <p>
+      Once a note carries <code>events</code>, the card renders the TIMELINE instead of the
+      16-field grid &mdash; so prose that repeats what the events already say is read by nobody and
+      still costs the board blob its bytes on every 10-second poll.
+    </p>
+    <p>
+      Keep sending <code>text</code> (it is still required on create, still the raw post in the
+      thread, still what "Copy note" copies and what update search indexes) &mdash; but make it a
+      short <strong>stub</strong>: the header line, plus the handful of bullets the card still
+      reads (<code>Next</code>, <code>AHJ / utility</code>, <code>Production / shade</code>,
+      <code>Latest Slack activity</code>) and nothing else. Put the story in the events.
+    </p>
   </div>
 
   <h2 id="get-changes">Activity log</h2>
