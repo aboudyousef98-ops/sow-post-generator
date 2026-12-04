@@ -1,5 +1,32 @@
 # Pending feature package — EMPTY, everything below is SHIPPED
 
+> **2026-12-04: THE WHOLE PACKAGE SHIPPED** in deploy
+> `6b12071cbc7e6c5a03d7100c` (00:19 UTC) on Aboud's "finalize everything…
+> deploy" — sync/pollsync fix (`923bacd`), Scanifly checkbox (`3d83d91`),
+> SVT form round (`ec67aea`), Insights tab (`8a56881`+`e3ee787`), SOW Bot
+> sfNotes API (`c848b9d`+`0034dfe`), deploy-day tweaks (`d482fe8`: Scanifly
+> tags **Sara + Ayman Kutkut** — Aboud's call at deploy; Source placeholder
+> "Slack or Salesforce link…" after he approved SOW Bot putting the SF
+> record link in `sourceUrl`), and the parallel session's `company-launch/`
+> docs merged (`3444726`). Backups `_versions/v61-…-predeploy/` /
+> `v62-…-postdeploy/`: **4 of 5 stores byte-identical**; records.json had
+> ONE additive live edit during the window (`svt.hoHasPreference: true` on
+> the William David Jr Stewart draft, 00:21 UTC — presumed Aboud checking
+> the site, he was online; confirm). Verified live: bundle
+> `index-Dc9Bs6k4.js` carries all markers, health → `"store":"sowpost"`,
+> **pollsync idle tick = 241 bytes** (the 170 GB/mo fix confirmed on prod),
+> bot lane 401 without a token. Full gate pre-deploy: 2,093/2,095, only the
+> 2 known App.roster failures. `main` pushed (`3444726`). The deploy-time
+> gather step below is DONE (branch was docs-only, merged).
+>
+> **⚠ Another unrecorded deploy found first: `6b0f313eff1a1a530d1ab418`,
+> 2026-12-01 20:42 UTC** — production CLI deploy, no git metadata, no note
+> anywhere. It evidently carried the 2026-12-01 bot-API round (batch
+> `GET /projects?ids=`, redesign history, archive webhook) — SOW Bot was
+> already using those endpoints before today. Second time the notes missed
+> a deploy; `getSite → published_deploy` before every deploy remains the
+> only trustworthy record.
+
 > **2026-11-19: item 18 SHIPPED** in deploy `6afe18f4b4a8888ef9f98abd` on his
 > "deploy". Backups `_versions/v46-live-backup-2026-11-19-predeploy/` and
 > `v47-…-postdeploy/` — **all 5 stores byte-identical**. Verified on prod:
