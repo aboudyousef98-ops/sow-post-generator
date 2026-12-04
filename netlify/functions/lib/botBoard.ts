@@ -394,6 +394,16 @@ export interface BoardRow {
   section: Section;
   status: string | null;
   preDesignStatus: string | null;
+  /**
+   * Which half of the pipeline the row sits in — the label NAME, "Design" or
+   * "Schedule", or null for a row nobody has placed yet (SOW Bot request,
+   * 2026-12-04). Same story as `designedDate`: the board has had `phaseId` all
+   * along, it was simply never serialized onto an API row, so until now the
+   * bot could not tell a design job from a scheduled one. The NAME, never the
+   * raw `phase-design`/`phase-schedule` id, so this row reads the same way as
+   * `status`/`preDesignStatus` and a renamed label needs no client change.
+   */
+  phase: string | null;
   stars: number | null;
   coordinator: string;
   /**
@@ -469,6 +479,9 @@ export function serializeRow(
     section,
     status: labelName(labels, p.statusId),
     preDesignStatus: labelName(labels, p.preDesignStatusId),
+    // labelName already answers null for a missing/absent/dangling id, so a
+    // label a human deleted from the board never leaks its id onto a row.
+    phase: labelName(labels, p.phaseId),
     stars: (p.rating as number | null | undefined) ?? null,
     coordinator: p.coordinator ?? '',
     designedDate: (p.designedDate as string | null | undefined) ?? null,

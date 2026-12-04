@@ -181,6 +181,7 @@ const html = `<!DOCTYPE html>
       "section": "active",
       "status": "Working on it",
       "preDesignStatus": null,
+      "phase": "Design",
       "stars": 3,
       "coordinator": "jsmith",
       "designedDate": "2026-11-28",
@@ -201,6 +202,13 @@ const html = `<!DOCTYPE html>
     }
   ]
 }</code></pre>
+    <p class="muted">
+      <code>phase</code> is which half of the pipeline the row sits in &mdash; <code>"Design"</code>,
+      <code>"Schedule"</code>, or <code>null</code> for a row nobody has placed on a phase yet. It is
+      the label <strong>name</strong>, never the underlying id, so a renamed label needs no change on
+      your side. Set it with <a href="#patch-project">PATCH /projects/:id</a> or
+      <a href="#post-projects">POST /projects</a>.
+    </p>
     <p class="muted">
       <code>sfNotesAt</code> is when the <a href="#sfnotes">Salesforce notes</a> were last mirrored
       onto this row, or <code>null</code> if never. The note bodies are deliberately <strong>not</strong>
@@ -366,12 +374,13 @@ const html = `<!DOCTYPE html>
   <h2 id="post-projects">Create a project</h2>
   <div class="ep">
     <p><span class="method m-post">POST</span><span class="path">/api/bot/v1/projects</span></p>
-    <p>Creates a project. <code>status</code> and <code>preDesignStatus</code> are given <strong>by name</strong>; the server resolves them to label ids.</p>
+    <p>Creates a project. <code>status</code>, <code>phase</code> and <code>preDesignStatus</code> are given <strong>by name</strong>; the server resolves them to label ids.</p>
     <h3>Body</h3>
     <table>
       <tr><th>Field</th><th>Notes</th></tr>
       <tr><td><code>name</code></td><td><strong>Required.</strong></td></tr>
       <tr><td><code>status</code></td><td>Optional, by name</td></tr>
+      <tr><td><code>phase</code></td><td>Optional, by name &mdash; <code>"Design"</code> or <code>"Schedule"</code> (case-insensitive). Omit it and the row is created with no phase, exactly as before. An unknown name is a <code>400</code></td></tr>
       <tr><td><code>preDesignStatus</code></td><td>Optional, by name</td></tr>
       <tr><td><code>coordinator</code></td><td>Optional. <code>null</code> = skip auto-assign (leave unassigned)</td></tr>
       <tr><td><code>designedDate</code></td><td>Optional. Design completion date, <strong><code>YYYY-MM-DD</code> only</strong>. Must be a real calendar date &mdash; <code>2026-02-31</code> is a <code>400</code></td></tr>
@@ -475,11 +484,12 @@ const html = `<!DOCTYPE html>
   <h2 id="patch-project">Update a project</h2>
   <div class="ep">
     <p><span class="method m-patch">PATCH</span><span class="path">/api/bot/v1/projects/:id</span></p>
-    <p>Updates fields on a project. <code>status</code> and <code>preDesignStatus</code> are given <strong>by name</strong>. Permission-checked for members (admins always pass).</p>
+    <p>Updates fields on a project. <code>status</code>, <code>phase</code> and <code>preDesignStatus</code> are given <strong>by name</strong>. Permission-checked for members (admins always pass).</p>
     <h3>Body</h3>
     <table>
       <tr><th>Field</th><th>Notes</th></tr>
       <tr><td><code>status</code></td><td>Optional, by name</td></tr>
+      <tr><td><code>phase</code></td><td>Optional, by name &mdash; <code>"Design"</code> or <code>"Schedule"</code>. <strong>Both directions</strong> are allowed. <code>null</code> is a <code>400</code>: a phase cannot be cleared here. Permission-checked against the <code>phase</code> column, same as the board checks a human &mdash; see below</td></tr>
       <tr><td><code>preDesignStatus</code></td><td>Optional, by name</td></tr>
       <tr><td><code>coordinator</code></td><td>Optional</td></tr>
       <tr><td><code>stars</code></td><td>Optional. <code>1</code>&ndash;<code>5</code> or <code>null</code> to clear</td></tr>
@@ -498,6 +508,41 @@ const html = `<!DOCTYPE html>
   "project": { "id": "p_123", "status": "Working on it", "stars": 4 },
   "batchId": "b_43"
 }</code></pre>
+    <h3>Moving a project between <code>phase</code>s</h3>
+    <pre><code>curl -X PATCH "$SITE/api/bot/v1/projects/p_123" \\
+  -H "Authorization: Bearer $SOW_BOT_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{"phase":"Schedule"}'</code></pre>
+    <pre><code>{
+  "project": { "id": "p_123", "phase": "Schedule" },
+  "batchId": "b_45"
+}</code></pre>
+    <p class="muted">
+      <strong>Both directions are allowed</strong> &mdash; <code>Design</code> &rarr;
+      <code>Schedule</code> and <code>Schedule</code> &rarr; <code>Design</code>. (This is
+      deliberately <em>not</em> the rule the board's <strong>Import from Salesforce</strong>
+      <code>.xlsx</code> flow follows, where a Design paste can never pull a scheduled job
+      backwards: a bulk paste says nothing about the rows it does not list, whereas you are
+      patching one named project from a value you actually read.) A real job does move back &mdash;
+      a redesign, a failed HCO &mdash; so the API lets you say so.
+    </p>
+    <p class="muted">
+      Setting the phase a project is <strong>already</strong> on is the usual
+      <code>200 {"noop": true}</code>, so a morning sync can re-assert every row's phase without
+      filling the activity bell. It sets the phase and <strong>nothing else</strong>: no Pre-Design
+      sub-status is seeded (only a <code>status</code> change does that), and
+      <code>project.status_changed</code> does <strong>not</strong> fire &mdash; that event stays
+      status-only. The change is logged to the activity bell under the token's own user, carrying the
+      label names (<code>{"phaseId": {"old": "Design", "new": "Schedule"}}</code>), and
+      <code>POST /changes/:batchId/revert</code> can undo it.
+    </p>
+    <p class="muted">
+      <code>"phase": null</code> is a <code>400</code>, not a clear: a project is on Design or on
+      Schedule, and "no phase" is only the state of a row nobody has placed yet. An unknown name is
+      <code>400 unknown phase "&lt;value&gt;"</code>. <code>dryRun</code> works on it like any other
+      field &mdash; <code>wouldChange.phaseId</code> tells you what the move would log, with nothing
+      written.
+    </p>
     <h3>With <code>sfNotes</code></h3>
     <pre><code>curl -X PATCH "$SITE/api/bot/v1/projects/p_123" \\
   -H "Authorization: Bearer $SOW_BOT_TOKEN" \\

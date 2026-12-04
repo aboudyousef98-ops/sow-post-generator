@@ -1,4 +1,9 @@
-# Pending feature package — EMPTY, everything below is SHIPPED
+# Pending feature package — 1 PENDING item (bot API `phase`), everything else below is SHIPPED
+
+> **PENDING, NOT DEPLOYED:** the bot API `phase` field — see
+> **"2026-12-04 (cont.) — Bot API: `phase` on read, create and PATCH"** at the
+> bottom of this file. Built and gated after the 00:19 UTC deploy below, so it
+> is NOT in `6b12071cbc7e6c5a03d7100c`. It holds for Aboud's deploy word.
 
 > **2026-12-04: THE WHOLE PACKAGE SHIPPED** in deploy
 > `6b12071cbc7e6c5a03d7100c` (00:19 UTC) on Aboud's "finalize everything…
@@ -3397,6 +3402,87 @@ pre-existing `App.roster.test.tsx` failures** as every entry above (baseline
 was 114 files / 2048, 2046 passed). `tsc --noEmit` clean, `eslint src netlify`
 clean, `vite build` clean (`index` chunk 953.25 kB / 278.18 kB gzip —
 unchanged, this is server-only code), `check:nosecrets` OK.
+
+Still not deployed — holds for Aboud's "yalla deploy."
+
+---
+
+## 2026-12-04 (cont.) — Bot API: `phase` on read, create and PATCH (built, NOT deployed)
+
+**The gap.** `Project.phaseId` has been on every board row since the beginning
+— it is what splits the board into Design and Schedule work — and it was
+reachable from **nowhere** on the bot API: `POST /projects` hardcoded
+`phaseId: null`, `PATCH /projects/:id` ignored a `phase` key entirely, and
+`serializeRow` never put it on a row, so the bot could not even *read* whether
+a job was a design job or a scheduled one. SOW Bot asked for it because it
+already reads Salesforce's own per-row **Project Status** every morning.
+
+### Decisions
+
+- **By NAME, both ways.** Read as `phase: "Design" | "Schedule" | null` (the
+  label name, never the `phase-design`/`phase-schedule` id, so a renamed label
+  needs no bot change); written as `"phase": "Design"`, resolved through the
+  same `resolveLabelName(labels, 'phase', …)` that `status` and `predesign`
+  use. Unknown name → `400 unknown phase "<value>"`, the exact convention
+  `status` already follows.
+- **BOTH directions allowed — and this is NOT a change to the import rule.**
+  `src/lib/sfImport.ts` keeps "Schedule beats Design, per row — a Design paste
+  only fills a row with no phase at all, so it can never pull a scheduled job
+  backwards" (Aboud, 2026-10-19), untouched. That rule is about a blunt
+  **report paste**, which argues from silence: one `.xlsx` of design rows says
+  nothing about the scheduled jobs it happens not to list. This API is the
+  opposite shape — one named row, from a Project Status value the bot actually
+  read — and real jobs do go backwards (redesign, failed HCO). Aboud approved
+  both directions, 2026-12-04. The distinction is written into the comment at
+  the PATCH site, citing both dates, so nobody "fixes" one lane to match the
+  other.
+- **No clearing.** `"phase": null` is a `400`, not a clear (unlike
+  `designedDate`, where `null` legitimately means "not designed yet"). A row is
+  on Design or on Schedule; "no phase" is only ever the state of a row nobody
+  has placed. Un-placing one drops it out of the board's phase views with
+  nothing to show the team why. A loud 400, never a silently ignored key.
+- **`FIELD_COLUMN.phaseId = 'phase'`** — the load-bearing one. `PATCH_COLUMN`
+  in `src/board/BoardTab.tsx` maps `phaseId → 'phase'`, and that map's own
+  comment in `bot.mts` says this one MUST mirror it: a field the browser scopes
+  but the API omits is a field a **member** token can write past a restriction
+  a human in the same role is held to. Tested both ways (member refused, admin
+  passes).
+- **Sets `phaseId` and nothing else.** No Pre-Design sub-status seeding (that
+  block is keyed on `statusId`, left alone), no redesign stamping, no webhook —
+  `project.status_changed` stays statusId-only. Pinned by tests, because each
+  of those would be an invisible side effect on a 300-row board.
+- **`dryRun` needed no work** — it was built generic earlier today, so a
+  `phase` patch flows straight through it. A test proves `wouldChange.phaseId`
+  appears with the label names on both sides, the board blob is byte-identical,
+  and no activity/idempotency/webhook happened.
+- Re-asserting the phase a row is already on is the existing `200 {noop:true}`,
+  so a morning sync can re-state every row's phase without flooding the bell.
+  Revert works (`reverseFromActivity`/`displayOf`/`resolveOld` already had
+  `phaseId` branches — nothing to add there, now covered by a test).
+
+### Files
+
+| File | What changed |
+|---|---|
+| `netlify/functions/lib/botBoard.ts` | `BoardRow.phase: string \| null` + `serializeRow` (`labelName(labels, p.phaseId)`) — covers `GET /board`, `GET /projects/:id` and `GET /projects?ids=` at once. |
+| `netlify/functions/bot.mts` | `FIELD_COLUMN.phaseId = 'phase'`; `phase` on `POST /projects` (replaces the hardcoded `null`); `phase` on `PATCH` with the direction-policy comment (both dates cited) and the null-is-400 guard. |
+| `netlify/functions/botdocs.mts` | `phase` on the `GET /board` example + a muted note; `phase` rows on both body tables; a new **"Moving a project between phases"** block (both directions + why the import rule differs, noop, no status webhook, no Pre-Design seeding, activity shape, `null`/unknown 400s, `dryRun`). |
+
+**Gates:** 20 new tests — `botBoard.test.ts` (+3: name both ways, null for
+unset/explicit-null/dangling id, raw `phaseId` never exposed; phase labels
+added to the shared fixture), `bot.test.ts` (+17: create stores/case-insensitive
+/omitted-stays-null/unknown-400-creates-nothing; PATCH Design→Schedule **and**
+Schedule→Design with the label names in the activity entry, unknown 400,
+`null` 400, no `status_changed` webhook, no Pre-Design seed and no redesign
+stamp, one batch alongside `stars`, noop on re-assert, dryRun `wouldChange`
++ byte-identical blob, dryRun still 400s, `phase` columnPerms member-403 /
+admin-200, `GET /board`, `GET /projects/:id` ≡ `GET /projects?ids=`, revert).
+
+Full suite **115 files / 2115 tests — 2113 passed**, the **same 2 pre-existing
+`App.roster.test.tsx` failures** as every entry above (baseline was 2095/2093).
+`tsc --noEmit` clean, `eslint src netlify` clean, `vite build` clean (`index`
+chunk 953.29 kB / 278.21 kB gzip — unchanged, this is server-only code),
+`check:nosecrets` OK.
 
 Still not deployed — holds for Aboud's "yalla deploy."
 

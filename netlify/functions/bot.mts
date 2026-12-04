@@ -126,8 +126,12 @@ function canEdit(board: BoardBlob, columnKey: string, username: string, isAdmin:
 // scopes but this map omits is a field a MEMBER token can write past a
 // restriction a human in the same role is held to. `designedDate` added
 // 2026-12-01 alongside its new PATCH support, for exactly that reason.
+// `phaseId` added 2026-12-04 for the same reason: PATCH_COLUMN maps
+// `phaseId -> 'phase'`, so a member token patching a phase answers to the same
+// columnPerms rule the board holds a human member to.
 const FIELD_COLUMN: Record<string, string> = {
   statusId: 'status',
+  phaseId: 'phase',
   preDesignStatusId: 'predesignStatus',
   coordinator: 'coordinator',
   designedDate: 'designedDate',
@@ -539,6 +543,17 @@ async function createProject(store: Store, req: Request, who: BotIdentity): Prom
     preDesignStatusId = defaultPredesignId(labels); // mirror withPredesignDefault
   }
 
+  // Phase (SOW Bot request, 2026-12-04) — by NAME, resolved like `status`.
+  // Absent stays `null`, which is what this route has always written: there is
+  // no default phase to mirror (unlike `status`, which has `isDefault`), and
+  // no clearing to handle on a row that does not exist yet.
+  let phaseId: string | null = null;
+  if (typeof body.phase === 'string' && body.phase.trim()) {
+    const resolved = resolveLabelName(labels, 'phase', body.phase);
+    if (!resolved) return err(400, `unknown phase "${body.phase}"`);
+    phaseId = resolved;
+  }
+
   // Design completion date (SOW Bot, 2026-12-01). Strict `YYYY-MM-DD` — the
   // board stores nothing else in this field, and a loose value would poison
   // its date-range filter and its sort-as-text ordering.
@@ -570,7 +585,7 @@ async function createProject(store: Store, req: Request, who: BotIdentity): Prom
     name,
     coordinator,
     statusId,
-    phaseId: null,
+    phaseId,
     preDesignStatusId,
     designedDate,
     rating: null,
@@ -659,6 +674,41 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
     const r = resolveLabelName(labels, 'predesign', body.preDesignStatus);
     if (!r) return err(400, `unknown pre-design status "${body.preDesignStatus}"`);
     patch.preDesignStatusId = r;
+  }
+  /**
+   * Phase (SOW Bot request, 2026-12-04) — by NAME, like `status`, and in BOTH
+   * directions: Design → Schedule and Schedule → Design.
+   *
+   * That is deliberately NOT the rule the import reconciler follows.
+   * `src/lib/sfImport.ts` holds "Schedule beats Design, per row — a Design
+   * paste only fills in a row that has no phase at all, so it can never pull a
+   * scheduled job backwards" (Aboud, 2026-10-19). That rule exists because a
+   * blunt REPORT PASTE is an argument from silence: one .xlsx of design rows
+   * says nothing about the scheduled jobs it happens not to list, so demoting
+   * them would be inferring a fact nobody stated. It is unchanged.
+   *
+   * This lane is the opposite shape. SOW Bot reads Salesforce's own per-row
+   * Project Status each morning and patches ONE named project at a time, so
+   * "this job went back to Design" is something it was explicitly told, not a
+   * gap it guessed — and a real job does move backwards (a redesign, a failed
+   * HCO). Both directions approved by Aboud, 2026-12-04.
+   *
+   * Sets `phaseId` and nothing else: no Pre-Design sub-status seeding (that is
+   * keyed on `statusId` below), no redesign stamping, and no webhook —
+   * `project.status_changed` stays statusId-only.
+   */
+  if (typeof body.phase === 'string') {
+    const r = resolveLabelName(labels, 'phase', body.phase);
+    if (!r) return err(400, `unknown phase "${body.phase}"`);
+    patch.phaseId = r;
+  }
+  // No clearing — SOW Bot's own spec. Unlike `designedDate`, where `null` is a
+  // legitimate "this isn't designed yet", a row is on Design or on Schedule;
+  // "no phase" is only ever the state of a row nobody has placed. Un-placing
+  // one would drop it out of the board's phase views with nothing to show the
+  // team why, so this is a loud 400 rather than a silently ignored key.
+  if (body.phase === null) {
+    return err(400, 'phase cannot be null — send "Design" or "Schedule"; a phase cannot be cleared through this API');
   }
   if (typeof body.coordinator === 'string') patch.coordinator = body.coordinator;
   if (body.coordinator === null) patch.coordinator = '';

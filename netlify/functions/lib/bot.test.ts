@@ -623,6 +623,222 @@ describe('designedDate on create and PATCH', () => {
   });
 });
 
+// Phase through the bot API (SOW Bot request, 2026-12-04). `phaseId` has been
+// on board rows since the beginning and was reachable from nowhere on this API
+// — `POST /projects` hardcoded `null`, `PATCH` ignored it, and no read route
+// exposed it. SOW Bot syncs Salesforce's own per-row Project Status each
+// morning, so it needs to both read and set it, in BOTH directions.
+describe('phase on the read routes, create and PATCH', () => {
+  /** The board's own two phase labels — exact ids/names from src/lib/board.ts. */
+  async function seedPhases() {
+    const board = await readBoard();
+    board.labels.push(
+      { id: 'phase-design', columnKey: 'phase', name: 'Design', sortOrder: 10 },
+      { id: 'phase-schedule', columnKey: 'phase', name: 'Schedule', sortOrder: 20 },
+    );
+    await store.setJSON('board', board);
+  }
+
+  const updateEntries = async () => (await readBoard()).activity.filter((a) => a.action === 'update');
+
+  beforeEach(seedPhases);
+
+  it('POST /projects stores a phase given by name, and returns it as a name', async () => {
+    const res = await post('/projects', { name: 'Phased On Create', phase: 'Schedule' });
+    expect(res.status).toBe(201);
+    expect((await res.json()).project.phase).toBe('Schedule');
+    expect((await readBoard()).projects.find((p) => p.name === 'Phased On Create')!.phaseId).toBe('phase-schedule');
+  });
+
+  it('POST /projects resolves the name case-insensitively, same as status', async () => {
+    const res = await post('/projects', { name: 'Lowercase Phase', phase: 'design' });
+    expect(res.status).toBe(201);
+    expect((await res.json()).project.phase).toBe('Design');
+  });
+
+  it('POST /projects without a phase still creates an unplaced row — phaseId null, phase null', async () => {
+    const res = await post('/projects', { name: 'No Phase At All' });
+    expect(res.status).toBe(201);
+    expect((await res.json()).project.phase).toBeNull();
+    expect((await readBoard()).projects.find((p) => p.name === 'No Phase At All')!.phaseId).toBeNull();
+  });
+
+  it('POST /projects 400s on an unknown phase name, and creates nothing', async () => {
+    const res = await post('/projects', { name: 'Bad Phase', phase: 'Permitting' });
+    expect(res.status).toBe(400);
+    const json = await res.json();
+    expect(json.code).toBe('bad_request');
+    expect(json.error).toBe('unknown phase "Permitting"');
+    expect((await readBoard()).projects.some((p) => p.name === 'Bad Phase')).toBe(false);
+  });
+
+  it('PATCH moves a row Design -> Schedule AND Schedule -> Design, logging the label names', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      const toDesign = await patch('/projects/p1', { phase: 'Design' });
+      expect(toDesign.status).toBe(200);
+      expect((await toDesign.json()).project.phase).toBe('Design');
+
+      tick(2);
+      const forward = await patch('/projects/p1', { phase: 'Schedule' });
+      expect(forward.status).toBe(200);
+      expect((await forward.json()).project.phase).toBe('Schedule');
+      expect(
+        (await updateEntries()).some(
+          (a) => (a.changes as Record<string, { old: string; new: string }>).phaseId?.old === 'Design'
+            && (a.changes as Record<string, { old: string; new: string }>).phaseId?.new === 'Schedule',
+        ),
+      ).toBe(true);
+
+      // ...and BACKWARDS. The import reconciler's "Schedule beats Design"
+      // rule (src/lib/sfImport.ts, Aboud 2026-10-19) governs a blunt report
+      // PASTE and deliberately does not apply here — this API syncs one named
+      // row from Salesforce's own Project Status (Aboud approved, 2026-12-04).
+      tick(3);
+      const backward = await patch('/projects/p1', { phase: 'Design' });
+      expect(backward.status).toBe(200);
+      expect((await backward.json()).project.phase).toBe('Design');
+      expect((await readBoard()).projects.find((p) => p.id === 'p1')!.phaseId).toBe('phase-design');
+      expect(
+        (await updateEntries()).some(
+          (a) => (a.changes as Record<string, { old: string; new: string }>).phaseId?.old === 'Schedule'
+            && (a.changes as Record<string, { old: string; new: string }>).phaseId?.new === 'Design',
+        ),
+      ).toBe(true);
+    });
+  });
+
+  it('PATCH 400s on an unknown phase name and writes nothing', async () => {
+    const res = await patch('/projects/p1', { phase: 'Permitting' });
+    expect(res.status).toBe(400);
+    const json = await res.json();
+    expect(json.code).toBe('bad_request');
+    expect(json.error).toBe('unknown phase "Permitting"');
+    const board = await readBoard();
+    expect(board.projects.find((p) => p.id === 'p1')!.phaseId).toBeUndefined();
+    expect(board.activity).toEqual([]);
+  });
+
+  it('PATCH 400s on phase: null — there is no clearing a phase through this API', async () => {
+    const res = await patch('/projects/p1', { phase: null });
+    expect(res.status).toBe(400);
+    const json = await res.json();
+    expect(json.code).toBe('bad_request');
+    expect(json.error).toContain('null');
+    const board = await readBoard();
+    expect(board.projects.find((p) => p.id === 'p1')!.phaseId).toBeUndefined();
+    expect(board.activity).toEqual([]);
+  });
+
+  it('a phase PATCH never fires project.status_changed — that event stays status-only', async () => {
+    const res = await patch('/projects/p1', { phase: 'Schedule' });
+    expect(res.status).toBe(200);
+    expect(sendWebhookMock).not.toHaveBeenCalled();
+  });
+
+  it('a phase PATCH never seeds a Pre-Design sub-status, nor stamps redesign metadata', async () => {
+    await patch('/projects/p1', { phase: 'Schedule' });
+    const p = (await readBoard()).projects.find((x) => x.id === 'p1')!;
+    expect(p.preDesignStatusId).toBeUndefined();
+    expect(p.redesignUpdatedAt).toBeUndefined();
+    expect(p.redesignHistory).toBeUndefined();
+  });
+
+  it('a phase alongside another field lands in ONE activity batch', async () => {
+    const res = await patch('/projects/p1', { phase: 'Schedule', stars: 4 });
+    expect(res.status).toBe(200);
+    const { batchId } = await res.json();
+    const entries = (await readBoard()).activity.filter((a) => a.batchId === batchId);
+    expect(entries).toHaveLength(1);
+    expect(Object.keys(entries[0].changes as Record<string, unknown>).sort()).toEqual(['phaseId', 'rating']);
+  });
+
+  it('re-sending the phase a row is already on is a 200 noop — no second activity entry', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      expect((await patch('/projects/p1', { phase: 'Schedule' })).status).toBe(200);
+      tick(2);
+      const again = await patch('/projects/p1', { phase: 'Schedule' });
+      expect(again.status).toBe(200);
+      const json = await again.json();
+      expect(json.noop).toBe(true);
+      expect(json.project.phase).toBe('Schedule');
+      expect(await updateEntries()).toHaveLength(1);
+    });
+  });
+
+  it('dryRun reports wouldChange.phaseId and writes absolutely nothing', async () => {
+    const snapshot = JSON.stringify(await readBoard());
+    const res = await patch('/projects/p1', { phase: 'Schedule', dryRun: true });
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.dryRun).toBe(true);
+    expect(json.project.phase).toBe('Schedule');
+    // The label NAMES on both sides, never the ids — the same display the
+    // activity bell would have shown.
+    expect(json.wouldChange.phaseId).toEqual({ old: '—', new: 'Schedule' });
+
+    expect(JSON.stringify(await readBoard())).toBe(snapshot);
+    expect(await store.get('idempotency')).toBeNull();
+    expect(sendWebhookMock).not.toHaveBeenCalled();
+  });
+
+  it('dryRun still 400s on an unknown phase and on a null phase', async () => {
+    expect((await patch('/projects/p1', { phase: 'Permitting', dryRun: true })).status).toBe(400);
+    expect((await patch('/projects/p1', { phase: null, dryRun: true })).status).toBe(400);
+  });
+
+  it('is permission-scoped by the `phase` column, exactly as the browser scopes it', async () => {
+    // MUST mirror PATCH_COLUMN in src/board/BoardTab.tsx, which maps
+    // phaseId -> 'phase'. Without the entry a MEMBER token would write past a
+    // restriction a human in the same role is held to.
+    const board = await readBoard();
+    (board as Record<string, unknown>).columnPerms = [
+      { id: 'phase', columnKey: 'phase', editors: ['aboudyousef'], updatedAt: NOW, updatedBy: 'aboudyousef' },
+    ];
+    await store.setJSON('board', board);
+
+    // HUMAN_TOKEN is orajab, a member, not in `editors`.
+    const refused = await patch('/projects/p1', { phase: 'Schedule' }, HUMAN_TOKEN);
+    expect(refused.status).toBe(403);
+    expect((await refused.json()).error).toContain('phase');
+    expect((await readBoard()).projects.find((p) => p.id === 'p1')!.phaseId).toBeUndefined();
+
+    // ...and an admin always passes.
+    expect((await patch('/projects/p1', { phase: 'Schedule' })).status).toBe(200);
+  });
+
+  it('GET /board carries phase, null until it is set', async () => {
+    const before = (await (await get('/board')).json()).projects.find((r: { id: string }) => r.id === 'p1');
+    expect(before.phase).toBeNull();
+    await patch('/projects/p1', { phase: 'Schedule' });
+    const after = (await (await get('/board')).json()).projects.find((r: { id: string }) => r.id === 'p1');
+    expect(after.phase).toBe('Schedule');
+  });
+
+  it('GET /projects/:id and GET /projects?ids= carry it too — one serializer, three routes', async () => {
+    await patch('/projects/p1', { phase: 'Design' });
+    const single = await (await get('/projects/p1')).json();
+    expect(single.project.phase).toBe('Design');
+    const batch = await (await get('/projects?ids=p1')).json();
+    expect(batch.projects[0].project.phase).toBe('Design');
+  });
+
+  it('a reverted phase change goes back to its old label', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      await patch('/projects/p1', { phase: 'Design' });
+      tick(2);
+      const { batchId } = await (await patch('/projects/p1', { phase: 'Schedule' })).json();
+      tick(3);
+      const res = await post(`/changes/${batchId}/revert`, {});
+      expect(res.status).toBe(200);
+      expect((await res.json()).reverted).toEqual(['p1']);
+      expect((await readBoard()).projects.find((p) => p.id === 'p1')!.phaseId).toBe('phase-design');
+    });
+  });
+});
+
 // Salesforce notes through the bot API (SOW Bot request, 2026-12-04). The bot
 // SUPPLIES the five values — there is no server-side Salesforce access
 // anywhere in this app and none was added. Until now the board tab's

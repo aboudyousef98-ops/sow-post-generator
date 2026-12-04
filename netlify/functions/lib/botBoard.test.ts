@@ -26,6 +26,10 @@ const labels: Label[] = [
   { id: 'status-cancelled', columnKey: 'status', name: 'Cancelled' },
   { id: 'predesign-working', columnKey: 'predesign', name: 'Working on it', isDefault: true },
   { id: 'predesign-done', columnKey: 'predesign', name: 'Done' },
+  // The board's own two phase labels, exact ids and names from
+  // src/lib/board.ts's seed (SOW Bot request, 2026-12-04).
+  { id: 'phase-design', columnKey: 'phase', name: 'Design', sortOrder: 10 },
+  { id: 'phase-schedule', columnKey: 'phase', name: 'Schedule', sortOrder: 20 },
 ];
 
 describe('botBoard — labels & sections', () => {
@@ -125,6 +129,39 @@ describe('botBoard — serializeRow & records join', () => {
     // Control: the same install/updatedAt on an active row DOES read overdue.
     const active: Project = { id: 'p4', name: 'Active job', statusId: 'status-working', updatedAt: staleUpdatedAt };
     expect(serializeRow(active, labels, [], { installDate: overdueInstall, address: null }, '2026-11-23').stale).toBe('overdue');
+  });
+});
+
+// Phase (SOW Bot request, 2026-12-04). The board has carried `phaseId` all
+// along — it was simply never serialized onto an API row, so until now the bot
+// could neither read a row's phase nor tell Design from Schedule. Exposed as
+// the label NAME, like `status`/`preDesignStatus`, never the raw id.
+describe('botBoard — serializeRow carries the phase NAME', () => {
+  it('resolves phaseId to its label name, both ways', () => {
+    const design: Project = { id: 'p1', name: 'Row', statusId: 'status-working', phaseId: 'phase-design' };
+    expect(serializeRow(design, labels, [], { installDate: null, address: null }, '2026-12-04').phase).toBe('Design');
+
+    const scheduled: Project = { id: 'p2', name: 'Row', statusId: 'status-working', phaseId: 'phase-schedule' };
+    expect(serializeRow(scheduled, labels, [], { installDate: null, address: null }, '2026-12-04').phase).toBe('Schedule');
+  });
+
+  it('is null on a row nobody has placed on a phase yet, and for an unknown id', () => {
+    const unplaced: Project = { id: 'p1', name: 'Row', statusId: 'status-working' };
+    expect(serializeRow(unplaced, labels, [], { installDate: null, address: null }, '2026-12-04').phase).toBeNull();
+
+    const explicitNull: Project = { id: 'p2', name: 'Row', statusId: 'status-working', phaseId: null };
+    expect(serializeRow(explicitNull, labels, [], { installDate: null, address: null }, '2026-12-04').phase).toBeNull();
+
+    // A label that was deleted from the board leaves a dangling id — the row
+    // must still serialize, with `phase: null`, rather than leaking the id.
+    const dangling: Project = { id: 'p3', name: 'Row', statusId: 'status-working', phaseId: 'phase-gone' };
+    expect(serializeRow(dangling, labels, [], { installDate: null, address: null }, '2026-12-04').phase).toBeNull();
+  });
+
+  it('never exposes the raw phaseId on the row', () => {
+    const p: Project = { id: 'p1', name: 'Row', statusId: 'status-working', phaseId: 'phase-design' };
+    const row = serializeRow(p, labels, [], { installDate: null, address: null }, '2026-12-04');
+    expect((row as unknown as { phaseId?: unknown }).phaseId).toBeUndefined();
   });
 });
 
