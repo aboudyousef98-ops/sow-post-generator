@@ -2231,3 +2231,186 @@ describe('Redesign chip + filter (Aboud 2026-11-29)', () => {
     expect(screen.getByText('HCO signed: Not seen')).toBeTruthy();
   });
 });
+
+// ---- Ctrl+Z undo (Aboud 2026-12-04) ----------------------------------------
+
+/**
+ * Harness with a "teammate edit" button that writes STRAIGHT to board state,
+ * exactly the way App's 15 s poll merge does — changing the row without
+ * putting anything on the undo stack. That is the only honest way to set up
+ * the conflict case: a value that moved under you between your edit and your
+ * Ctrl+Z.
+ */
+function PollHarness({ initial }: { initial: BoardState }) {
+  const [board, setBoard] = useState<BoardState>(initial);
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() =>
+          setBoard((b) => ({
+            ...b,
+            projects: b.projects.map((p) => ({
+              ...p,
+              statusId: 'status-done',
+              updatedAt: '2026-12-04T12:00:00.000Z',
+              updatedBy: 'Omar Rajab',
+            })),
+          }))
+        }
+      >
+        teammate edit
+      </button>
+      <BoardTab
+        board={board}
+        setBoard={setBoard}
+        me="Aboud Yousef"
+        meUsername="aboudyousef"
+        isAdmin
+        authors={STABLE_AUTHORS}
+        members={STABLE_MEMBERS}
+        toast={(text, action) => toasts.push({ text, action })}
+        records={STABLE_RECORDS}
+        onOpenCompose={(p) => opened.push(p)}
+      />
+    </>
+  );
+}
+
+describe('BoardTab — Ctrl+Z undo (Aboud 2026-12-04)', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    toasts.length = 0;
+    opened.length = 0;
+    vi.stubGlobal('ResizeObserver', RO);
+  });
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  /** The keystroke, fired where it really lands: on whatever has focus. */
+  const ctrlZ = (target: Element = document.body) => fireEvent.keyDown(target, { key: 'z', ctrlKey: true });
+
+  const oneRow = (): BoardState => {
+    const b = emptyBoard();
+    b.projects = [boardProject('Martha Thompson', 'pm')];
+    return b;
+  };
+
+  const pickStatus = (name: string) => {
+    fireEvent.click(screen.getAllByRole('button', { name: 'New project' })[0]);
+    fireEvent.click(screen.getByRole('option', { name }));
+  };
+
+  it('reverts the last status change, and logs the undo as an ordinary edit', () => {
+    render(<Harness initial={oneRow()} />);
+    pickStatus('Working on it');
+    expect(screen.getByRole('button', { name: 'Working on it' })).toBeTruthy();
+
+    ctrlZ();
+
+    expect(screen.getByRole('button', { name: 'New project' })).toBeTruthy();
+    expect(toasts.at(-1)?.text).toBe('Ctrl+Z: Status back to “New project” — Martha Thompson');
+
+    // The log must never lie: the undo is a second edit by this user, not a
+    // retraction of the first.
+    fireEvent.click(screen.getAllByLabelText(/Activity log for Martha Thompson/)[0]);
+    expect(screen.getByText('2 actions · newest first')).toBeTruthy();
+    expect(screen.getByText('New project', { selector: 'b' })).toBeTruthy();
+  });
+
+  it('does nothing inside a text field — the browser’s own text undo keeps it', () => {
+    render(<Harness initial={oneRow()} />);
+    pickStatus('Working on it');
+    const before = toasts.length;
+
+    ctrlZ(screen.getByLabelText('Add project'));
+
+    expect(screen.getByRole('button', { name: 'Working on it' })).toBeTruthy(); // nothing reverted
+    expect(toasts.length).toBe(before); // and nothing announced
+
+    // The entry is still on the stack — the keystroke was ignored, not spent.
+    ctrlZ();
+    expect(screen.getByRole('button', { name: 'New project' })).toBeTruthy();
+  });
+
+  it('leaves a value a teammate changed since alone, and says nothing was undone', () => {
+    render(<PollHarness initial={oneRow()} />);
+    pickStatus('Working on it');
+    fireEvent.click(screen.getByRole('button', { name: 'teammate edit' }));
+
+    ctrlZ();
+
+    expect(toasts.at(-1)?.text).toBe('Ctrl+Z: changed by someone since — nothing undone.');
+    // The teammate's value stands, untouched. A "Done" row lives in the
+    // Completed section, which starts collapsed — so open it to read the cell.
+    expect(screen.queryByRole('button', { name: 'New project' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Completed projects/ }));
+    const statusCell = screen
+      .getByText('Martha Thompson')
+      .closest('tr')!
+      .querySelector('[data-column-id="status"]') as HTMLElement;
+    expect(within(statusCell).getByText('Done')).toBeTruthy();
+  });
+
+  it('says there is nothing to undo when this session has edited nothing', () => {
+    render(<Harness initial={oneRow()} />);
+    ctrlZ();
+    expect(toasts.at(-1)?.text).toBe('Nothing to undo.');
+  });
+
+  it('an undo is not itself undoable', () => {
+    render(<Harness initial={oneRow()} />);
+    pickStatus('Working on it');
+    ctrlZ();
+    expect(screen.getByRole('button', { name: 'New project' })).toBeTruthy();
+
+    ctrlZ();
+    expect(toasts.at(-1)?.text).toBe('Nothing to undo.');
+    expect(screen.getByRole('button', { name: 'New project' })).toBeTruthy(); // not re-applied
+  });
+
+  it('a second Ctrl+Z walks back to the edit before it', () => {
+    render(<Harness initial={oneRow()} />);
+    pickStatus('Working on it');
+    const coordCell = () =>
+      screen.getByText('Martha Thompson').closest('tr')!.querySelector('[data-column-id="coordinator"]') as HTMLElement;
+    fireEvent.click(within(coordCell()).getByRole('button'));
+    fireEvent.click(screen.getByRole('button', { name: 'Assign to me' }));
+    expect(within(coordCell()).getByText('AY')).toBeTruthy();
+
+    ctrlZ(); // the coordinator, newest first
+    expect(toasts.at(-1)?.text).toBe('Ctrl+Z: SOW coordinator back to “—” — Martha Thompson');
+    expect(within(coordCell()).getByText('—')).toBeTruthy();
+
+    ctrlZ(); // then the status
+    expect(toasts.at(-1)?.text).toBe('Ctrl+Z: Status back to “New project” — Martha Thompson');
+    expect(screen.getByRole('button', { name: 'New project' })).toBeTruthy();
+  });
+
+  it('undoes an archive — the row comes back, and the log says restored', () => {
+    render(<Harness initial={oneRow()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Row actions' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Archive' }));
+    expect(screen.queryByText('Martha Thompson')).toBeNull();
+
+    ctrlZ();
+
+    expect(screen.getByText('Martha Thompson')).toBeTruthy();
+    expect(toasts.at(-1)?.text).toBe('Ctrl+Z: Archive undone — Martha Thompson');
+    fireEvent.click(screen.getAllByLabelText(/Activity log for Martha Thompson/)[0]);
+    expect(screen.getByText(/restored the project/)).toBeTruthy();
+  });
+
+  it('ignores a drag reorder — Ctrl+Z is for field edits, not row order', () => {
+    const b = oneRow();
+    b.projects.push(boardProject('Patrick Lingwall', 'pl'));
+    render(<Harness initial={b} />);
+    // No gesture to simulate (dnd-kit needs real pointer events); what is
+    // asserted is that a board where only `position` could have changed has
+    // nothing on the stack.
+    ctrlZ();
+    expect(toasts.at(-1)?.text).toBe('Nothing to undo.');
+  });
+});

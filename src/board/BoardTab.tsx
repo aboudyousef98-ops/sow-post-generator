@@ -63,6 +63,7 @@ import {
   type LinkedPosts,
   type ProjectPatch,
 } from '../lib/board';
+import { popUndo, pushUndo, undoEntryFor, type UndoEntry } from '../lib/boardUndo';
 import {
   PINNED_COLUMNS,
   UNFILTERABLE_COLUMNS,
@@ -213,6 +214,24 @@ const PATCH_COLUMN: [string, string][] = [
   ['designedDate', 'designedDate'],
   ['rating', 'rating'],
 ];
+
+/**
+ * Is this keystroke someone's TEXT undo? (Ctrl+Z, Aboud 2026-12-04.)
+ *
+ * The hard guard on the board shortcut. Inside a field — or anywhere inside a
+ * modal or the project panel, where focus drifts off the input between
+ * keystrokes — Ctrl+Z belongs to what is being typed, and the handler must not
+ * even preventDefault: the browser's own text undo has to keep working
+ * everywhere, or the shortcut has made the board worse than it was.
+ */
+function isTextEntry(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el || typeof el.closest !== 'function') return false;
+  if (el.isContentEditable) return true;
+  const tag = el.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  return Boolean(el.closest('.modal, .modal-overlay, .upd-panel, [contenteditable="true"]'));
+}
 
 function readJson<T>(key: string, fallback: T): T {
   try {
@@ -1309,6 +1328,33 @@ export default function BoardTab({
     setBoard({ ...cur, columnPerms: setPerm(cur.columnPerms, columnKey, patch, meUsername || me) });
   };
 
+  // ---- Ctrl+Z undo stack (Aboud 2026-12-04) ---------------------------------
+
+  /**
+   * This session's undo stack — a ref, not state: nothing on screen reads it,
+   * so putting it in state would re-render the whole board on every edit to
+   * change a number nobody is shown. Session-local and in-memory by design;
+   * see lib/boardUndo.ts for why it is never persisted or synced.
+   */
+  const undoStack = useRef<UndoEntry[]>([]);
+  const suppressUndo = useRef(false);
+
+  /**
+   * Run a write WITHOUT recording it as undoable. For the writes that are not
+   * a person editing a cell: the undo application itself (no undo-of-undo
+   * loops), a toast's own Undo, and the activity log's per-entry ↩ Undo.
+   * Safe as a flag because every write here is synchronous — applyPatch calls
+   * setBoard inline and returns.
+   */
+  const withoutUndo = (write: () => void) => {
+    suppressUndo.current = true;
+    try {
+      write();
+    } finally {
+      suppressUndo.current = false;
+    }
+  };
+
   // ---- writes ---------------------------------------------------------------
 
   /** One-field optimistic write + activity entry. Single source of mutation. */
@@ -1335,6 +1381,26 @@ export default function BoardTab({
       activity: added.length ? [...added, ...cur.activity] : cur.activity,
       updates: withUpdate ? putUpdate(cur.updates, withUpdate) : (cur.updates ?? []),
     });
+    // The undo stack is fed from HERE, the single source of mutation, so every
+    // hand edit that reaches a row is undoable by the one mechanism: cell
+    // picks, the rename, a gated change once its note is written, the archive.
+    // The PATCHED patch, not the raw one, so undoing a move into Pre-Design
+    // also takes the seeded sub-status back out — one keystroke, one write,
+    // reversed whole.
+    //
+    // What never arrives here, and therefore is never on the stack:
+    //   - poll merges (App writes board state directly);
+    //   - bulk operations and import runs (their own write paths, each with
+    //     its own toast Undo already);
+    //   - automation follow-ups, which applyWithAutomations writes itself —
+    //     deliberately: that write is not purely yours, and putting back half
+    //     of it would leave the row in a state no one chose.
+    // Field-level exclusions (drag `position`, permanent deletes, bot-owned
+    // note fields) are undoEntryFor's business, not this file's.
+    if (!suppressUndo.current) {
+      const undo = undoEntryFor(project, patch, cur.labels, liveFields(cur.fields));
+      if (undo) undoStack.current = pushUndo(undoStack.current, undo);
+    }
   };
 
   /**
@@ -1854,11 +1920,79 @@ export default function BoardTab({
       return;
     }
     if (refuseIfBlocked(patch)) return;
-    applyPatch(live, patch);
+    // Not itself undoable by Ctrl+Z: this IS an undo, and an undo of an undo
+    // is a redo — which the board deliberately does not have.
+    withoutUndo(() => applyPatch(live, patch));
     const names = fields.map((f) => fieldLabel(f)).join(', ');
     const extra = conflicts.length ? ` · ${conflicts.length} skipped (changed since)` : '';
     toast(`Reverted ${names}${extra}.`);
   };
+
+  /**
+   * Ctrl+Z — undo MY last board edit of this session (Aboud 2026-12-04).
+   *
+   * The whole feature is this function plus lib/boardUndo.ts: no button, no
+   * setting, nothing new on screen. It writes through applyPatch, the same
+   * path a person's click takes, which is what buys three things for free —
+   * the column-permission refusal (a column that became restricted since
+   * refuses the undo exactly like any other edit), the optimistic write + push,
+   * and an ordinary activity entry. The log must never lie: an undo is a
+   * second edit by this user, not a retraction of the first.
+   *
+   * Nothing is ever silent. Every outcome says what happened, including the
+   * two where nothing was written.
+   */
+  const runUndo = () => {
+    const out = popUndo(undoStack.current, boardRef.current.projects);
+    undoStack.current = out.stack;
+    if (out.kind === 'empty') {
+      toast('Nothing to undo.');
+      return;
+    }
+    if (out.kind === 'conflict') {
+      // Someone (or a poll merge) moved every field since. Skipping is the
+      // promise reversePatch already makes for the activity-log undo: never
+      // clobber a newer edit.
+      toast('Ctrl+Z: changed by someone since — nothing undone.');
+      return;
+    }
+    const live = boardRef.current.projects.find((p) => p.id === out.entry.projectId);
+    if (!live) return; // popUndo reports a vanished row as a conflict, so unreachable
+    if (refuseIfBlocked(out.patch)) return;
+    // activityForPatch deliberately skips archivedAt ("logged as their own
+    // actions"), so an archive undo has to carry its own entry or the restore
+    // would move the row and record nothing.
+    const log = 'archivedAt' in out.patch ? activityEntry(live.id, me, 'restore') : undefined;
+    withoutUndo(() => applyPatch(live, out.patch, log));
+    const extra = out.kind === 'partial' ? ` · ${out.skipped.length} skipped (changed since)` : '';
+    toast(`Ctrl+Z: ${out.label}${extra}`);
+  };
+
+  /**
+   * Latest runUndo, read through a ref so the listener below can be registered
+   * ONCE. Re-registering it every render would be the same bug twice: a new
+   * listener per keystroke-worth of state, and a closure over a stale board.
+   */
+  const undoRef = useRef(runUndo);
+  undoRef.current = runUndo;
+
+  // Mounted only while the Board tab is (App renders BoardTab on `tab ===
+  // 'board'`), so the shortcut cannot exist on Compose, Admin or anywhere
+  // else — no tab check needed here, and none to forget later.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'z' && e.key !== 'Z') return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      // Shift+Ctrl+Z is redo in every other app. There is no redo here, so it
+      // is left to the browser rather than quietly doing an undo instead.
+      if (e.shiftKey) return;
+      if (isTextEntry(e.target)) return; // native text undo — hands off entirely
+      e.preventDefault();
+      undoRef.current();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   const create = (force: boolean) => {
     const name = cleanName(addName);
@@ -2433,7 +2567,9 @@ export default function BoardTab({
                   label: 'Undo',
                   fn: () => {
                     const cur = boardRef.current.projects.find((p) => p.id === row.original.id);
-                    if (cur) applyPatch(cur, { statusId: prev });
+                    // withoutUndo: this toast IS the undo for that change, so
+                    // it must not leave a second one on the Ctrl+Z stack.
+                    if (cur) withoutUndo(() => applyPatch(cur, { statusId: prev }));
                   },
                 });
               }

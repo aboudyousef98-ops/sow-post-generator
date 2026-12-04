@@ -1,9 +1,11 @@
-# Pending feature package — 1 PENDING item (bot API `phase`), everything else below is SHIPPED
+# Pending feature package — 2 PENDING items (bot API `phase`, board Ctrl+Z undo), everything else below is SHIPPED
 
 > **PENDING, NOT DEPLOYED:** the bot API `phase` field — see
-> **"2026-12-04 (cont.) — Bot API: `phase` on read, create and PATCH"** at the
-> bottom of this file. Built and gated after the 00:19 UTC deploy below, so it
-> is NOT in `6b12071cbc7e6c5a03d7100c`. It holds for Aboud's deploy word.
+> **"2026-12-04 (cont.) — Bot API: `phase` on read, create and PATCH"** — and
+> **Ctrl+Z on the board** — see **"2026-12-04 (cont.) — Ctrl+Z on the board:
+> undo your own last edit"** — both at the bottom of this file. Built and gated
+> after the 00:19 UTC deploy below, so neither is in
+> `6b12071cbc7e6c5a03d7100c`. They hold for Aboud's deploy word.
 
 > **2026-12-04: THE WHOLE PACKAGE SHIPPED** in deploy
 > `6b12071cbc7e6c5a03d7100c` (00:19 UTC) on Aboud's "finalize everything…
@@ -3483,6 +3485,102 @@ Full suite **115 files / 2115 tests — 2113 passed**, the **same 2 pre-existing
 `tsc --noEmit` clean, `eslint src netlify` clean, `vite build` clean (`index`
 chunk 953.29 kB / 278.21 kB gzip — unchanged, this is server-only code),
 `check:nosecrets` OK.
+
+Still not deployed — holds for Aboud's "yalla deploy."
+
+---
+
+## 2026-12-04 (cont.) — Ctrl+Z on the board: undo your own last edit (built, NOT deployed)
+
+**The gap.** A mis-click on a status, a coordinator or a star was already
+undoable — but only from the activity log's per-entry **↩ Undo** (item 7,
+2026-11-23), which costs four clicks (row ··· → Activity → find the line →
+Undo) and assumes you remember which row you touched. The reflex after a
+mis-click is **Ctrl+Z**, and on the board it did nothing. Now it undoes the
+current user's last board edit of this session.
+
+**No new UI.** No button, no setting, no indicator — a keystroke and a toast,
+nothing else on screen (house rule: dense, and never restate what the board
+already says).
+
+### Decisions
+
+- **Session-local, in-memory, cap 50.** Nothing is written to the board, to
+  localStorage or to the server. An undo stack belongs to one person's hands,
+  not to a shared board: persisting it would let a reload undo an edit whose
+  context is long gone, and syncing it would make one person's Ctrl+Z another
+  person's surprise. The durable record is still the activity log, which is
+  where an older change stays undoable from. Oldest entry falls off at 50.
+- **The conflict rule is the EXISTING one, not a new one.** `reversePatch`
+  (`src/lib/board.ts`, the activity-log undo) already promises that a field
+  someone has changed since is **skipped, never clobbered** — `popUndo` keeps
+  exactly that promise, field by field, and reports the skipped ones. The only
+  difference is the instrument: `reversePatch` compares the logged DISPLAY
+  strings (all it has, so a label renamed since makes a field unresolvable),
+  while the stack holds the raw values it set, so the probe is an exact value
+  compare and a rename cannot confuse it. Matters because of the 15 s poll: the
+  board genuinely can move under you between your edit and your Ctrl+Z.
+- **Hard guard on text fields.** Inside an `input`/`textarea`/`select`, any
+  `contentEditable`, or anywhere inside a modal or the project panel (where
+  focus drifts off the input between keystrokes), the handler returns
+  **without `preventDefault`** — the browser's own text undo has to keep
+  working everywhere, or the shortcut has made the board worse than it was.
+  `Shift+Ctrl+Z` (redo in every other app) is also left alone: there is no
+  redo here, and quietly doing an undo instead would be a lie.
+- **Fed from `applyPatch`, the single source of mutation**, so every hand edit
+  is undoable by one mechanism: cell picks, the rename, label picks, a gated
+  change once its note is written, the archive, team-defined `f_…` columns —
+  including the Pre-Design sub-status that `withPredesignDefault` seeds
+  alongside a status change (the PATCHED patch is recorded, so one keystroke
+  reverses one write, whole).
+- **What never reaches the stack**, and why: poll merges (App writes board
+  state directly); bulk operations and import runs (own write paths, each with
+  its own toast Undo already); automation follow-ups (that write is not purely
+  yours — putting back half of it would leave the row in a state nobody chose);
+  drag reorders of `position` (noisy, low-value, not even in the activity log,
+  and a stack full of them would bury the field edit you wanted back);
+  permanent deletes (`deletedAt` — the confirm modal is the safety, and a
+  stray keystroke must neither delete nor resurrect rows); `sfNotes`/
+  `sfNotesAt` (import/SOW-Bot owned); `sourceUrl`/`requestedBy` (panel text
+  inputs, where the browser's text undo is the right Ctrl+Z); a **restore**
+  (undoable only in the archive direction — "Ctrl+Z re-archives the row" is a
+  surprise nobody asked for); and the undo application itself, the toasts' own
+  Undo and the activity-log ↩ Undo (`withoutUndo` — no undo-of-undo loops,
+  which would be a redo the board deliberately does not have).
+- **The undo writes through `applyPatch`, the same path a click takes** — so it
+  gets the column-permission refusal for free (a column that became restricted
+  since refuses the undo exactly like any other edit, with the same "View
+  only…" toast) and writes an **ordinary activity entry**: an undo is a second
+  edit by this user, not a retraction of the first. The log must never lie. An
+  archive undo carries its own `restore` entry, because `activityForPatch`
+  deliberately skips `archivedAt`.
+- **Desktop only, Board tab only.** BoardTab is mounted only while
+  `tab === 'board'`, so the listener cannot exist on Compose or Admin — no tab
+  check to write, and none to forget later. Nothing for mobile, no redo.
+- **Nothing is silent.** Four outcomes, all announced:
+  `Ctrl+Z: Status back to “New project” — Martha Thompson` ·
+  `… · 1 skipped (changed since)` (partial) ·
+  `Ctrl+Z: changed by someone since — nothing undone.` ·
+  `Nothing to undo.` A multi-field undo reads `2 fields back — <project>`
+  rather than listing them; an archive reads `Archive undone — <project>`.
+
+### Files
+
+| File | What changed |
+|---|---|
+| `src/lib/boardUndo.ts` | NEW, pure. `undoEntryFor` (inverse patch + the forward "changed since" probe + per-field display text + the toast label; the undoable-field whitelist lives here, not in the component), `pushUndo` (cap 50, never mutates), `popUndo` (LIFO, per-field conflict → `apply`/`partial`/`conflict`/`empty`; pops on a conflict too, so a dead entry cannot swallow the next Ctrl+Z), `describeUndo`. Empty is empty across `''`/`null`/`undefined`, and multiSelect arrays compare by contents. |
+| `src/lib/boardUndo.test.ts` | NEW — 22 tests. |
+| `src/board/BoardTab.tsx` | `isTextEntry` guard (module scope); `undoStack`/`suppressUndo` refs + `withoutUndo`; the recording tail of `applyPatch`; `runUndo`; the one `keydown` listener (registered once, latest handler read through a ref); `withoutUndo` at the activity-log revert and the section-move toast Undo. |
+| `src/board/BoardTab.test.tsx` | +8 tests, incl. a `PollHarness` whose "teammate edit" button writes straight to board state the way the 15 s poll merge does — the only honest way to set up the conflict case. |
+
+**Gates:** 30 new tests. Full suite **116 files / 2145 tests — 2143 passed**,
+the **same 2 pre-existing `App.roster.test.tsx` failures** as every entry above.
+`tsc --noEmit` clean, `eslint src netlify` clean, `vite build` clean (`index`
+chunk 956.73 kB / 279.37 kB gzip), `check:nosecrets` OK.
+
+**Can't be proven in jsdom:** that the real browser's native text undo still
+works inside the Compose/panel textareas (the guard is tested, the browser's
+own behaviour is not ours to assert) — worth one pass on the deploy URL.
 
 Still not deployed — holds for Aboud's "yalla deploy."
 
