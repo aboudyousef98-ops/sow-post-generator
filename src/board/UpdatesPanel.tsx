@@ -334,7 +334,7 @@ export default function UpdatesPanel({
             <span className="muted">Source</span>
             <input
               value={src}
-              placeholder="Slack link…"
+              placeholder="Slack or Salesforce link…"
               aria-label="Source link"
               onChange={(e) => setSrc(e.target.value)}
               onBlur={commitSrc}

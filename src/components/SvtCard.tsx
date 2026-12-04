@@ -582,7 +582,7 @@ export default function SvtCard({
             )}
           </div>
           <span className="field-hint">
-            Checked → the post flags that the Scanifly model has no module layout yet and tags Sara Al Najjar
+            Checked → the post flags that the Scanifly model has no module layout yet and tags Sara Al Najjar and Ayman Kutkut
           </span>
         </div>
       </div>

@@ -46,10 +46,11 @@ export const TWO_DAY_LINE = 'Two-day job — schedule two consecutive crew days.
 /**
  * Scanifly (Aboud 2026-12-03). At pre-design a Scanifly model has no module
  * layout yet — the post flags it and tags who adds one. One constant so the
- * tag can be flipped (open question: Sara Al Najjar vs the Solrite design
- * team). Derived, never a PolishKey.
+ * tag can be flipped — Aboud settled the open question at deploy (2026-12-04):
+ * Sara AND Ayman Kutkut, not the @design-solrite group. Derived, never a
+ * PolishKey.
  */
-export const SCANIFLY_TAG = '@Sara Al Najjar';
+export const SCANIFLY_TAG = '@Sara Al Najjar @Ayman Kutkut';
 export const SCANIFLY_LINE = `This project does not have a module layout on their Scanifly model — ${SCANIFLY_TAG}.`;
 
 export const HO_AGREES_LINE = 'The homeowner agrees with the proposed battery location.';

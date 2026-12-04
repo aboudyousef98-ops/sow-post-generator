@@ -257,10 +257,10 @@ describe('wall fit', () => {
 describe('scanifly', () => {
   // Aboud 2026-12-03: a ticked box flags that a pre-design Scanifly model has
   // no module layout yet, and tags who adds one.
-  it('checked prints the fixed missing-layout line, tagging Sara Al Najjar', () => {
+  it('checked prints the fixed missing-layout line, tagging Sara Al Najjar and Ayman Kutkut', () => {
     const text = buildSvtPostText(svtRecord({ svt: { scanifly: true } }));
     expect(text).toContain(
-      '*Scanifly:* This project does not have a module layout on their Scanifly model — @Sara Al Najjar.',
+      '*Scanifly:* This project does not have a module layout on their Scanifly model — @Sara Al Najjar @Ayman Kutkut.',
     );
   });
 
