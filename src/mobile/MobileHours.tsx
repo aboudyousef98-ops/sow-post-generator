@@ -336,20 +336,26 @@ export default function MobileHours({ state, setState, me, myUsername, isAdmin, 
             </button>
           </div>
         </div>
-        <div className="m-segment">
-          <button
-            className={view === 'mine' ? 'on' : ''}
-            onClick={() => {
-              setView('mine');
-              setWho(me);
-            }}
-          >
-            My hours
-          </button>
-          <button className={view === 'team' ? 'on' : ''} onClick={() => setView('team')}>
-            Team
-          </button>
-        </div>
+        {/* Members have no Team view at all (Aboud 2026-12-06): the segment
+            let anyone browse every teammate's totals and drill into their
+            logs. For a member the screen IS their own log, so the whole
+            switch disappears rather than showing a one-button segment. */}
+        {isAdmin && (
+          <div className="m-segment">
+            <button
+              className={view === 'mine' ? 'on' : ''}
+              onClick={() => {
+                setView('mine');
+                setWho(me);
+              }}
+            >
+              My hours
+            </button>
+            <button className={view === 'team' ? 'on' : ''} onClick={() => setView('team')}>
+              Team
+            </button>
+          </div>
+        )}
       </header>
 
       <div className="m-list-scroll m-hours-scroll">

@@ -94,12 +94,27 @@ describe('ExtraWorkTab', () => {
     expect(toasts.length).toBe(1);
   });
 
-  it('member: own row opens the log; another person stays read-only', () => {
+  // Tightened 2026-12-06 (Aboud, after Khaled saw everyone's hours): members
+  // see ONLY their own log — no Team summary row, no other people's rows or
+  // totals, no Copy summary. Before this, the sidebar and payroll summary
+  // were visible to everyone and only the detail log was restricted.
+  it('member: sees only their own row — no Team summary, no other people, no Copy summary', () => {
     const theirs = mkEntry('omar', 'Omar Rajab', '2026-10-05', 2, { id: 'theirs' });
     render(<Harness initial={{ entries: [theirs] }} />);
-    fireEvent.click(screen.getByRole('button', { name: /Omar Rajab/ }));
-    // Still my (empty) log — Omar's entries are not shown as a log table.
     expect(screen.getByText(/Aboud Yousef — log/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Omar Rajab/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Team summary/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Copy summary' })).toBeNull();
+    // Omar's hours leak nowhere — not even as text in the hidden print block.
+    expect(screen.queryByText('Omar Rajab')).toBeNull();
+  });
+
+  it('admin: keeps the full sidebar — Team summary, every person, Copy summary', () => {
+    const theirs = mkEntry('omar', 'Omar Rajab', '2026-10-05', 2, { id: 'theirs' });
+    render(<Harness initial={{ entries: [theirs] }} isAdmin />);
+    expect(screen.getByRole('button', { name: /Team summary/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Omar Rajab/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Copy summary' })).toBeTruthy();
   });
 
   it('admin: opens another person log and deletes with Undo (tombstone, then restore)', () => {
@@ -126,7 +141,7 @@ describe('ExtraWorkTab', () => {
     const a = mkEntry('aboudyousef', 'Aboud Yousef', '2026-10-04', 8); // Sun → weekend
     const b = mkEntry('omar', 'Omar Rajab', '2026-10-05', 2); // Mon → weekday
     const h = mkEntry('omar', 'Omar Rajab', '2026-10-06', 4, { dayTypeOverride: 'holiday' });
-    render(<Harness initial={{ entries: [a, b, h] }} />);
+    render(<Harness initial={{ entries: [a, b, h] }} isAdmin />);
     fireEvent.click(screen.getByRole('button', { name: /Team summary/ }));
     const table = screen.getByRole('table', { name: 'Payroll summary' });
     expect(within(table).getByText('Holiday')).toBeTruthy();

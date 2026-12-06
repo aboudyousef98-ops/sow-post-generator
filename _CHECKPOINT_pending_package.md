@@ -3788,6 +3788,71 @@ Still not deployed — holds for Aboud's "yalla deploy."
 
 ---
 
+## 2026-12-06 — 🔴 P0 fix: Admin area crash + Extra Work member privacy (built, NOT deployed)
+
+**Aboud's report (with screenshot): Admin › Settings/Users shows "Something
+broke while drawing the page — Cannot read properties of undefined (reading
+'length')" on the LIVE site, and Khaled Mattar (member) can see everyone's
+Extra Work.**
+
+### 1. The crash — LIVE P0, broken for every admin since the 12-04 deploy
+
+Root cause (traced in the deployed bundle `index-Dc9Bs6k4.js`, offset matched
+to source): the server's GET `/api/botconfig` answers `{ config, deliveries }`
+— deliveries a SIBLING of config, `publicView()` never includes it — but
+`getBotConfig()` returned `json.config` raw while `BotConfigView` promises
+`deliveries: WebhookDelivery[]`. So `botConfig.deliveries` was always
+`undefined` and `SettingsTab` line ~417 (`botConfig.deliveries.length > 0`)
+threw the moment the fetch resolved, error-boundarying the whole app. Born in
+`f81db8d` (11-29, the delivery-log feature), went live in deploy `6b12071c`
+(12-04). The existing test mocked the TYPE, not the real wire shape, so it
+never caught it.
+
+- `src/lib/api.ts` — new `toBotConfigView()`: merges the sibling `deliveries`
+  (default `[]`) into the view; both `getBotConfig` and `putBotConfig` go
+  through it.
+- `src/components/SettingsTab.tsx` — save keeps the on-screen delivery tail
+  (PUT responses carry none); `?.` belt-and-braces on the render line; test
+  event prepends onto `cfg.deliveries ?? []`.
+- `src/lib/apiBot.test.ts` — 3 new tests pin the REAL server shape (sibling
+  array merged; absent → `[]`; PUT → `[]`). Written first, watched fail.
+
+### 2. Extra Work — members now see ONLY themselves
+
+The shipped design ("sidebar + summary stay visible to all",
+`_CHECKPOINT_extra_work.md`) let any member read every teammate's totals, and
+MOBILE even let them drill into anyone's detail log via the Team segment.
+Aboud: "normal members should not see the extra work for everyone." New rule —
+**member = own log only; admin = everything, unchanged**:
+
+- `src/components/ExtraWorkTab.tsx` — `people` collapses to `[me]` for
+  members; Σ Team-summary row, Copy summary, and the team headline are
+  admin-only (member headline shows their own hours); `isSummary` is
+  admin-gated; the print-only company report filters to the member's own
+  section (it sat in the DOM with EVERYONE's hours — reachable via Ctrl+P /
+  view-source).
+- `src/mobile/MobileHours.tsx` — the My hours / Team segment renders only for
+  admins; a member's screen IS their own log (Copy summary lives inside the
+  team view, so it goes with it).
+- Tests updated to the new rule (the old ones ENCODED the leak):
+  `ExtraWorkTab.test.tsx` member test now asserts no Σ row / no other people /
+  no Copy summary / no leak in the print block, + a new admin-keeps-everything
+  test; `MobileApp.test.tsx` Anas test asserts the Team segment is GONE for a
+  member.
+
+**Gates:** apiBot 10/10, ExtraWorkTab 12/12, MobileApp 9/9. Full suite 119
+files / 2,238 tests — 2,234 passed, same pre-existing `App.roster.test.tsx`
+failures (verified identical on a clean stash of this change) plus the known
+flaky autosave integration test. `tsc --noEmit` clean, eslint clean on all
+changed files.
+
+**Note for Aboud:** the crash is LIVE — every admin who opens Admin ›
+Settings (or lands on it via the remembered sub-tab) gets the crash screen
+until this deploys. Members are unaffected. The Khaled fix rides the same
+deploy.
+
+---
+
 ## ⚠ DEPLOY-TIME GATHER STEP (Aboud 2026-12-03)
 
 Aboud is running a SECOND Claude Code session in parallel ("i will tell u

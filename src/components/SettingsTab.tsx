@@ -111,7 +111,9 @@ export default function SettingsTab({ settings, setSettings, records, setRecords
       // Only send the secret when the admin typed one — blank keeps the stored one.
       if (botSecret) patch.webhookSecret = botSecret;
       const cfg = await putBotConfig(patch);
-      setBotConfig(cfg);
+      // PUT responses carry no deliveries (api.ts fills []) — keep the tail
+      // already on screen instead of blanking it until the next full GET.
+      setBotConfig((prev) => ({ ...cfg, deliveries: cfg.deliveries.length ? cfg.deliveries : (prev?.deliveries ?? []) }));
       setBotEnabled(cfg.enabled);
       setBotUrl(cfg.webhookUrl);
       setBotEvents(cfg.events);
@@ -131,7 +133,7 @@ export default function SettingsTab({ settings, setSettings, records, setRecords
     setBotTesting(true);
     try {
       const delivery = await sendTestWebhook();
-      setBotConfig((cfg) => (cfg ? { ...cfg, deliveries: [delivery, ...cfg.deliveries] } : cfg));
+      setBotConfig((cfg) => (cfg ? { ...cfg, deliveries: [delivery, ...(cfg.deliveries ?? [])] } : cfg));
       toast(delivery.ok ? `Test event delivered — HTTP ${delivery.status}.` : `Test event failed — HTTP ${delivery.status || 'no response'}.`);
     } catch (err) {
       toast((err as { message?: string })?.message || 'Could not send the test event.');
@@ -412,7 +414,10 @@ export default function SettingsTab({ settings, setSettings, records, setRecords
                     {botTesting ? 'Sending…' : 'Send test event'}
                   </button>
                 </div>
-                {botConfig && botConfig.deliveries.length > 0 && (
+                {/* ?. belt-and-braces: a config from an older/other writer may
+                    lack the array even though the type promises it — this line
+                    took the whole Admin area down once (2026-12-06). */}
+                {botConfig && (botConfig.deliveries?.length ?? 0) > 0 && (
                   <div className="sv2-bot-deliveries">
                     <span className="sv2-roster-label">Recent deliveries</span>
                     <ul>

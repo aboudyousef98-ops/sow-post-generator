@@ -398,12 +398,22 @@ export async function revokeApiToken(id: string): Promise<{ record: ApiTokenDisp
   return (await res.json()) as { record: ApiTokenDisplay };
 }
 
+/**
+ * The server keeps deliveries OUTSIDE the config blob: GET answers
+ * { config, deliveries } (botconfig.mts publicView never includes them) and
+ * PUT answers { config } alone. The view type promises a real array, so the
+ * merge has to happen here — returning json.config raw left deliveries
+ * undefined and crashed Admin › Settings on first render (2026-12-06).
+ */
+function toBotConfigView(json: { config?: Omit<BotConfigView, 'deliveries'>; deliveries?: WebhookDelivery[] }): BotConfigView {
+  if (!json.config) throw { status: 502, message: 'Bad botconfig response' } satisfies ApiError;
+  return { ...json.config, deliveries: Array.isArray(json.deliveries) ? json.deliveries : [] };
+}
+
 export async function getBotConfig(): Promise<BotConfigView> {
   const res = await fetch(botConfigPath());
   if (!res.ok) throw { status: res.status, message: `HTTP ${res.status}` } satisfies ApiError;
-  const json = (await res.json()) as { config?: BotConfigView };
-  if (!json.config) throw { status: 502, message: 'Bad botconfig response' } satisfies ApiError;
-  return json.config;
+  return toBotConfigView(await res.json());
 }
 
 /**
@@ -423,9 +433,7 @@ export async function putBotConfig(patch: {
     body: JSON.stringify(patch),
   });
   if (!res.ok) throw { status: res.status, message: `HTTP ${res.status}` } satisfies ApiError;
-  const json = (await res.json()) as { config?: BotConfigView };
-  if (!json.config) throw { status: 502, message: 'Bad botconfig response' } satisfies ApiError;
-  return json.config;
+  return toBotConfigView(await res.json());
 }
 
 /**

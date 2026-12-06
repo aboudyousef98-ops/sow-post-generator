@@ -61,6 +61,39 @@ describe('bot API client', () => {
     expect(cfg.hasSecret).toBe(true);
   });
 
+  // The server sends deliveries as a SIBLING of config ({ config, deliveries }),
+  // never inside it — publicView() does not know about deliveries. The client
+  // view promises `deliveries: WebhookDelivery[]`, so getBotConfig must do the
+  // merge itself. Shipping without it crashed Admin › Settings on 2026-12-04
+  // ("Cannot read properties of undefined (reading 'length')").
+  it('getBotConfig merges the sibling deliveries array into the view', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        config: { enabled: true, webhookUrl: 'u', events: [], hasSecret: true, updatedAt: 'x', updatedBy: 'me' },
+        deliveries: [{ id: 'd1', at: '2026-12-01T00:00:00Z', event: 'test', status: 200, ok: true }],
+      }),
+    );
+    const cfg = await getBotConfig();
+    expect(cfg.deliveries).toHaveLength(1);
+    expect(cfg.deliveries[0].id).toBe('d1');
+  });
+
+  it('getBotConfig falls back to an empty deliveries array when the server omits it', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ config: { enabled: true, webhookUrl: 'u', events: [], hasSecret: true, updatedAt: 'x', updatedBy: 'me' } }),
+    );
+    const cfg = await getBotConfig();
+    expect(cfg.deliveries).toEqual([]);
+  });
+
+  it('putBotConfig also returns a view with a real deliveries array (PUT responses carry none)', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ config: { enabled: true, webhookUrl: 'u', events: [], hasSecret: true, updatedAt: 'x', updatedBy: 'me' } }),
+    );
+    const cfg = await putBotConfig({ enabled: true });
+    expect(cfg.deliveries).toEqual([]);
+  });
+
   it('putBotConfig PUTs the patch and omits webhookSecret when the caller omits it', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse({

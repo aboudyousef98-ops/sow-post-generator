@@ -224,8 +224,10 @@ describe('MobileApp shell', () => {
     );
     render(<Harness who={anas} />);
     fireEvent.click(screen.getByRole('button', { name: /^Hours/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'Team' }));
-    expect(screen.getByText('Anas Yaghmour')).toBeTruthy();
+    // Members lost the Team segment on 2026-12-06 (they were reading the whole
+    // team's hours through it) — their own log must still work roster or not.
+    expect(screen.queryByRole('button', { name: 'Team' })).toBeNull();
+    expect(screen.getByText('My hours')).toBeTruthy();
   });
 
   it('drafts: review blocks Copy for Slack while fields are missing', async () => {

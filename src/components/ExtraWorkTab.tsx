@@ -96,21 +96,26 @@ export default function ExtraWorkTab({
   const summary = useMemo(() => summaryRows(report), [report]);
   const team = summary[summary.length - 1]; // TOTAL row
 
-  // Roster order first, then anyone who appears in this month but left the roster.
+  // Roster order first, then anyone who appears in this month but left the
+  // roster. Members get a one-name list: only admins see other people's hours
+  // anywhere on this screen (Aboud 2026-12-06, after Khaled could read the
+  // whole team's totals — the old rule only restricted the detail logs).
   const people = useMemo(() => {
+    if (!isAdmin) return [me];
     const extra = [...new Set(monthEntries.map((e) => e.person))]
       .filter((p) => !roster.includes(p))
       .sort((a, b) => a.localeCompare(b));
     return [...roster, ...extra];
-  }, [roster, monthEntries]);
+  }, [roster, monthEntries, isAdmin, me]);
 
   const statsFor = (person: string) => personStats(monthEntries.filter((e) => e.person === person));
   const maxTotal = Math.max(1, ...people.map((p) => statsFor(p).total));
 
-  const isSummary = sel === null;
+  // Only admins have a summary view at all — for a member sel is always me.
+  const isSummary = isAdmin && sel === null;
   const curStats = isSummary
     ? { total: team.total, weekday: team.weekday, weekend: team.weekend, holiday: team.holiday, days: team.days }
-    : statsFor(sel);
+    : statsFor(sel ?? me);
 
   const selEntries = useMemo(
     () => monthEntries.filter((e) => e.person === sel).sort((a, b) => b.dateIso.localeCompare(a.dateIso)),
@@ -267,7 +272,9 @@ export default function ExtraWorkTab({
       <div className="ew-head">
         <h1>Extra Work</h1>
         <span className="ew-headline">
-          {monthLabelLong(month)} · {team.total} extra hours across {people.length} people
+          {isAdmin
+            ? `${monthLabelLong(month)} · ${team.total} extra hours across ${people.length} people`
+            : `${monthLabelLong(month)} · ${statsFor(me).total} extra hours on your log`}
         </span>
         <span className="ew-spacer" />
         <div className="ew-month-switch">
@@ -279,9 +286,11 @@ export default function ExtraWorkTab({
             ›
           </button>
         </div>
-        <button className="ew-btn-ghost" onClick={() => void copySummary()}>
-          Copy summary
-        </button>
+        {isAdmin && (
+          <button className="ew-btn-ghost" onClick={() => void copySummary()}>
+            Copy summary
+          </button>
+        )}
         <button className="ew-btn-orange" onClick={startAdd}>
           + Log hours
         </button>
@@ -289,22 +298,24 @@ export default function ExtraWorkTab({
 
       <div className="ew-grid">
         <aside className="ew-side">
-          <button
-            className={`ew-side-row ew-side-all ${isSummary ? 'selected' : ''}`}
-            onClick={() => {
-              setSel(null);
-              setAddOpen(false);
-            }}
-          >
-            <span className="ew-avatar ew-avatar-sum">Σ</span>
-            <span className="ew-side-main">
-              <span className="ew-side-name">Team summary</span>
-              <span className="ew-side-sub">
-                {people.length} people · {team.days} days logged
+          {isAdmin && (
+            <button
+              className={`ew-side-row ew-side-all ${isSummary ? 'selected' : ''}`}
+              onClick={() => {
+                setSel(null);
+                setAddOpen(false);
+              }}
+            >
+              <span className="ew-avatar ew-avatar-sum">Σ</span>
+              <span className="ew-side-main">
+                <span className="ew-side-name">Team summary</span>
+                <span className="ew-side-sub">
+                  {people.length} people · {team.days} days logged
+                </span>
               </span>
-            </span>
-            <span className="ew-side-total">{team.total} h</span>
-          </button>
+              <span className="ew-side-total">{team.total} h</span>
+            </button>
+          )}
           {people.map((name) => {
             const s = statsFor(name);
             const selected = sel === name;
@@ -573,10 +584,13 @@ export default function ExtraWorkTab({
         </div>
       </div>
 
-      {/* Print-only company report — what "PDF" renders via the browser's print-to-PDF. */}
+      {/* Print-only company report — what "PDF" renders via the browser's
+          print-to-PDF. Members get only their own section: this block is in
+          the DOM even when hidden, so an unfiltered map would hand a member
+          the whole team's hours via Ctrl+P or view-source. */}
       <div className="ew-print">
         <h1>{reportFileName(month)}</h1>
-        {report.persons.map((p) => (
+        {report.persons.filter((p) => isAdmin || p.person === me).map((p) => (
           <section key={p.person} className="ew-print-person">
             <h2>{p.person}</h2>
             <table>
