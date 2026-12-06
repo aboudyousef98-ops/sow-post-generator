@@ -123,8 +123,8 @@ issued before `sessionsValidAfter`, legacy-hash login upgrades to scrypt exactly
 scrypt login after upgrade, missing `SESSION_SECRET` ⇒ 503 (never open), cookie
 attributes, duplicate/replayed login, `OPTIONS` preflight with credentials.
 
-## 8. Decisions needed from Aboud (defaults in bold)
-1. Session length: **30 days sliding** / 7 days / never.
-2. First sign-in needs internet (offline-first-login dropped): **accept** / keep an offline path.
-3. Members may change their **own** password in-app: **yes, requires the current password**.
-4. `health` stays reachable with token+Origin (deploy gate uses it): **yes**.
+## 8. Decisions — ANSWERED 2026-12-06 by Aboud
+1. Session length: **30 days, renewed while in use** (sliding). ✔
+2. First sign-in on a new browser needs internet; already-signed-in browsers keep working offline. **Accepted.** ✔
+3. Members may NOT change their own password in-app; **only admins reset passwords** (Admin → Users). ✔ (overrides the earlier default — Phase B must not add a self-service change screen.)
+4. `/health` stays reachable with token + Origin (it reports only store name and build context). ✔
