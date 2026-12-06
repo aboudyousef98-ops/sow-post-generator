@@ -11,6 +11,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import handler from '../pollsync.mts';
+import { sessionCookie, testUsers, useTestSessionEnv } from './testSession';
 
 class FakeStore {
   data = new Map<string, unknown>();
@@ -18,6 +19,9 @@ class FakeStore {
   seed(key: string, value: unknown, etag: string) {
     this.data.set(key, value);
     this.etags.set(key, etag);
+  }
+  async get(key: string) {
+    return this.data.has(key) ? this.data.get(key) : null;
   }
   async getMetadata(key: string) {
     return this.data.has(key) ? { etag: this.etags.get(key), metadata: {} } : null;
@@ -28,13 +32,14 @@ class FakeStore {
 }
 
 const store = new FakeStore();
-vi.mock('./store', () => ({ getSowpostStore: () => store }));
+vi.mock('./store', () => ({ getSowpostStore: () => store, getSowpostStoreStrong: () => store }));
 
 const SITE = 'https://sow-post-generator.netlify.app';
 
 function poll(body: unknown, init?: { origin?: string | null; method?: string }) {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (init?.origin !== null) headers.origin = init?.origin ?? SITE;
+  headers.cookie = sessionCookie();
   return handler(
     new Request(`${SITE}/api/tok/pollsync`, {
       method: init?.method ?? 'POST',
@@ -60,6 +65,8 @@ const RECORDS = [{ id: 'r1', updatedAt: '2026-12-01T00:00:00.000Z' }];
 beforeEach(() => {
   store.data.clear();
   store.etags.clear();
+  store.data.set('users', testUsers());
+  useTestSessionEnv();
   process.env.ALLOWED_ORIGINS = SITE;
   process.env.API_PATH_TOKEN = 'tok';
 });

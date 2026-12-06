@@ -1,80 +1,134 @@
-// GET/PUT /api/<token>/users — Phase 9 shared team login roster.
-// Same storage + merge contract as records.mts: Netlify Blobs (store
-// "sowpost", key "users"), merge by username with newer updatedAt winning,
-// tombstones (deletedAt) for removals, etag compare-and-swap on write.
+// /api/<token>/users — the shared team roster (PLAN_server_login.md §3.3, Phase B).
 //
-// An empty store is seeded with the admin account so the very first visit to a
-// fresh deployment can log in. Only the salted hash lives here — the hash
-// algorithm is mirrored in src/lib/auth.ts (a test pins the two together).
+// GET   any signed-in member → the roster WITHOUT password material.
+// PUT   admin → metadata-only merge (display name, email, role, archive).
+//       Credentials are never accepted from the browser; the stored ones are kept.
+// POST  admin → { action:'create', … } or { action:'setPassword', … }.
+//       Passwords are hashed here (scrypt) and never stored in plain text.
+//
+// Every write is a compare-and-swap on the `users` blob, as before.
 
 import { z } from 'zod';
-import { guardRequest, jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
-import { getSowpostStore } from './lib/store';
+import { guardSession } from './lib/sessionGuard';
+import { jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
+import { hashPassword, MAX_PASSWORD_LENGTH } from './lib/password';
+import { applyRosterPut, createUser, publicUser, setUserPassword, MIN_PASSWORD_LENGTH } from './lib/users';
+import type { StoredUser } from './lib/sessionGuard';
+import { getSowpostStoreStrong } from './lib/store';
 
-const UserSchema = z.object({ username: z.string().min(1), updatedAt: z.string().min(1) }).loose();
-const PutSchema = z.object({ users: z.array(UserSchema).max(1000) }).strict();
+const RosterUser = z
+  .object({
+    username: z.string().min(1).max(64),
+    displayName: z.string().min(1).max(120),
+    role: z.enum(['admin', 'member']),
+    email: z.string().max(254).optional(),
+    deletedAt: z.string().max(64).optional(),
+    updatedAt: z.string().min(1).max(64),
+  })
+  .loose();
+const PutSchema = z.object({ users: z.array(RosterUser).max(1000) }).strict();
 
-type AnyUser = z.infer<typeof UserSchema>;
+const PasswordField = z.string().min(MIN_PASSWORD_LENGTH).max(MAX_PASSWORD_LENGTH);
+const CreateSchema = z
+  .object({
+    action: z.literal('create'),
+    username: z.string().min(1).max(64),
+    displayName: z.string().min(1).max(120),
+    role: z.enum(['admin', 'member']),
+    email: z.string().max(254).optional(),
+    password: PasswordField,
+  })
+  .strict();
+const SetPasswordSchema = z
+  .object({
+    action: z.literal('setPassword'),
+    username: z.string().min(1).max(64),
+    password: PasswordField,
+  })
+  .strict();
+const PostSchema = z.discriminatedUnion('action', [CreateSchema, SetPasswordSchema]);
 
-const SEED_ADMIN: Record<string, unknown> = {
-  username: 'aboudyousef',
-  displayName: 'Aboud Yousef',
-  role: 'admin',
-  salt: 'fb23fe231a475e9f607a4e88',
-  passHash: '71177710bdcead8830900a1c4cb34e3d40f16927e1872e11c11785a40352a5bb',
-  createdAt: '2026-10-02T00:00:00.000Z',
-  updatedAt: '2026-10-02T00:00:00.000Z',
-  schemaVersion: 1,
-};
+type Store = ReturnType<typeof getSowpostStoreStrong>;
 
-function merge(current: AnyUser[], incoming: AnyUser[]): AnyUser[] {
-  const byName = new Map(current.map((u) => [u.username, u]));
-  for (const user of incoming) {
-    const existing = byName.get(user.username);
-    if (!existing || user.updatedAt > existing.updatedAt) byName.set(user.username, user);
+async function readRoster(store: Store): Promise<{ data: StoredUser[]; etag?: string } | null> {
+  const got = (await store.getWithMetadata('users', { type: 'json' })) as
+    | { data: StoredUser[] | null; etag?: string }
+    | null;
+  return got ? { data: got.data ?? [], etag: got.etag } : null;
+}
+
+/** Read-modify-write with compare-and-swap. `apply` returns the value to answer with, or an error. */
+async function casUsers<T>(
+  store: Store,
+  apply: (current: StoredUser[]) => { ok: true; users: StoredUser[]; value: T } | { ok: false; status: number; error: string },
+): Promise<{ ok: true; value: T } | { ok: false; status: number; error: string }> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const existing = await readRoster(store);
+    const result = apply(existing?.data ?? []);
+    if (!result.ok) return result;
+    const cond = existing ? (existing.etag ? { onlyIfMatch: existing.etag } : {}) : { onlyIfNew: true };
+    const res = await store.setJSON('users', result.users, cond);
+    if (res.modified || (existing && !existing.etag)) return { ok: true, value: result.value };
   }
-  return [...byName.values()];
+  return { ok: false, status: 503, error: 'conflict, retry' };
 }
 
 export default async (req: Request): Promise<Response> => {
   const cfg = readGuardConfig(process.env);
-  const guard = guardRequest(cfg, req);
-  if (!guard.ok) return jsonResponse(guard.status ?? 403, { error: 'forbidden' }, guard.corsOrigin);
+  const guard = await guardSession(cfg, req);
+  if (!guard.ok) return jsonResponse(guard.status, { error: guard.error }, guard.corsOrigin);
   const cors = guard.corsOrigin;
-
-  const store = getSowpostStore();
+  const store = getSowpostStoreStrong();
 
   if (req.method === 'GET') {
-    let users = ((await store.get('users', { type: 'json' })) as AnyUser[] | null) ?? [];
-    if (users.length === 0) {
-      users = [SEED_ADMIN as unknown as AnyUser];
-      // Best-effort seed; onlyIfNew so two concurrent first visits cannot race.
-      await store.setJSON('users', users, { onlyIfNew: true });
-    }
-    return jsonResponse(200, { users }, cors);
+    const roster = (await readRoster(store))?.data ?? [];
+    return jsonResponse(200, { users: roster.map(publicUser) }, cors);
   }
+
+  if (guard.user.role !== 'admin') return jsonResponse(403, { error: 'admin only' }, cors);
 
   if (req.method === 'PUT') {
     const body = await readJsonBody(req);
     if (body === 'too-large') return jsonResponse(413, { error: 'payload too large' }, cors);
     const parsed = PutSchema.safeParse(body);
     if (!parsed.success) return jsonResponse(400, { error: 'bad payload' }, cors);
+    const now = new Date().toISOString();
+    const out = await casUsers(store, (current) => {
+      const r = applyRosterPut(current, parsed.data.users, guard.user.username, now);
+      return r.ok ? { ok: true, users: r.users, value: r.users } : { ok: false, status: r.status, error: r.error };
+    });
+    if (!out.ok) return jsonResponse(out.status, { error: out.error }, cors);
+    console.log(JSON.stringify({ at: now, endpoint: 'users', op: 'roster-put', by: guard.user.username, n: parsed.data.users.length }));
+    return jsonResponse(200, { users: out.value.map(publicUser) }, cors);
+  }
 
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const existing = (await store.getWithMetadata('users', { type: 'json' })) as
-        | { data: AnyUser[] | null; etag?: string }
-        | null;
-      const merged = merge(existing?.data ?? [], parsed.data.users);
-      const cond = existing ? (existing.etag ? { onlyIfMatch: existing.etag } : {}) : { onlyIfNew: true };
-      const res = await store.setJSON('users', merged, cond);
-      if (res.modified || (existing && !existing.etag)) {
-        console.log(
-          JSON.stringify({ at: new Date().toISOString(), endpoint: 'users', put: parsed.data.users.length, total: merged.length, attempt }),
-        );
-        return jsonResponse(200, { users: merged }, cors);
-      }
-    }
-    return jsonResponse(503, { error: 'conflict, retry' }, cors);
+  if (req.method === 'POST') {
+    const body = await readJsonBody(req);
+    if (body === 'too-large') return jsonResponse(413, { error: 'payload too large' }, cors);
+    const parsed = PostSchema.safeParse(body);
+    if (!parsed.success) return jsonResponse(400, { error: 'bad payload' }, cors);
+    const input = parsed.data;
+    const now = new Date().toISOString();
+    const pw = await hashPassword(input.password);
+
+    const out =
+      input.action === 'create'
+        ? await casUsers(store, (current) => {
+            const r = createUser(
+              current,
+              { username: input.username, displayName: input.displayName, role: input.role, email: input.email, pw },
+              now,
+            );
+            return r.ok ? { ok: true, users: r.users, value: r.value } : { ok: false, status: r.status, error: r.error };
+          })
+        : await casUsers(store, (current) => {
+            const r = setUserPassword(current, input.username, pw, now);
+            return r.ok ? { ok: true, users: r.users, value: r.value } : { ok: false, status: r.status, error: r.error };
+          });
+
+    if (!out.ok) return jsonResponse(out.status, { error: out.error }, cors);
+    console.log(JSON.stringify({ at: now, endpoint: 'users', op: input.action, by: guard.user.username, username: input.username }));
+    return jsonResponse(200, { user: publicUser(out.value as StoredUser) }, cors);
   }
 
   return jsonResponse(405, { error: 'method not allowed' }, cors);

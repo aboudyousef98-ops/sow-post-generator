@@ -1,28 +1,28 @@
-// Phase 9 — Admin › Users. Add/remove team members, reset passwords, change
-// your own. Lives inside the admin-only Admin tab; the roster syncs through
-// /api/users exactly like records do, so a user added here can sign in on any
+// Phase 9 — Admin › Users. Add/remove team members and reset passwords. Lives
+// inside the admin-only Admin tab. Passwords are set on the server (only admins
+// can); members cannot change their own in-app (PLAN_server_login.md §8, decision 3).
+// The roster syncs through /api/users, so a user added here can sign in on any
 // machine a few seconds later.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  createTeamUser,
   fetchSharedUsers,
   generateApiToken,
   listApiTokens,
   putSharedUsers,
   revokeApiToken,
+  setTeamUserPassword,
+  type ApiError,
   type ApiTokenDisplay,
 } from '../lib/api';
 import {
   activeUsers,
   findUser,
-  hashPassword,
   isLastAdmin,
   looksLikeEmail,
-  makeUser,
-  newSalt,
   normalizeEmail,
   saveCachedUsers,
-  verifyPassword,
 } from '../lib/auth';
 import type { Session, TeamUser, UserRole } from '../types';
 import { Bone, SkeletonStatus } from './Skeleton';
@@ -125,10 +125,6 @@ export default function UsersTab({ session, toast }: Props) {
   const [resetValue, setResetValue] = useState('');
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
 
-  // Change-my-password form.
-  const [curPw, setCurPw] = useState('');
-  const [newPw, setNewPw] = useState('');
-
   // Bot API tokens (admin-only, item 14). The full secret is only ever held in
   // `newToken` — shown once in the modal, then dropped. Never logged.
   const isAdmin = session.role === 'admin';
@@ -223,14 +219,34 @@ export default function UsersTab({ session, toast }: Props) {
       toast(`"${handle}" is already taken.`);
       return;
     }
-    const user = await makeUser(handle, newDisplay, newRole, newPassword, newEmail);
-    push([...roster.filter((u) => u.username !== handle), user]);
-    setNewUsername('');
-    setNewDisplay('');
-    setNewPassword('');
-    setNewEmail('');
-    setNewRole('member');
-    toast(`Added ${user.displayName}.`);
+    // The server hashes the password; the browser sends it once and keeps nothing.
+    try {
+      const user = await createTeamUser({
+        username: handle,
+        displayName: newDisplay.trim(),
+        role: newRole,
+        email: normalizeEmail(newEmail),
+        password: newPassword,
+      });
+      const next = [...roster.filter((u) => u.username !== user.username), user];
+      setRoster(next);
+      saveCachedUsers(next);
+      setNewUsername('');
+      setNewDisplay('');
+      setNewPassword('');
+      setNewEmail('');
+      setNewRole('member');
+      toast(`Added ${user.displayName}.`);
+    } catch (err) {
+      const e = err as ApiError;
+      toast(
+        e.status === 409
+          ? `"${handle}" is already taken.`
+          : e.message && e.status
+            ? `Could not add the user: ${e.message}`
+            : 'Could not add the user — check the connection and try again.',
+      );
+    }
   };
 
   /** Save an inline account edit: display name + email (Aboud 2026-11-15). */
@@ -264,13 +280,17 @@ export default function UsersTab({ session, toast }: Props) {
       toast('Password must be at least 4 characters.');
       return;
     }
-    const salt = newSalt();
-    const passHash = await hashPassword(resetValue, salt);
-    const now = new Date().toISOString();
-    push(roster.map((u) => (u.username === username ? { ...u, salt, passHash, updatedAt: now } : u)));
-    setResetFor(null);
-    setResetValue('');
-    toast(`Password reset for ${username}.`);
+    try {
+      // Server-side: replaces the credential and ends that person's sessions,
+      // so they sign in again with the new password.
+      await setTeamUserPassword(username, resetValue);
+      setResetFor(null);
+      setResetValue('');
+      toast(`Password reset for ${username}. They will need to sign in again.`);
+    } catch (err) {
+      const e = err as ApiError;
+      toast(e.status ? `Could not reset the password: ${e.message}` : 'Could not reach the server — the password was not changed.');
+    }
   };
 
   const removeUser = (username: string) => {
@@ -299,27 +319,6 @@ export default function UsersTab({ session, toast }: Props) {
         u.username === username ? { ...u, role: u.role === 'admin' ? 'member' : 'admin', updatedAt: now } : u,
       ),
     );
-  };
-
-  const changeMyPassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const me = findUser(roster, session.username);
-    if (!me) return;
-    if (!(await verifyPassword(me, curPw))) {
-      toast('Current password is wrong.');
-      return;
-    }
-    if (newPw.length < 4) {
-      toast('New password must be at least 4 characters.');
-      return;
-    }
-    const salt = newSalt();
-    const passHash = await hashPassword(newPw, salt);
-    const now = new Date().toISOString();
-    push(roster.map((u) => (u.username === me.username ? { ...u, salt, passHash, updatedAt: now } : u)));
-    setCurPw('');
-    setNewPw('');
-    toast('Your password has been changed.');
   };
 
   const team = activeUsers(roster).sort((a, b) => a.username.localeCompare(b.username));
@@ -576,23 +575,6 @@ export default function UsersTab({ session, toast }: Props) {
           </label>
           <button className="btn primary" type="submit" disabled={!newUsername.trim() || !newDisplay.trim() || !newPassword}>
             Add user
-          </button>
-        </form>
-      </div>
-
-      <div className="card">
-        <h3>Change my password</h3>
-        <form className="users-add" onSubmit={(e) => void changeMyPassword(e)}>
-          <label>
-            Current password
-            <input type="password" value={curPw} autoComplete="current-password" onChange={(e) => setCurPw(e.target.value)} />
-          </label>
-          <label>
-            New password
-            <input type="password" value={newPw} autoComplete="new-password" onChange={(e) => setNewPw(e.target.value)} />
-          </label>
-          <button className="btn secondary" type="submit" disabled={!curPw || !newPw}>
-            Change password
           </button>
         </form>
       </div>

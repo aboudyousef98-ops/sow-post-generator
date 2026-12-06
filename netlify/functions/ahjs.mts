@@ -12,7 +12,8 @@
 import { z } from 'zod';
 import { mergeAhjs } from '../../src/lib/ahj';
 import type { Ahj } from '../../src/types';
-import { guardRequest, jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
+import { jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
+import { guardSession } from './lib/sessionGuard';
 import { getSowpostStore } from './lib/store';
 
 // Loose on purpose (same rationale as records.mts): the client owns the full
@@ -25,8 +26,8 @@ const PutSchema = z.object({ ahjs: z.array(AhjSchema).max(2000) }).strict();
 
 export default async (req: Request): Promise<Response> => {
   const cfg = readGuardConfig(process.env);
-  const guard = guardRequest(cfg, req);
-  if (!guard.ok) return jsonResponse(guard.status ?? 403, { error: 'forbidden' }, guard.corsOrigin);
+  const guard = await guardSession(cfg, req);
+  if (!guard.ok) return jsonResponse(guard.status, { error: guard.error }, guard.corsOrigin);
   const cors = guard.corsOrigin;
 
   const store = getSowpostStore();

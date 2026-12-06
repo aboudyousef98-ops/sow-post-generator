@@ -6,56 +6,23 @@ import {
   clearSession,
   extraWorkRoster,
   findUser,
-  hashPassword,
   isLastAdmin,
   loadCachedUsers,
   loadSession,
   looksLikeEmail,
-  makeUser,
   normalizeEmail,
   mergeUsers,
-  newSalt,
   reconcileSession,
   saveCachedUsers,
   saveSession,
-  verifyPassword,
+  toPublicUser,
 } from './auth';
-
-describe('password hashing', () => {
-  it('same password + salt → same hash; different salt → different hash', async () => {
-    const a = await hashPassword('secret', 'salt1');
-    expect(a).toBe(await hashPassword('secret', 'salt1'));
-    expect(a).not.toBe(await hashPassword('secret', 'salt2'));
-    expect(a).toMatch(/^[0-9a-f]{64}$/);
-  });
-
-  it('matches the seeded admin constant in users.mts', async () => {
-    // If this fails, the seed in netlify/functions/users.mts and auth.ts have
-    // drifted apart and the admin cannot log in on a fresh store.
-    expect(await hashPassword('Dynamic+951', 'fb23fe231a475e9f607a4e88')).toBe(
-      '71177710bdcead8830900a1c4cb34e3d40f16927e1872e11c11785a40352a5bb',
-    );
-  });
-
-  it('verifyPassword accepts the right password and rejects the wrong one', async () => {
-    const user = await makeUser('Omar', 'Omar Rajab', 'member', 'pw-123');
-    expect(user.username).toBe('omar'); // lowercased handle
-    expect(await verifyPassword(user, 'pw-123')).toBe(true);
-    expect(await verifyPassword(user, 'pw-124')).toBe(false);
-  });
-
-  it('salts are random per call', () => {
-    expect(newSalt()).not.toBe(newSalt());
-  });
-});
 
 function user(username: string, over: Partial<TeamUser> = {}): TeamUser {
   return {
     username,
     displayName: username,
     role: 'member',
-    salt: 's',
-    passHash: 'h',
     createdAt: '2026-10-01T00:00:00.000Z',
     updatedAt: '2026-10-01T00:00:00.000Z',
     schemaVersion: 1,
@@ -283,16 +250,48 @@ describe('the normalised session is written back, not just re-derived', () => {
 
 // ---- Account email (Aboud 2026-11-15 — contact info only) -------------------
 
-describe('account email', () => {
-  it('makeUser stores a normalised email when given one, and none otherwise', async () => {
-    const withEmail = await makeUser('khaled', 'Khaled Mattar', 'member', 'pw1234', '  KMattar@Dynamicecohome.com ');
-    expect(withEmail.email).toBe('kmattar@dynamicecohome.com');
-    const without = await makeUser('khaled2', 'Khaled Mattar', 'member', 'pw1234');
-    expect(without.email).toBeUndefined();
-    const blank = await makeUser('khaled3', 'Khaled Mattar', 'member', 'pw1234', '   ');
-    expect(blank.email).toBeUndefined();
+// ---- Credentials never live in the browser (server-verified login) ----------
+
+describe('no credential material in the browser', () => {
+  beforeEach(() => localStorage.clear());
+
+  it('saveCachedUsers strips every password-related field before it is written', () => {
+    const leaky = {
+      ...user('omar', { displayName: 'Omar Rajab' }),
+      salt: 'old-salt',
+      passHash: 'old-hash',
+      pw: 'scrypt$N=16384,r=8,p=1$aa$bb',
+      sessionsValidAfter: '2026-12-01T00:00:00.000Z',
+    } as TeamUser;
+    saveCachedUsers([leaky]);
+    const raw = localStorage.getItem('sowpost.users') ?? '';
+    expect(raw).not.toContain('old-salt');
+    expect(raw).not.toContain('old-hash');
+    expect(raw).not.toContain('scrypt$');
+    expect(raw).not.toContain('sessionsValidAfter');
+    expect(JSON.parse(raw)[0].displayName).toBe('Omar Rajab');
   });
 
+  it('a cache written by the previous build is cleaned on the first read', () => {
+    localStorage.setItem(
+      'sowpost.users',
+      JSON.stringify([{ ...user('omar'), salt: 'old-salt', passHash: 'old-hash' }]),
+    );
+    const [u] = loadCachedUsers();
+    expect(u.username).toBe('omar');
+    expect(JSON.stringify(u)).not.toContain('old-hash');
+    expect(JSON.stringify(u)).not.toContain('old-salt');
+  });
+
+  it('toPublicUser keeps the contact fields and the archive marker, and nothing else', () => {
+    const out = toPublicUser({ ...user('khaled', { email: 'k@x.co', deletedAt: '2026-11-01T00:00:00.000Z' }), pw: 'x' } as TeamUser);
+    expect(out.email).toBe('k@x.co');
+    expect(out.deletedAt).toBe('2026-11-01T00:00:00.000Z');
+    expect(out).not.toHaveProperty('pw');
+  });
+});
+
+describe('account email', () => {
   it('normalizeEmail trims, lowercases, and drops empties', () => {
     expect(normalizeEmail(' A@B.co ')).toBe('a@b.co');
     expect(normalizeEmail('')).toBeUndefined();

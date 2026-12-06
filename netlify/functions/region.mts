@@ -3,7 +3,8 @@
 // a call is ~100 tokens (fractions of a cent).
 
 import { z } from 'zod';
-import { guardRequest, jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
+import { jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
+import { guardSession } from './lib/sessionGuard';
 import { callOpenAiJson, OpenAiError } from './lib/openai';
 
 const RequestSchema = z.object({ location: z.string().min(2).max(300) }).strict();
@@ -23,8 +24,8 @@ const JSON_SCHEMA = {
 export default async (req: Request): Promise<Response> => {
   const started = Date.now();
   const cfg = readGuardConfig(process.env);
-  const guard = guardRequest(cfg, req);
-  if (!guard.ok) return jsonResponse(guard.status ?? 403, { error: 'forbidden' }, guard.corsOrigin);
+  const guard = await guardSession(cfg, req);
+  if (!guard.ok) return jsonResponse(guard.status, { error: guard.error }, guard.corsOrigin);
   const cors = guard.corsOrigin;
   if (req.method !== 'POST') return jsonResponse(405, { error: 'method not allowed' }, cors);
 

@@ -8,6 +8,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import handler from '../board.mts';
+import { sessionCookie, testUsers, useTestSessionEnv } from './testSession';
 
 class FakeStore {
   data = new Map<string, unknown>();
@@ -24,7 +25,7 @@ class FakeStore {
 }
 
 const store = new FakeStore();
-vi.mock('./store', () => ({ getSowpostStore: () => store }));
+vi.mock('./store', () => ({ getSowpostStore: () => store, getSowpostStoreStrong: () => store }));
 
 const sendWebhookMock = vi.fn();
 vi.mock('./webhook', () => ({ sendWebhook: (...args: unknown[]) => sendWebhookMock(...args) }));
@@ -35,7 +36,7 @@ function put(body: unknown) {
   return handler(
     new Request(`${SITE}/api/tok/board`, {
       method: 'PUT',
-      headers: { origin: SITE, 'Content-Type': 'application/json' },
+      headers: { origin: SITE, 'Content-Type': 'application/json', cookie: sessionCookie() },
       body: JSON.stringify(body),
     }),
   );
@@ -50,6 +51,8 @@ function board(activity: unknown[] = [], projects = [project]) {
 
 beforeEach(() => {
   store.data.clear();
+  store.data.set('users', testUsers());
+  useTestSessionEnv();
   sendWebhookMock.mockReset();
   process.env.ALLOWED_ORIGINS = SITE;
   process.env.API_PATH_TOKEN = 'tok';

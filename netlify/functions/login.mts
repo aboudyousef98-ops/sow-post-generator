@@ -17,6 +17,7 @@ import { type Attempts, clearFailures, isLocked, normaliseKey, prune, recordFail
 import { MAX_PASSWORD_LENGTH, burnDummyVerification, hashPassword, verifyPasswordFields } from './lib/password';
 import { buildSessionCookie, isSecureRequest, sessionSecretOk, signSession } from './lib/session';
 import { type StoredUser, findActiveUser, toSessionUser, withCookies } from './lib/sessionGuard';
+import { seedAdmin } from './lib/users';
 import { getSowpostStoreStrong } from './lib/store';
 
 const BodySchema = z
@@ -98,7 +99,16 @@ export default async (req: Request): Promise<Response> => {
     return res;
   }
 
-  const users = ((await store.get('users', { type: 'json' })) as StoredUser[] | null) ?? [];
+  let users = ((await store.get('users', { type: 'json' })) as StoredUser[] | null) ?? [];
+  if (users.length === 0) {
+    // Fresh deployment: create the first admin. onlyIfNew, so two first logins cannot race.
+    users = [seedAdmin()];
+    try {
+      await store.setJSON('users', users, { onlyIfNew: true });
+    } catch {
+      users = ((await store.get('users', { type: 'json' })) as StoredUser[] | null) ?? users;
+    }
+  }
   const user = findActiveUser(users, username);
 
   let verified: Awaited<ReturnType<typeof verifyPasswordFields>> = { ok: false };

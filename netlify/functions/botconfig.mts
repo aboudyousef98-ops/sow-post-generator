@@ -7,7 +7,8 @@
 // token). A PUT that omits `webhookSecret` keeps the stored one; `''` clears it.
 
 import { z } from 'zod';
-import { guardRequest, jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
+import { jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
+import { guardSession } from './lib/sessionGuard';
 import { getSowpostStoreStrong } from './lib/store';
 import { getDeliveries, sendTestWebhook } from './lib/webhook';
 
@@ -50,8 +51,8 @@ function publicView(c: BotConfig) {
 
 export default async (req: Request): Promise<Response> => {
   const cfg = readGuardConfig(process.env);
-  const guard = guardRequest(cfg, req);
-  if (!guard.ok) return jsonResponse(guard.status ?? 403, { error: 'forbidden' }, guard.corsOrigin);
+  const guard = await guardSession(cfg, req, { admin: true });
+  if (!guard.ok) return jsonResponse(guard.status, { error: guard.error }, guard.corsOrigin);
   const cors = guard.corsOrigin;
   const store = getSowpostStoreStrong();
 

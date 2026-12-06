@@ -2190,6 +2190,15 @@ table.list tr.row:hover {
   padding: 20px;
 }
 
+/* Mid-session sign-in (session ended while the app stays open): a scrim over
+   the live app, so nothing unsaved is unmounted. */
+.login-screen.login-screen-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgba(15, 23, 42, 0.55);
+}
+
 .login-card {
   width: 340px;
   display: flex;

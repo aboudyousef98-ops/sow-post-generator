@@ -1,31 +1,23 @@
-// Phase 9 login screen. Shown by AuthGate (main.tsx) until a session exists.
-// Checks the shared roster fetched from /api/users; falls back to the cached
-// copy in localStorage when Netlify is unreachable, so a laptop that has
-// logged in before still works offline.
+// Sign-in screen. Shown by AuthGate (main.tsx) when there is no session, and
+// as an overlay over the app when the server says the session has ended.
+//
+// The password is checked ON THE SERVER (POST login). The browser never sees a
+// hash and never holds the roster just to compare names. A browser that is
+// already signed in keeps working offline — that is handled in AuthGate, not here.
 
 import { useEffect, useRef, useState } from 'react';
-import { fetchSharedUsers } from '../lib/api';
-import { findUser, loadCachedUsers, saveCachedUsers, verifyPassword } from '../lib/auth';
-import type { Session, TeamUser } from '../types';
+import { login, type ApiError } from '../lib/api';
+import type { Session } from '../types';
 
-export default function Login({ onLogin }: { onLogin: (session: Session) => void }) {
+export default function Login({ onLogin, overlay = false }: { onLogin: (session: Session) => void; overlay?: boolean }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [roster, setRoster] = useState<TeamUser[]>(() => loadCachedUsers());
-  const [rosterState, setRosterState] = useState<'loading' | 'online' | 'offline'>('loading');
   const userRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     userRef.current?.focus();
-    fetchSharedUsers()
-      .then((users) => {
-        setRoster(users);
-        saveCachedUsers(users);
-        setRosterState('online');
-      })
-      .catch(() => setRosterState('offline'));
   }, []);
 
   const submit = async (e: React.FormEvent) => {
@@ -34,35 +26,22 @@ export default function Login({ onLogin }: { onLogin: (session: Session) => void
     setBusy(true);
     setError(null);
     try {
-      // A fast submit can beat the roster fetch; never fail on a list we
-      // simply haven't received yet — fetch it now and decide on the result.
-      let users = roster;
-      if (users.length === 0) {
-        users = await fetchSharedUsers().catch(() => roster);
-        if (users.length > 0) {
-          setRoster(users);
-          saveCachedUsers(users);
-          setRosterState('online');
-        }
-      }
-      const user = findUser(users, username);
-      if (!user || !(await verifyPassword(user, password))) {
-        // One message for both cases, on purpose — do not confirm which usernames exist.
-        setError('Wrong username or password.');
-        return;
-      }
-      onLogin({ username: user.username, displayName: user.displayName, role: user.role });
+      const s = await login(username.trim(), password);
+      setPassword('');
+      onLogin({ username: s.username, displayName: s.displayName, role: s.role });
+    } catch (err) {
+      setError(explain(err as ApiError));
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <div className="login-screen">
+    <div className={overlay ? 'login-screen login-screen-overlay' : 'login-screen'} role={overlay ? 'dialog' : undefined} aria-label={overlay ? 'Sign in again' : undefined}>
       <form className="card login-card" onSubmit={submit}>
         <img src="/dyn-logo.png" alt="Dynamic EcoHome" />
         <h2>SOW Operational Tool</h2>
-        <p className="login-sub">Sign in to continue</p>
+        <p className="login-sub">{overlay ? 'Your session ended. Sign in again — nothing you were writing is lost.' : 'Sign in to continue'}</p>
         <label>
           Username
           <input
@@ -83,15 +62,22 @@ export default function Login({ onLogin }: { onLogin: (session: Session) => void
           />
         </label>
         {error && <div className="login-error">{error}</div>}
-        {rosterState === 'offline' && roster.length === 0 && (
-          <div className="login-error">
-            Can’t reach the server, and this browser has never logged in before — connect once to sign in.
-          </div>
-        )}
         <button className="btn primary" type="submit" disabled={busy || !username.trim() || !password}>
           {busy ? 'Checking…' : 'Sign in'}
         </button>
       </form>
     </div>
   );
+}
+
+/** Plain-language reason for a failed sign-in. The 401 text is deliberately generic. */
+function explain(err: ApiError): string {
+  if (err.status === 401) return 'Wrong username or password.';
+  if (err.status === 429) {
+    const minutes = Math.max(1, Math.ceil((err.retryAfterSeconds ?? 900) / 60));
+    return `Too many attempts. Try again in about ${minutes} minute${minutes === 1 ? '' : 's'}.`;
+  }
+  if (err.status === 503) return 'Sign-in is not set up on the server yet. Tell Aboud.';
+  if (err.status === 0) return 'Can’t reach the server. Sign-in needs an internet connection.';
+  return err.message && err.message !== 'network' ? err.message : 'Sign-in failed — try again.';
 }

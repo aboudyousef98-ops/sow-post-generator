@@ -1,7 +1,7 @@
 # PLAN — Server-verified login (replaces "Origin + public path token" as the gate)
 
 > Branch: `feat/server-login` (git worktree, cut from `main` @ `74d727b`, 2026-12-06).
-> Status: **Phase A built (additive, changes no existing behaviour). Phases B–C not started.**
+> Status: **Phase A committed (additive). Phase B built on this branch (server guards, server-side user actions, client login/401 handling) — NOT pushed, NOT deployed. Phase C not started.**
 > Author: review session 2026-12-06, agreed with Aboud.
 
 ## 1. Problem (verified 2026-12-06, not assumed)

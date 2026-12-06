@@ -1,29 +1,31 @@
-// Browser-side login (Phase 9). See the TeamUser comment in types.ts for the
-// threat model: this is identity, not hard security. The hash algorithm here
-// MUST stay in sync with the seeded admin in netlify/functions/users.mts.
+// Browser-side identity helpers. Sign-in itself is verified ON THE SERVER
+// (login.mts → signed HttpOnly cookie). Nothing in this file hashes a password
+// any more: the old client-side SHA-256 check was readable by anyone who could
+// read the users blob, which is why the server now owns credentials.
 
-import type { Session, TeamUser, UserRole } from '../types';
+import type { Session, TeamUser } from '../types';
 import { renameValue } from './renames';
 
 const KEY_SESSION = 'sowpost.session';
 const KEY_USERS = 'sowpost.users';
 
-// ---- hashing ---------------------------------------------------------------
-
-export function newSalt(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(12));
-  return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-/** hex sha256(`${salt}:${password}`) — mirrored by the seed in users.mts. */
-export async function hashPassword(password: string, salt: string): Promise<string> {
-  const data = new TextEncoder().encode(`${salt}:${password}`);
-  const digest = await crypto.subtle.digest('SHA-256', data);
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-export async function verifyPassword(user: TeamUser, password: string): Promise<boolean> {
-  return (await hashPassword(password, user.salt)) === user.passHash;
+/**
+ * The only fields of a team member the browser keeps. Anything else — the
+ * password hash, the legacy salt/passHash, sessionsValidAfter — is dropped on
+ * the way in and out, so an old cache cannot keep credential material alive.
+ */
+export function toPublicUser(u: TeamUser): TeamUser {
+  const out: TeamUser = {
+    username: u.username,
+    displayName: u.displayName,
+    role: u.role,
+    createdAt: u.createdAt,
+    updatedAt: u.updatedAt,
+    schemaVersion: u.schemaVersion,
+  };
+  if (u.email) out.email = u.email;
+  if (u.deletedAt) out.deletedAt = u.deletedAt;
+  return out;
 }
 
 /** Trimmed + lowercased, or undefined — an email never stores half-cleaned. */
@@ -35,28 +37,6 @@ export function normalizeEmail(raw: string | undefined): string | undefined {
 /** A light sanity check (something@something.tld) — contact info, not RFC. */
 export function looksLikeEmail(raw: string): boolean {
   return /^\S+@\S+\.\S+$/.test(raw.trim());
-}
-
-export async function makeUser(
-  username: string,
-  displayName: string,
-  role: UserRole,
-  password: string,
-  email?: string,
-): Promise<TeamUser> {
-  const salt = newSalt();
-  const now = new Date().toISOString();
-  return {
-    username: username.trim().toLowerCase(),
-    displayName: displayName.trim(),
-    ...(normalizeEmail(email) ? { email: normalizeEmail(email) } : {}),
-    role,
-    salt,
-    passHash: await hashPassword(password, salt),
-    createdAt: now,
-    updatedAt: now,
-    schemaVersion: 1,
-  };
 }
 
 // ---- user list -------------------------------------------------------------
@@ -153,19 +133,23 @@ export function clearSession(): void {
   localStorage.removeItem(KEY_SESSION);
 }
 
-/** Offline cache of the shared user list, so login works when Netlify is unreachable. */
+/**
+ * Offline cache of the shared user list, for the roster and the "who am I"
+ * lookups. Reads strip credential fields, so a cache written by the previous
+ * build (which held salt + passHash) is cleaned on first load.
+ */
 export function loadCachedUsers(): TeamUser[] {
   try {
     const raw = localStorage.getItem(KEY_USERS);
     const arr = raw ? (JSON.parse(raw) as TeamUser[]) : null;
-    return Array.isArray(arr) ? arr : [];
+    return Array.isArray(arr) ? arr.filter((u) => u && typeof u.username === 'string').map(toPublicUser) : [];
   } catch {
     return [];
   }
 }
 
 export function saveCachedUsers(users: TeamUser[]): void {
-  localStorage.setItem(KEY_USERS, JSON.stringify(users));
+  localStorage.setItem(KEY_USERS, JSON.stringify(users.map(toPublicUser)));
 }
 
 /**

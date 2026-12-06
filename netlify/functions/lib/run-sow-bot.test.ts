@@ -5,6 +5,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import handler from '../run-sow-bot.mts';
+import { TEST_SESSION_SECRET, sessionCookie, testUsers } from './testSession';
 
 class FakeStore {
   data = new Map<string, unknown>();
@@ -35,6 +36,7 @@ const PATH_TOKEN = 'test-token';
 function req(body: unknown, { origin = ALLOWED_ORIGIN, method = 'POST' }: { origin?: string | null; method?: string } = {}) {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (origin) headers.Origin = origin;
+  headers.cookie = sessionCookie();
   return new Request(`${SITE}/api/${PATH_TOKEN}/run-sow-bot`, {
     method,
     headers,
@@ -46,9 +48,11 @@ function seed() {
   store.data.clear();
   STORE_NAME = 'sowpost-test';
   store.data.set('users', [
+    ...testUsers(),
     { displayName: 'Omar Rajab', deletedAt: undefined },
     { displayName: 'Gone Guy', deletedAt: '2026-01-01T00:00:00.000Z' },
   ]);
+  vi.stubEnv('SESSION_SECRET', TEST_SESSION_SECRET);
   store.data.set('board', {
     projects: [
       { id: 'p1', name: 'Active One', statusId: 'status-working', updatedAt: '2026-11-27T00:00:00.000Z' },
@@ -296,7 +300,7 @@ describe('POST /api/:token/run-sow-bot — rate limiting', () => {
   it('tracks each user\'s own limit independently', async () => {
     const a = await handler(req({ projectIds: [], requestedBy: 'Omar Rajab' }));
     expect(a.status).toBe(200);
-    store.data.set('users', [{ displayName: 'Omar Rajab' }, { displayName: 'Sara Alnajjar' }]);
+    store.data.set('users', [...testUsers(), { displayName: 'Omar Rajab' }, { displayName: 'Sara Alnajjar' }]);
     const b = await handler(req({ projectIds: [], requestedBy: 'Sara Alnajjar' }));
     expect(b.status).toBe(200);
   });

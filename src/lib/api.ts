@@ -2,7 +2,7 @@
 // Paths are tokenized: /api/<VITE_API_PATH_TOKEN>/<endpoint>. The token is a
 // build-time constant (not a secret — just a non-guessable path segment).
 
-import type { PolishKey, RewriteMode } from '../types';
+import type { PolishKey, RewriteMode, Session, UserRole } from '../types';
 
 const TOKEN = import.meta.env.VITE_API_PATH_TOKEN ?? 'changeme';
 
@@ -13,10 +13,33 @@ function apiPath(endpoint: 'health' | 'rewrite' | 'extract' | 'region' | 'notech
 export interface ApiError {
   status: number;
   message: string;
+  /** Set on a 429 from login: whole seconds until another attempt is allowed. */
+  retryAfterSeconds?: number;
+}
+
+/**
+ * Fired on window whenever a session-gated call answers 401 (the cookie is
+ * missing, expired, or the account was archived / had its password reset).
+ * AuthGate listens and shows the sign-in over the still-mounted app, so local
+ * drafts and unsynced work are never thrown away by a re-login.
+ */
+export const UNAUTHORIZED_EVENT = 'sowpost:unauthorized';
+
+/**
+ * Every session-gated call goes through here so a 401 is seen in one place.
+ * Login / me / logout deliberately call fetch directly — a 401 from them is an
+ * answer, not "your session ended".
+ */
+async function apiFetch(input: string, init?: RequestInit): Promise<Response> {
+  const res = await fetch(input, init);
+  if (res.status === 401 && typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+  }
+  return res;
 }
 
 async function post<T>(endpoint: 'rewrite' | 'extract' | 'region' | 'notecheck' | 'updatesearch' | 'activityquery', body: unknown): Promise<T> {
-  const res = await fetch(apiPath(endpoint), {
+  const res = await apiFetch(apiPath(endpoint), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -125,7 +148,7 @@ function recordsPath(): string {
 }
 
 export async function fetchSharedRecords(): Promise<PostRecord[]> {
-  const res = await fetch(recordsPath());
+  const res = await apiFetch(recordsPath());
   if (!res.ok) throw { status: res.status, message: `HTTP ${res.status}` } satisfies ApiError;
   const json = (await res.json()) as { records?: PostRecord[] };
   if (!Array.isArray(json.records)) throw { status: 502, message: 'Bad records response' } satisfies ApiError;
@@ -134,7 +157,7 @@ export async function fetchSharedRecords(): Promise<PostRecord[]> {
 
 /** Push local records; the server merges by id/updatedAt and returns the merged set. */
 export async function putSharedRecords(records: PostRecord[]): Promise<PostRecord[]> {
-  const res = await fetch(recordsPath(), {
+  const res = await apiFetch(recordsPath(), {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ records }),
@@ -154,7 +177,7 @@ function ahjsPath(): string {
 }
 
 export async function fetchSharedAhjs(): Promise<Ahj[]> {
-  const res = await fetch(ahjsPath());
+  const res = await apiFetch(ahjsPath());
   if (!res.ok) throw { status: res.status, message: `HTTP ${res.status}` } satisfies ApiError;
   const json = (await res.json()) as { ahjs?: Ahj[] };
   if (!Array.isArray(json.ahjs)) throw { status: 502, message: 'Bad ahjs response' } satisfies ApiError;
@@ -163,7 +186,7 @@ export async function fetchSharedAhjs(): Promise<Ahj[]> {
 
 /** Push local AHJs; the server deep-merges (meta by updatedAt, posts by id) and returns the merged set. */
 export async function putSharedAhjs(ahjs: Ahj[]): Promise<Ahj[]> {
-  const res = await fetch(ahjsPath(), {
+  const res = await apiFetch(ahjsPath(), {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ahjs }),
@@ -183,7 +206,7 @@ function usersPath(): string {
 }
 
 export async function fetchSharedUsers(): Promise<TeamUser[]> {
-  const res = await fetch(usersPath());
+  const res = await apiFetch(usersPath());
   if (!res.ok) throw { status: res.status, message: `HTTP ${res.status}` } satisfies ApiError;
   const json = (await res.json()) as { users?: TeamUser[] };
   if (!Array.isArray(json.users)) throw { status: 502, message: 'Bad users response' } satisfies ApiError;
@@ -192,7 +215,7 @@ export async function fetchSharedUsers(): Promise<TeamUser[]> {
 
 /** Push local users; the server merges by username/updatedAt and returns the merged roster. */
 export async function putSharedUsers(users: TeamUser[]): Promise<TeamUser[]> {
-  const res = await fetch(usersPath(), {
+  const res = await apiFetch(usersPath(), {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ users }),
@@ -200,6 +223,93 @@ export async function putSharedUsers(users: TeamUser[]): Promise<TeamUser[]> {
   if (!res.ok) throw { status: res.status, message: `HTTP ${res.status}` } satisfies ApiError;
   const json = (await res.json()) as { users?: TeamUser[] };
   return Array.isArray(json.users) ? json.users : users;
+}
+
+// ---- Sessions (server-verified login, PLAN_server_login.md §3.3) ----------
+// login / me / logout answer with plain fetch on purpose — see apiFetch.
+
+function sessionPath(endpoint: 'login' | 'logout' | 'me'): string {
+  return `/api/${TOKEN}/${endpoint}`;
+}
+
+/** Sign in. Rejects with ApiError: 401 wrong details, 429 locked (see retryAfterSeconds), 503 not configured. */
+export async function login(username: string, password: string): Promise<Session> {
+  let res: Response;
+  try {
+    res = await fetch(sessionPath('login'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    });
+  } catch {
+    // A network failure has no status — the login screen tells this apart from a wrong password.
+    throw { status: 0, message: 'network' } satisfies ApiError;
+  }
+  const json = (await res.json().catch(() => null)) as
+    | { session?: Session; error?: string; retryAfterSeconds?: number }
+    | null;
+  if (!res.ok) {
+    const headerSeconds = Number(res.headers.get('Retry-After'));
+    const retryAfterSeconds = json?.retryAfterSeconds ?? (Number.isFinite(headerSeconds) ? headerSeconds : undefined);
+    throw { status: res.status, message: json?.error || `HTTP ${res.status}`, retryAfterSeconds } satisfies ApiError;
+  }
+  if (!json?.session) throw { status: 502, message: 'Bad login response' } satisfies ApiError;
+  return json.session;
+}
+
+/**
+ * The session the server currently recognises, or null when it does not
+ * (401). A network failure THROWS so the caller can tell "not signed in" apart
+ * from "cannot tell right now" — the offline case keeps a cached session.
+ */
+export async function me(): Promise<Session | null> {
+  const res = await fetch(sessionPath('me'));
+  if (res.status === 401) return null;
+  if (!res.ok) throw { status: res.status, message: `HTTP ${res.status}` } satisfies ApiError;
+  const json = (await res.json()) as { session?: Session };
+  if (!json.session) throw { status: 502, message: 'Bad me response' } satisfies ApiError;
+  return json.session;
+}
+
+/** Best-effort: clears the cookie server-side. The browser forgets the session either way. */
+export async function logout(): Promise<void> {
+  await fetch(sessionPath('logout'), { method: 'POST' }).catch(() => undefined);
+}
+
+// ---- Team accounts: create + password (admin only, server hashes) ---------
+
+export interface NewTeamUserInput {
+  username: string;
+  displayName: string;
+  role: UserRole;
+  email?: string;
+  password: string;
+}
+
+/** Create an account. The server hashes the password and answers the public record (no credentials). */
+export async function createTeamUser(input: NewTeamUserInput): Promise<TeamUser> {
+  const res = await apiFetch(usersPath(), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'create', ...input }),
+  });
+  const json = (await res.json().catch(() => null)) as { user?: TeamUser; error?: string } | null;
+  if (!res.ok) throw { status: res.status, message: json?.error || `HTTP ${res.status}` } satisfies ApiError;
+  if (!json?.user) throw { status: 502, message: 'Bad create response' } satisfies ApiError;
+  return json.user;
+}
+
+/** Admin reset. Ends every session that user holds — they sign in again with the new password. */
+export async function setTeamUserPassword(username: string, password: string): Promise<void> {
+  const res = await apiFetch(usersPath(), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'setPassword', username, password }),
+  });
+  if (!res.ok) {
+    const json = (await res.json().catch(() => null)) as { error?: string } | null;
+    throw { status: res.status, message: json?.error || `HTTP ${res.status}` } satisfies ApiError;
+  }
 }
 
 // ---- Project Board (Netlify Blobs behind /api/board) -----------------------
@@ -212,7 +322,7 @@ function boardPath(): string {
 }
 
 export async function fetchSharedBoard(): Promise<BoardState> {
-  const res = await fetch(boardPath());
+  const res = await apiFetch(boardPath());
   if (!res.ok) throw { status: res.status, message: `HTTP ${res.status}` } satisfies ApiError;
   const json = (await res.json()) as { board?: BoardState };
   if (!json.board || !Array.isArray(json.board.projects)) {
@@ -223,7 +333,7 @@ export async function fetchSharedBoard(): Promise<BoardState> {
 
 /** Push the local board; the server merges by id/updatedAt and returns the merged state. */
 export async function putSharedBoard(board: BoardState): Promise<BoardState> {
-  const res = await fetch(boardPath(), {
+  const res = await apiFetch(boardPath(), {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(board),
@@ -243,7 +353,7 @@ function extraWorkPath(): string {
 }
 
 export async function fetchSharedExtraWork(): Promise<ExtraWorkEntry[]> {
-  const res = await fetch(extraWorkPath());
+  const res = await apiFetch(extraWorkPath());
   if (!res.ok) throw { status: res.status, message: `HTTP ${res.status}` } satisfies ApiError;
   const json = (await res.json()) as { entries?: ExtraWorkEntry[] };
   if (!Array.isArray(json.entries)) throw { status: 502, message: 'Bad extrawork response' } satisfies ApiError;
@@ -252,7 +362,7 @@ export async function fetchSharedExtraWork(): Promise<ExtraWorkEntry[]> {
 
 /** Push local entries; the server merges by id/updatedAt and returns the merged set. */
 export async function putSharedExtraWork(entries: ExtraWorkEntry[]): Promise<ExtraWorkEntry[]> {
-  const res = await fetch(extraWorkPath(), {
+  const res = await apiFetch(extraWorkPath(), {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ entries }),
@@ -301,7 +411,7 @@ interface PollStoreAnswer {
 }
 
 export async function pollSync(): Promise<PollSyncChanges> {
-  const res = await fetch(`/api/${TOKEN}/pollsync`, {
+  const res = await apiFetch(`/api/${TOKEN}/pollsync`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ etags: syncEtags }),
@@ -370,7 +480,7 @@ function botConfigPath(): string {
 }
 
 export async function listApiTokens(): Promise<ApiTokenDisplay[]> {
-  const res = await fetch(tokensPath());
+  const res = await apiFetch(tokensPath());
   if (!res.ok) throw { status: res.status, message: `HTTP ${res.status}` } satisfies ApiError;
   const json = (await res.json()) as { tokens?: ApiTokenDisplay[] };
   if (!Array.isArray(json.tokens)) throw { status: 502, message: 'Bad tokens response' } satisfies ApiError;
@@ -379,7 +489,7 @@ export async function listApiTokens(): Promise<ApiTokenDisplay[]> {
 
 /** Mint a token for `username`. The returned `token` is the full secret — show it ONCE. */
 export async function generateApiToken(username: string, label?: string): Promise<{ token: string; record: ApiTokenDisplay }> {
-  const res = await fetch(tokensPath(), {
+  const res = await apiFetch(tokensPath(), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username, label }),
@@ -389,7 +499,7 @@ export async function generateApiToken(username: string, label?: string): Promis
 }
 
 export async function revokeApiToken(id: string): Promise<{ record: ApiTokenDisplay }> {
-  const res = await fetch(tokensPath(), {
+  const res = await apiFetch(tokensPath(), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: 'revoke', id }),
@@ -411,7 +521,7 @@ function toBotConfigView(json: { config?: Omit<BotConfigView, 'deliveries'>; del
 }
 
 export async function getBotConfig(): Promise<BotConfigView> {
-  const res = await fetch(botConfigPath());
+  const res = await apiFetch(botConfigPath());
   if (!res.ok) throw { status: res.status, message: `HTTP ${res.status}` } satisfies ApiError;
   return toBotConfigView(await res.json());
 }
@@ -427,7 +537,7 @@ export async function putBotConfig(patch: {
   events?: string[];
   updatedBy?: string;
 }): Promise<BotConfigView> {
-  const res = await fetch(botConfigPath(), {
+  const res = await apiFetch(botConfigPath(), {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(patch),
@@ -442,7 +552,7 @@ export async function putBotConfig(patch: {
  * works even before flipping the webhook on.
  */
 export async function sendTestWebhook(): Promise<WebhookDelivery> {
-  const res = await fetch(botConfigPath(), {
+  const res = await apiFetch(botConfigPath(), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: 'test' }),
@@ -459,7 +569,7 @@ export interface HealthResponse {
 }
 
 export async function health(): Promise<HealthResponse> {
-  const res = await fetch(apiPath('health'));
+  const res = await apiFetch(apiPath('health'));
   if (!res.ok) throw { status: res.status, message: `HTTP ${res.status}` } satisfies ApiError;
   return (await res.json()) as HealthResponse;
 }
@@ -537,7 +647,7 @@ export interface RunSowBotResult {
  * side, which is why the board shows "Queued," not "Done."
  */
 export async function runSowBot(projectIds: string[], requestedBy: string): Promise<RunSowBotResult> {
-  const res = await fetch(runSowBotPath(), {
+  const res = await apiFetch(runSowBotPath(), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ projectIds, requestedBy }),

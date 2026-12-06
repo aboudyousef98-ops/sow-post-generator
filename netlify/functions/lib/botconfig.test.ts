@@ -5,6 +5,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import handler from '../botconfig.mts';
+import { TEST_ADMIN, TEST_MEMBER, sessionCookie, testUsers, useTestSessionEnv } from './testSession';
 
 class FakeStore {
   data = new Map<string, unknown>();
@@ -26,11 +27,11 @@ vi.mock('./store', () => ({ getSowpostStoreStrong: () => store }));
 const SITE = 'https://sow-post-generator.netlify.app';
 const SECRET = 'super-secret-signing-key';
 
-function req(method: string, body?: unknown) {
+function req(method: string, body?: unknown, who: string = TEST_ADMIN) {
   return handler(
     new Request(`${SITE}/api/tok/botconfig`, {
       method,
-      headers: { origin: SITE, 'Content-Type': 'application/json' },
+      headers: { origin: SITE, 'Content-Type': 'application/json', cookie: sessionCookie(who) },
       body: body === undefined ? undefined : JSON.stringify(body),
     }),
   );
@@ -38,9 +39,25 @@ function req(method: string, body?: unknown) {
 
 beforeEach(() => {
   store.data.clear();
+  store.data.set('users', testUsers());
+  useTestSessionEnv();
   process.env.ALLOWED_ORIGINS = SITE;
   process.env.API_PATH_TOKEN = 'tok';
   vi.unstubAllGlobals();
+});
+
+describe('admin gate (PLAN_server_login §3.4 / Phase B)', () => {
+  it('403s a signed-in member, even though they hold a valid session', async () => {
+    const res = await req('GET', undefined, TEST_MEMBER);
+    expect(res.status).toBe(403);
+  });
+
+  it('401s with no session cookie at all', async () => {
+    const res = await handler(
+      new Request(`${SITE}/api/tok/botconfig`, { method: 'GET', headers: { origin: SITE } }),
+    );
+    expect(res.status).toBe(401);
+  });
 });
 
 describe('GET /botconfig', () => {

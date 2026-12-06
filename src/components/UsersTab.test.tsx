@@ -10,18 +10,28 @@ import type { Session, TeamUser } from '../types';
 import UsersTab from './UsersTab';
 
 const put = vi.fn(async (users: TeamUser[]) => users);
+const create = vi.fn(async (input: { username: string; displayName: string; role: 'admin' | 'member'; email?: string }) => ({
+  username: input.username,
+  displayName: input.displayName,
+  role: input.role,
+  ...(input.email ? { email: input.email } : {}),
+  createdAt: '2026-12-06T00:00:00.000Z',
+  updatedAt: '2026-12-06T00:00:00.000Z',
+  schemaVersion: 1,
+}));
+const setPw = vi.fn<(username: string, password: string) => Promise<void>>(async () => undefined);
 
 vi.mock('../lib/api', () => ({
   fetchSharedUsers: () => Promise.resolve(ROSTER),
   putSharedUsers: (users: TeamUser[]) => put(users),
+  createTeamUser: (input: Parameters<typeof create>[0]) => create(input),
+  setTeamUserPassword: (username: string, password: string) => setPw(username, password),
 }));
 
 const user = (over: Partial<TeamUser>): TeamUser => ({
   username: 'aboudyousef',
   displayName: 'Aboud Yousef',
   role: 'admin',
-  salt: 's',
-  passHash: 'h',
   createdAt: '2026-10-02T00:00:00.000Z',
   updatedAt: '2026-10-02T00:00:00.000Z',
   schemaVersion: 1,
@@ -111,8 +121,30 @@ describe('Admin › Users management', () => {
     });
     fireEvent.change(within(form as HTMLElement).getByLabelText('Password'), { target: { value: 'pw1234' } });
     fireEvent.click(within(form as HTMLElement).getByRole('button', { name: 'Add user' }));
-    await waitFor(() => expect(put).toHaveBeenCalled());
-    const pushed = put.mock.calls.at(-1)![0].find((u: TeamUser) => u.username === 'omar')!;
-    expect(pushed.email).toBe('orajab@dynamicecohome.com');
+    // Creation goes to the server (it hashes the password); the roster push is not used for it.
+    await waitFor(() => expect(create).toHaveBeenCalled());
+    expect(create.mock.calls.at(-1)![0]).toMatchObject({
+      username: 'omar',
+      displayName: 'Omar Rajab',
+      email: 'orajab@dynamicecohome.com',
+      password: 'pw1234',
+    });
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  it('reset password goes to the server, not the roster push', async () => {
+    await renderTab();
+    const row = screen.getByText('Khaled Mattar').closest('tr')!;
+    fireEvent.click(within(row).getByRole('button', { name: /Actions for/ }));
+    fireEvent.click(within(row).getByRole('menuitem', { name: 'Reset password' }));
+    fireEvent.change(within(row).getByPlaceholderText('New password'), { target: { value: 'newpw1' } });
+    fireEvent.click(within(row).getByRole('button', { name: 'Set' }));
+    await waitFor(() => expect(setPw).toHaveBeenCalledWith('khaled', 'newpw1'));
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  it('has no self-service password change for members', async () => {
+    await renderTab();
+    expect(screen.queryByText('Change my password')).toBeNull();
   });
 });

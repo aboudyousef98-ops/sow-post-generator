@@ -7,7 +7,8 @@
 import { z } from 'zod';
 import type { ExtraWorkState } from '../../src/extrawork/types';
 import { mergeExtraWork } from '../../src/lib/extraWork';
-import { guardRequest, jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
+import { jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
+import { guardSession } from './lib/sessionGuard';
 import { getSowpostStore } from './lib/store';
 
 // Loose on purpose (same reasoning as records.mts): the client owns the full
@@ -17,8 +18,8 @@ const PutSchema = z.object({ entries: z.array(Stamped).max(20000) }).strict();
 
 export default async (req: Request): Promise<Response> => {
   const cfg = readGuardConfig(process.env);
-  const guard = guardRequest(cfg, req);
-  if (!guard.ok) return jsonResponse(guard.status ?? 403, { error: 'forbidden' }, guard.corsOrigin);
+  const guard = await guardSession(cfg, req);
+  if (!guard.ok) return jsonResponse(guard.status, { error: guard.error }, guard.corsOrigin);
   const cors = guard.corsOrigin;
 
   const store = getSowpostStore();

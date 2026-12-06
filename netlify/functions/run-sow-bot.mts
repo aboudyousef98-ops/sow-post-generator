@@ -23,7 +23,8 @@
 import { z } from 'zod';
 import { type BoardBlob, mergeBoard } from './lib/boardMerge';
 import { isCancelled, isDone, labelById, type Activity, type Label, type Project } from './lib/botBoard';
-import { guardRequest, jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
+import { jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
+import { guardSession } from './lib/sessionGuard';
 import { getSowpostStoreStrong, sowpostStoreName } from './lib/store';
 
 type Store = ReturnType<typeof getSowpostStoreStrong>;
@@ -133,8 +134,8 @@ async function checkAndRecordRateLimit(
 
 export default async (req: Request): Promise<Response> => {
   const cfg = readGuardConfig(process.env);
-  const guard = guardRequest(cfg, req);
-  if (!guard.ok) return jsonResponse(guard.status ?? 403, { error: 'forbidden' }, guard.corsOrigin);
+  const guard = await guardSession(cfg, req);
+  if (!guard.ok) return jsonResponse(guard.status, { error: guard.error }, guard.corsOrigin);
   const cors = guard.corsOrigin;
 
   if (req.method !== 'POST') return jsonResponse(405, { error: 'method not allowed' }, cors);

@@ -778,9 +778,9 @@ export interface TeamUser {
    */
   email?: string;
   role: UserRole;
-  salt: string;
-  /** hex sha256(`${salt}:${password}`) — see auth.ts. */
-  passHash: string;
+  // Password material (scrypt `pw`, legacy salt/passHash) lives ONLY on the
+  // server (netlify/functions/lib/users.ts). The browser never receives or
+  // stores it, so it is not part of this type.
   createdAt: string;
   updatedAt: string;
   /** Tombstone, same rationale as PostRecord.deletedAt. */

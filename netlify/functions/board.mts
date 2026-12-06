@@ -11,7 +11,8 @@
 // out of sync with BoardState rejected every write for 37 hours on
 // 2026-10-17 and nothing surfaced it.
 
-import { guardRequest, jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
+import { jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
+import { guardSession } from './lib/sessionGuard';
 import { type BoardBlob, PutSchema, mergeBoard } from './lib/boardMerge';
 import { getSowpostStore } from './lib/store';
 import { sendWebhook } from './lib/webhook';
@@ -51,8 +52,8 @@ async function fireStatusChangeWebhooks(store: Store, newActivity: unknown[], pr
 
 export default async (req: Request): Promise<Response> => {
   const cfg = readGuardConfig(process.env);
-  const guard = guardRequest(cfg, req);
-  if (!guard.ok) return jsonResponse(guard.status ?? 403, { error: 'forbidden' }, guard.corsOrigin);
+  const guard = await guardSession(cfg, req);
+  if (!guard.ok) return jsonResponse(guard.status, { error: guard.error }, guard.corsOrigin);
   const cors = guard.corsOrigin;
 
   const store = getSowpostStore();

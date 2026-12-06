@@ -120,7 +120,9 @@ describe('Phase 9 navigation and sessions', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Users' }));
     await waitFor(() => expect(screen.getByText('Team members')).toBeTruthy());
     expect(screen.getByText('Add a team member')).toBeTruthy();
-    expect(screen.getByText('Change my password')).toBeTruthy();
+    // Members cannot change their own password in-app (plan §8, decision 3):
+    // only an admin's reset exists.
+    expect(screen.queryByText('Change my password')).toBeNull();
   });
 
   it('Admin › Insights renders the analytics deck off the in-memory board', async () => {

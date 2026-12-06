@@ -28,6 +28,8 @@ export interface StoredUser {
   displayName?: string;
   role?: string;
   deletedAt?: string;
+  /** ISO merge key — the newer record wins. */
+  updatedAt: string;
   /** ISO — sessions issued before this are dead (password reset, archive). */
   sessionsValidAfter?: string;
   pw?: string;
