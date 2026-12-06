@@ -122,6 +122,25 @@
   to = "/.netlify/functions/botconfig"
   status = 200
 
+# Server-verified login (PLAN_server_login.md). login/logout need only Origin +
+# token (they are how you get/lose a session); `me` additionally needs the
+# session cookie. Every browser-facing function needs its own block here —
+# netlify/functions/lib/redirects.test.ts fails the build if one is missing.
+[[redirects]]
+  from = "/api/:token/login"
+  to = "/.netlify/functions/login"
+  status = 200
+
+[[redirects]]
+  from = "/api/:token/logout"
+  to = "/.netlify/functions/logout"
+  status = 200
+
+[[redirects]]
+  from = "/api/:token/me"
+  to = "/.netlify/functions/me"
+  status = 200
+
 # Public API docs page (no token values).
 [[redirects]]
   from = "/api/docs"
