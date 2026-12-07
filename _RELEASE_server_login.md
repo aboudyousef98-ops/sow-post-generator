@@ -19,6 +19,13 @@ Run everything from `Project submission notes\sow-post-generator` (the main repo
 | `npm run check:nosecrets` (needs `dist/`) | OK |
 | Built bundle contains `passHash` / `subtle.digest` / the old seed password | **0 matches** (client no longer hashes or holds credentials) |
 
+## 0a. What else ships in this deploy (it is a PACKAGE deploy, not only login)
+The branch sits on `main` @ `74d727b`, and `main` has commits that are pushed but not yet live. Shipping this also ships:
+- **`74d727b` — fixes the LIVE Admin crash** (Admin › Settings/Users has been broken for every admin since deploy `6b12071c`) and makes Extra Work members-own-only.
+- Parked on 2026-12-04 ("we wont deploy now"): bot phase API (`2129316`), SVT roof rating (`8237e2d`), SOW-Bot note timeline (`c66f8f2`), board Ctrl+Z undo (`daf3232`).
+If any of those should NOT go out with login, say so before §4 — the clean alternative is a branch with only `74d727b` + this work.
+Check `git log --oneline origin/main..` vs the last deploy before trusting this list; deploys have been unrecorded before.
+
 ## 0b. NOT verified — this is what the rehearsal (§2) is for
 Unit tests use an in-memory fake store. Never exercised against the real platform: real Netlify Blobs
 compare-and-swap (`onlyIfMatch` / `onlyIfNew`), scrypt inside the Functions runtime, `Secure` cookie over
@@ -81,6 +88,13 @@ Best done when few people are using it (the team is US-based; Sunday evening US 
 npx netlify deploy --build --prod --message "server-verified login (phase B+C)"
 ```
 Note the previous published deploy id first (dashboard → Deploys) — that is the rollback target.
+**Always `--build --prod`. Never upload a locally built `dist/`** — a plain `npm run build` has no `VITE_API_PATH_TOKEN`, bakes in the `'changeme'` fallback, and every API call 403s while `/` still returns 200 (learned 2026-10-19). Verify right after the deploy:
+```powershell
+$js = (Invoke-WebRequest "https://sow-post-generator.netlify.app/" -UseBasicParsing).Content | Select-String -Pattern 'assets/index-[A-Za-z0-9_-]+\.js' | % { $_.Matches[0].Value }
+$body = (Invoke-WebRequest "https://sow-post-generator.netlify.app/$js" -UseBasicParsing).Content
+"changeme occurrences: " + ([regex]::Matches($body, 'changeme')).Count      # must be 0
+"overlay text present:  " + ([regex]::Matches($body, 'Your session ended')).Count   # must be >= 1 (new build is live)
+```
 
 ## 5. Smoke test (a 401/403 here is the PASS — see `_stacks/runbooks/netlify-deploy.md`)
 ```powershell
