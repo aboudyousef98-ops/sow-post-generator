@@ -51,7 +51,15 @@ export default function Login({ onLogin }: { onLogin: (session: Session) => void
         setError('Wrong username or password.');
         return;
       }
-      onLogin({ username: user.username, displayName: user.displayName, role: user.role });
+      // `team` rides along only when the account has one — absent means SOW
+      // (lib/teamPerms.teamOf), and a session stored before 2026-12-07 has no
+      // such key, which reconcileSession fills in on the next poll.
+      onLogin({
+        username: user.username,
+        displayName: user.displayName,
+        role: user.role,
+        ...(user.team && user.team !== 'sow' ? { team: user.team } : {}),
+      });
     } finally {
       setBusy(false);
     }

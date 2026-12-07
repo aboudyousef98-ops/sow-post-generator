@@ -20,6 +20,7 @@ import {
   saveSession,
   verifyPassword,
 } from './auth';
+import { teamOf } from './teamPerms';
 
 describe('password hashing', () => {
   it('same password + salt → same hash; different salt → different hash', async () => {
@@ -303,5 +304,51 @@ describe('account email', () => {
     expect(looksLikeEmail('kmattar@dynamicecohome.com')).toBe(true);
     expect(looksLikeEmail('not-an-email')).toBe(false);
     expect(looksLikeEmail('a@b')).toBe(false);
+  });
+});
+
+// ---- Team on the account (Aboud 2026-12-07 — the SVT collab) ---------------
+
+describe('account team', () => {
+  it('makeUser omits the team when none is given — absent IS sow', async () => {
+    // The six accounts that predate teams have no key, so writing 'sow' would
+    // give the roster two spellings of the same thing.
+    const plain = await makeUser('a1', 'A', 'member', 'pw1234');
+    expect(plain.team).toBeUndefined();
+    expect(teamOf(plain)).toBe('sow');
+  });
+
+  it('makeUser stores an explicit non-SOW team', async () => {
+    const svt = await makeUser('sara', 'Sara Al Najjar', 'member', 'pw1234', undefined, 'svt');
+    expect(svt.team).toBe('svt');
+    const sow = await makeUser('omar', 'Omar Rajab', 'member', 'pw1234', undefined, 'sow');
+    expect(sow.team).toBeUndefined();
+    expect(teamOf(sow)).toBe('sow');
+  });
+
+  describe('reconcileSession carries the team, like a rename or a role change', () => {
+    const svtRecord = [user('sara', { displayName: 'Sara Al Najjar', team: 'svt' })];
+
+    it('a session stored before teams existed picks the team up on the next poll', () => {
+      const old = { username: 'sara', displayName: 'Sara Al Najjar', role: 'member' as const };
+      expect(reconcileSession(old, svtRecord)?.team).toBe('svt');
+    });
+
+    it('moving someone back to SOW REMOVES the key rather than storing "sow"', () => {
+      const svt = { username: 'sara', displayName: 'Sara Al Najjar', role: 'member' as const, team: 'svt' as const };
+      const back = reconcileSession(svt, [user('sara', { displayName: 'Sara Al Najjar' })]);
+      expect(back).not.toBe(svt);
+      expect('team' in back!).toBe(false);
+    });
+
+    it('an absent key on both sides is NOT a change — no re-render every poll', () => {
+      const s = { username: 'sara', displayName: 'Sara Al Najjar', role: 'member' as const };
+      expect(reconcileSession(s, [user('sara', { displayName: 'Sara Al Najjar' })])).toBe(s);
+    });
+
+    it('the same team on both sides is not a change either', () => {
+      const s = { username: 'sara', displayName: 'Sara Al Najjar', role: 'member' as const, team: 'svt' as const };
+      expect(reconcileSession(s, svtRecord)).toBe(s);
+    });
   });
 });

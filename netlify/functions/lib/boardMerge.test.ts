@@ -41,6 +41,22 @@ describe('PutSchema', () => {
 
     expect(parsed.success).toBe(false);
   });
+
+  test('a project row carrying svtPartner and flagReasons round-trips untouched', () => {
+    // The strict schema is the TOP level only; `Stamped` is `.loose()`, which
+    // is what lets a new row field ship with no server change at all. If this
+    // ever fails, the board took no writes — the 2026-10-17 failure mode.
+    const row = {
+      ...project('p1', '2026-12-07T10:00:00Z'),
+      svtPartner: 'Sara Al Najjar',
+      flagReasons: ['kw15', 'multi_story'],
+    };
+
+    const parsed = PutSchema.safeParse({ projects: [row], labels: [], activity: [] });
+
+    expect(parsed.success).toBe(true);
+    expect(parsed.success && parsed.data.projects[0]).toEqual(row);
+  });
 });
 
 describe('mergeBoard', () => {
