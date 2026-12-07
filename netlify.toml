@@ -2,13 +2,16 @@
 #
 # Environment variables are set in the Netlify UI (Site settings -> Environment
 # variables) — NEVER committed here. Required:
-#   OPENAI_API_KEY, ALLOWED_ORIGINS, API_PATH_TOKEN, VITE_API_PATH_TOKEN
+#   OPENAI_API_KEY, ALLOWED_ORIGINS, API_PATH_TOKEN, VITE_API_PATH_TOKEN,
+#   SESSION_SECRET (>= 32 chars; a DIFFERENT value for Production than for previews)
 # Optional (have defaults): OPENAI_MODEL_VISION, OPENAI_MODEL_TEXT
 #
-# Access control (07-netlify-functions.md): no login. Every function checks
-# Origin/Referer against ALLOWED_ORIGINS and validates the :token path segment
-# against API_PATH_TOKEN. netlify.toml cannot read env vars in redirects, so
-# the token is validated inside the functions, not here.
+# Access control (PLAN_server_login.md): server-verified login. Every data
+# function checks Origin/Referer against ALLOWED_ORIGINS, validates the :token
+# path segment against API_PATH_TOKEN, AND requires a valid signed session cookie
+# (POST login sets it). Without SESSION_SECRET those functions answer 503 — they
+# fail closed. The path token is no longer a credential. netlify.toml cannot read
+# env vars in redirects, so checks happen inside the functions, not here.
 
 [build]
   command = "npm run build"

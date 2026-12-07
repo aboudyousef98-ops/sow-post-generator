@@ -4,12 +4,10 @@
 // HttpOnly session cookie. NOT session-gated (it is how you get a session); it
 // keeps the Origin + path-token check and adds a per-username failure throttle.
 //
-// ⚠ PHASE A — NOTHING IN THE CLIENT CALLS THIS YET. A successful login against a
-// user that still has the legacy salt/passHash REWRITES that record to the new
-// scrypt `pw` field and removes the legacy pair. The OLD (currently deployed)
-// client verifies passwords against salt/passHash in the browser, so calling this
-// on PRODUCTION before Phase B ships would lock that one user out of the old
-// client. Test it against the `sowpost-test` store only.
+// A successful login against a user that still has the legacy salt/passHash ADDS a
+// scrypt `pw` to that record and KEEPS the legacy pair, so rolling back to the
+// previous (browser-hashing) build never locks anyone out. Once `pw` exists it is
+// the only credential this build checks. A later release removes the legacy pair.
 
 import { z } from 'zod';
 import { guardRequest, jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
@@ -46,7 +44,7 @@ async function writeAttempts(store: Store, attempts: Attempts): Promise<void> {
 }
 
 /**
- * Replace a user's legacy salt+passHash with a scrypt `pw`, compare-and-swap.
+ * Give a legacy user a scrypt `pw` (legacy salt+passHash are kept — see below), compare-and-swap.
  * Failure here is logged and swallowed — the login itself already succeeded.
  */
 async function upgradeCredential(store: Store, username: string, password: string): Promise<void> {
@@ -58,10 +56,12 @@ async function upgradeCredential(store: Store, username: string, password: strin
     const list = existing?.data ?? [];
     const current = findActiveUser(list, username);
     if (!current || current.pw) return; // gone, or somebody already upgraded it
-    const { salt: _salt, passHash: _passHash, ...rest } = current;
-    void _salt;
-    void _passHash;
-    const upgraded: StoredUser = { ...rest, pw, updatedAt: new Date().toISOString() };
+    // ADD `pw`, KEEP the legacy salt/passHash. Removing them here would make a
+    // rollback to the previous (browser-hashing) build lock out everyone who had
+    // signed in since the deploy — PLAN §5: "do not delete salt/passHash in the
+    // same deploy". `pw` wins whenever it exists (password.ts), so the legacy pair
+    // is inert for this build. A LATER release drops it, once rollback is moot.
+    const upgraded: StoredUser = { ...current, pw, updatedAt: new Date().toISOString() };
     const next = list.map((u) => (u.username === current.username ? upgraded : u));
     const cond = existing?.etag ? { onlyIfMatch: existing.etag } : {};
     const res = await store.setJSON('users', next, cond);

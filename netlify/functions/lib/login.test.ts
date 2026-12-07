@@ -126,8 +126,20 @@ describe('POST login', () => {
 
     const [user] = store.data.get('users') as Record<string, unknown>[];
     expect(String(user.pw)).toMatch(/^scrypt\$/);
-    expect(user).not.toHaveProperty('salt');
-    expect(user).not.toHaveProperty('passHash');
+    // The legacy pair stays, so a rollback to the old build keeps working for this
+    // user — but it is inert here: once `pw` exists only scrypt is checked.
+    expect(user.salt).toBe(SALT);
+    expect(user.passHash).toBe(legacyHash('old-pass', SALT));
+  });
+
+  it('after the upgrade the retained legacy hash is NOT a second way in', async () => {
+    await postLogin({ username: 'aboudyousef', password: 'old-pass' });
+    // Reset the password the way an admin would: new scrypt pw, legacy pair untouched.
+    const { hashPassword } = await import('./password');
+    const [user] = store.data.get('users') as Record<string, unknown>[];
+    store.data.set('users', [{ ...user, pw: await hashPassword('brand-new') }]);
+    expect((await postLogin({ username: 'aboudyousef', password: 'old-pass' })).status).toBe(401);
+    expect((await postLogin({ username: 'aboudyousef', password: 'brand-new' })).status).toBe(200);
   });
 
   it('a second login uses the new scrypt credential and does not re-upgrade', async () => {
