@@ -1,5 +1,8 @@
 # CHECKPOINT — SVT onboarding / Pre-Design pairing (branch `feat/svt-predesign`)
-> Date: 2026-12-08 | Status: BUILT + GATED on the branch — NOT merged, NOT pushed, NOT deployed, NO real users created
+> Date: 2026-12-08 | Status: **DEPLOYED TO PRODUCTION** — deploy `6b18396bf8479afbb52c6874`, 2026-12-08 ~17:35 UTC, on Aboud's word
+> Backups: `_versions/v63-live-backup-2026-12-08-predeploy/` + `v64-...-postdeploy/` — diff clean (only named teammate edits in the window: Yarob designedDate+new draft, Jaime Lopez record edit, Elizabeth Hamel→Done by Aboud)
+> Ships everything since `6b12071c`: this branch (merged ff to main) + the parked 12-04 items (phase API `2129316`, Ctrl+Z `daf3232`, roof rating `8237e2d`, SOW Bot timeline `c66f8f2`, Admin-crash fix `74d727b`)
+> STILL OPEN: Aboud creates the 5 users via Admin → Users; paste `_REPLY_sowbot_predesign_api.md` to SOW Bot (it dry-runs first); TELL THE TEAM; server-login ships separately later (his call today: SVT package only)
 > Origin: SOW daily meeting 2026-12-07 — SVT joins the tool for pre-design; designers pair with one SVT member; designer keeps ownership.
 
 ## Commits (on top of main `74d727b`)
