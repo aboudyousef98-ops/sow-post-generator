@@ -938,6 +938,39 @@ const html = `<!DOCTYPE html>
       <code>200 {"idempotent": true, "update": {...}}</code> &mdash; the note the first call
       created &mdash; instead of <code>201</code>. See <a href="#idempotency">Idempotency keys</a>.
     </p>
+    <h3 id="note-upsert"><code>upsert: true</code> &mdash; keep ONE note per project current</h3>
+    <p>
+      New 2026-12-09. Send <code>"upsert": true</code> and the call means "my note on this
+      project", not "another note": if <strong>your token's user</strong> already has a live
+      (not deleted) note on the project, that note is <strong>edited in place</strong>; only if
+      there is none is one created. Use it for the daily run instead of remembering update ids.
+    </p>
+    <pre><code>curl -X POST "$SITE/api/bot/v1/projects/p_123/updates" \\
+  -H "Authorization: Bearer $SOW_BOT_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -H "Idempotency-Key: note-p_123-2026-12-09" \\
+  -d '{"text":"Permit submitted; waiting on AHJ.","upsert":true}'</code></pre>
+    <pre><code>{
+  "result": "updated",          // "created" | "updated" | "unchanged"
+  "created": false,
+  "update": { "id": "u_77", "text": "Permit submitted; waiting on AHJ.", "editedAt": "..." },
+  "duplicatesFound": ["u_41"]   // only when you already had 2+ live notes there
+}</code></pre>
+    <table>
+      <tr><th>Case</th><th>Answer</th></tr>
+      <tr><td>You have no live note on the project</td><td><code>201</code>, <code>"result": "created"</code></td></tr>
+      <tr><td>You have one</td><td><code>200</code>, <code>"result": "updated"</code> &mdash; logged as an edit, <code>editedAt</code>/<code>editedBy</code> stamped</td></tr>
+      <tr><td>You have one and nothing would change</td><td><code>200</code>, <code>"result": "unchanged"</code>, <code>"noop": true</code> &mdash; no edit stamp, no activity entry</td></tr>
+      <tr><td>You already have two or more</td><td>The <strong>newest</strong> is updated; the others are listed in <code>duplicatesFound</code> (newest first). <strong>Nothing is deleted or merged</strong> &mdash; report them so a person can tidy up</td></tr>
+    </table>
+    <ul>
+      <li>Only <strong>your own</strong> notes are ever considered. A teammate's note is never edited, and a deleted note of yours does not count.</li>
+      <li>On the update path the fields follow <a href="#patch-update">PATCH</a>'s rules: <code>text</code> is replaced; <code>headline</code> and <code>events</code> change only when you send them; <code>appendEvents</code> is allowed here (and only here on <code>POST</code>) and appends, deduped by id. If the upsert ends up creating, <code>appendEvents</code> simply becomes the note's first events.</li>
+      <li>Row rule unchanged: fine on a Done project, <code>409 row_locked</code> on an archived one, <code>404</code> on a deleted one.</li>
+      <li><code>"dryRun": true</code> (also new on this route, with or without <code>upsert</code>) answers <code>200 {"dryRun": true, "result": ..., "update": ...}</code> and writes nothing.</li>
+      <li>With an <code>Idempotency-Key</code>, a replay answers <code>{"idempotent": true, "update": ...}</code> and does not edit again.</li>
+      <li>Without <code>upsert</code> the route behaves exactly as before: every post is a new note.</li>
+    </ul>
     <h3>Body</h3>
     <table>
       <tr><th>Field</th><th>Notes</th></tr>

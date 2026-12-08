@@ -1386,11 +1386,36 @@ async function addUpdate(store: Store, req: Request, id: string, who: BotIdentit
     if (!parsed.ok) return err(400, parsed.error);
     events = parsed.events;
   }
-  // There is nothing to append to on a note that does not exist yet — a loud
-  // 400 rather than a silently dropped key, which would read as "my events
-  // were stored".
+  /**
+   * `upsert: true` (2026-12-09) — "my note on this project", not "another
+   * note". If the token's own user already has a live note here, that note is
+   * edited in place; only if there is none is one created. This is what stops
+   * a daily bot run from stacking a new card on a project every morning (or
+   * two cards, when it lost track of the id it wrote yesterday).
+   *
+   * `dryRun: true` — new on this route with the same meaning as everywhere
+   * else: full validation and the note as it WOULD be, nothing written, no
+   * Idempotency-Key consumed.
+   */
+  if (body.upsert !== undefined && typeof body.upsert !== 'boolean') return err(400, 'upsert must be a boolean');
+  if (body.dryRun !== undefined && typeof body.dryRun !== 'boolean') return err(400, 'dryRun must be a boolean');
+  const upsert = body.upsert === true;
+  const dryRun = body.dryRun === true;
+
+  // `appendEvents` only means something when there may be a note to append
+  // to, i.e. in upsert mode. On a plain create it stays a loud 400 rather than
+  // a silently dropped key, which would read as "my events were stored".
+  let appendIncoming: SowBotEvent[] | null = null;
   if (body.appendEvents !== undefined) {
-    return err(400, 'appendEvents is for PATCH only — on create, send the events list as "events"');
+    if (!upsert) {
+      return err(400, 'appendEvents is for PATCH (or POST with upsert: true) — on a plain create, send the events list as "events"');
+    }
+    if (body.events !== undefined) {
+      return err(400, 'send either events (a full replace) or appendEvents (an append), never both');
+    }
+    const parsed = parseSowBotEvents(body.appendEvents, 'appendEvents');
+    if (!parsed.ok) return err(400, parsed.error);
+    appendIncoming = parsed.events;
   }
 
   // Idempotency-Key (honoured here from 2026-12-09 — it used to be ignored, so
@@ -1398,7 +1423,7 @@ async function addUpdate(store: Store, req: Request, id: string, who: BotIdentit
   // answers `200 {idempotent: true, update}` with the note the FIRST call
   // created, and is checked before the row lock: a retry of a post that did
   // land must say so even if the project was archived in between.
-  const idem = idemRequest(req, body);
+  const idem = dryRun ? null : idemRequest(req, body);
   const prior = await idempotencyLookup(store, idem, { notes: true });
   if (prior.kind === 'reused') return idempotencyKeyReused();
 
@@ -1423,6 +1448,65 @@ async function addUpdate(store: Store, req: Request, id: string, who: BotIdentit
   );
   if (!lock.ok) return rowRefusal(lock);
   const now = new Date().toISOString();
+
+  // --- upsert: edit my existing note instead of adding another ---------------
+  if (upsert) {
+    // "Mine" = live notes this token's user wrote on this project, newest
+    // first. Deleted notes do not count (a deleted note is gone; the next
+    // upsert starts a fresh one), and neither does anybody else's.
+    const mine = ((board.updates ?? []) as unknown as ApiUpdate[])
+      .filter((u) => u.projectId === id && !u.deleted && u.by === who.displayName && (u.kind ?? 'note') === 'note')
+      .sort((a, b) => b.at.localeCompare(a.at));
+    if (mine.length) {
+      const before = mine[0];
+      // More than one already? Nothing is deleted or merged — the NEWEST is the
+      // one kept current, and the rest are reported so the caller (or a human)
+      // can decide what to do with them.
+      const duplicatesReport = mine.length > 1 ? { duplicatesFound: mine.slice(1).map((u) => u.id) } : {};
+
+      // Same per-field rules as PATCH: text replaced; headline and events only
+      // when sent (an upsert that omits them leaves them alone).
+      const after: ApiUpdate = { ...before, text: body.text.trim(), editedAt: now, editedBy: who.displayName, updatedAt: now };
+      if (headline) after.headline = headline;
+      let appendReport: { appendedIds: string[]; skippedIds: string[] } | Record<string, never> = {};
+      if (body.events !== undefined) {
+        if (events.length) after.events = events;
+        else delete after.events;
+      } else if (appendIncoming) {
+        const appended = appendSowBotEvents(before.events, appendIncoming);
+        if (!appended.ok) return err(400, appended.error);
+        if (appended.events.length) after.events = appended.events;
+        appendReport = { appendedIds: appended.appendedIds, skippedIds: appended.skippedIds };
+      }
+
+      const unchanged =
+        after.text === before.text &&
+        (after.headline ?? null) === (before.headline ?? null) &&
+        sameSowBotEvents(after.events, before.events);
+      if (dryRun) {
+        return jsonResponse(
+          200,
+          { dryRun: true, result: unchanged ? 'unchanged' : 'updated', created: false, update: unchanged ? before : after, ...appendReport, ...duplicatesReport },
+          undefined,
+        );
+      }
+      if (unchanged) {
+        // Recorded too: a retry with the same key must get the same answer.
+        await recordIdempotency(store, idem, { updateId: before.id }, Date.parse(now));
+        return jsonResponse(200, { result: 'unchanged', created: false, noop: true, update: before, ...appendReport, ...duplicatesReport }, undefined);
+      }
+      const editActivity: Activity = { id: uuid(), projectId: id, actor: who.displayName, action: 'update-edit', batchId: uuid(), source: 'api', at: now };
+      const mergedEdit = await applyToBoard(store, { updates: [after as never], activity: [editActivity as never] });
+      if (!mergedEdit) return err(503, 'conflict, retry');
+      await recordIdempotency(store, idem, { updateId: after.id }, Date.parse(now));
+      console.log(JSON.stringify({ at: now, endpoint: 'bot', op: 'update-upsert', id: id.slice(0, 8), by: who.username }));
+      return jsonResponse(200, { result: 'updated', created: false, update: after, ...appendReport, ...duplicatesReport }, undefined);
+    }
+    // No note of mine yet → fall through and create one. `appendEvents` on a
+    // note that does not exist is simply its first events.
+    if (appendIncoming) events = appendIncoming;
+  }
+
   const update = {
     id: idem ? idemId(idem, 'update', idemDay) : uuid(),
     projectId: id,
@@ -1436,6 +1520,10 @@ async function addUpdate(store: Store, req: Request, id: string, who: BotIdentit
     ...(headline ? { headline } : {}),
     ...(events.length ? { events } : {}),
   };
+  // `result`/`created` only in upsert mode, so a plain post answers exactly
+  // the body it always has.
+  const upsertReport = upsert ? { result: 'created', created: true } : {};
+  if (dryRun) return jsonResponse(200, { dryRun: true, ...upsertReport, update }, undefined);
   const activity: Activity = {
     id: idem ? idemId(idem, 'activity', idemDay) : uuid(),
     projectId: id,
@@ -1449,7 +1537,7 @@ async function addUpdate(store: Store, req: Request, id: string, who: BotIdentit
   if (!merged) return err(503, 'conflict, retry');
   await recordIdempotency(store, idem, { updateId: update.id }, Date.parse(now));
   console.log(JSON.stringify({ at: now, endpoint: 'bot', op: 'update', id: id.slice(0, 8), by: who.username }));
-  return jsonResponse(201, { update }, undefined);
+  return jsonResponse(201, { ...upsertReport, update }, undefined);
 }
 
 // ---- PATCH /projects/:id/updates/:updateId -----------------------------------

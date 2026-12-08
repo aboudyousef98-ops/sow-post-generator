@@ -1875,7 +1875,7 @@ describe('POST /projects/:id/updates — headline and events', () => {
   it('refuses appendEvents on create — there is nothing to append to yet', async () => {
     const res = await post('/projects/p1/updates', { text: 'x', appendEvents: [EV.ta] });
     expect(res.status).toBe(400);
-    expect((await res.json()).error).toBe('appendEvents is for PATCH only — on create, send the events list as "events"');
+    expect((await res.json()).error).toContain('on a plain create, send the events list as "events"');
   });
 });
 
@@ -2874,6 +2874,200 @@ describe('sourceUrl', () => {
         const json = await (await post('/projects', { name: 'Brand New Household', sourceUrl: SLACK })).json();
         expect(json.duplicates).toEqual([expect.objectContaining({ id: 'p1', matchedOn: 'sourceUrl' })]);
       });
+    });
+  });
+});
+
+// ---- POST /projects/:id/updates with upsert: true (2026-12-09) -------------
+describe('note upsert', () => {
+  const liveBotNotes = async (projectId: string) =>
+    (await readBoard()).updates.filter((u) => u.projectId === projectId && u.by === 'SOW Bot - Aboud' && !u.deleted);
+  const note = async (id: string) => (await readBoard()).updates.find((u) => u.id === id)!;
+
+  it('edits my existing note instead of adding a second one: 200, result updated', async () => {
+    const res = await post('/projects/p1/updates', { text: 'Today: permit submitted.', upsert: true });
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json).toMatchObject({ result: 'updated', created: false });
+    expect(json.update).toMatchObject({ id: 'u-bot', text: 'Today: permit submitted.', editedBy: 'SOW Bot - Aboud' });
+    expect(json.duplicatesFound).toBeUndefined();
+    expect(await liveBotNotes('p1')).toHaveLength(1);
+    const acts = (await readBoard()).activity;
+    expect(acts.filter((a) => a.action === 'update-edit')).toHaveLength(1);
+    expect(acts.filter((a) => a.action === 'update-post')).toHaveLength(0);
+  });
+
+  it('creates when I have no live note there: 201, result created', async () => {
+    await seedBotProject('pu-empty');
+    const res = await post('/projects/pu-empty/updates', { text: 'First note.', upsert: true });
+    expect(res.status).toBe(201);
+    const json = await res.json();
+    expect(json).toMatchObject({ result: 'created', created: true });
+    expect(await liveBotNotes('pu-empty')).toHaveLength(1);
+  });
+
+  it('never touches a human note, and a DELETED note of mine does not count', async () => {
+    const board = await readBoard();
+    board.updates = board.updates.filter((u) => u.id !== 'u-bot'); // leaves u-human + u-deleted
+    await store.setJSON('board', board);
+    const res = await post('/projects/p1/updates', { text: 'Fresh start.', upsert: true });
+    expect(res.status).toBe(201);
+    expect((await note('u-human')).text).toBe('A human wrote this');
+    expect((await note('u-deleted')).text).toBe('Gone');
+  });
+
+  it('each token edits its OWN note — the human token upserts the human note', async () => {
+    const res = await post('/projects/p1/updates', { text: 'Human edit via API', upsert: true }, HUMAN_TOKEN);
+    expect((await res.json()).update.id).toBe('u-human');
+    expect((await note('u-bot')).text).toBe('Original bot text');
+  });
+
+  it('with 2+ live notes of mine: updates the NEWEST, reports the others in duplicatesFound, deletes nothing', async () => {
+    const board = await readBoard();
+    board.updates.push(
+      { id: 'u-bot-new', projectId: 'p1', text: 'Newest', by: 'SOW Bot - Aboud', at: '2026-03-01T00:00:00.000Z', kind: 'note', updatedAt: '2026-03-01T00:00:00.000Z' },
+      { id: 'u-bot-mid', projectId: 'p1', text: 'Middle', by: 'SOW Bot - Aboud', at: '2026-02-01T00:00:00.000Z', kind: 'note', updatedAt: '2026-02-01T00:00:00.000Z' },
+    );
+    await store.setJSON('board', board);
+    const total = (await readBoard()).updates.length;
+
+    const json = await (await post('/projects/p1/updates', { text: 'Current state.', upsert: true })).json();
+    expect(json.update.id).toBe('u-bot-new');
+    expect(json.duplicatesFound).toEqual(['u-bot-mid', 'u-bot']);
+    expect((await readBoard()).updates).toHaveLength(total);
+    expect((await note('u-bot-mid')).text).toBe('Middle');
+    expect((await note('u-bot')).text).toBe('Original bot text');
+    expect(await liveBotNotes('p1')).toHaveLength(3);
+  });
+
+  it('the same content again is result unchanged / noop — no edit stamp, no activity', async () => {
+    const res = await post('/projects/p1/updates', { text: 'Original bot text', upsert: true });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ result: 'unchanged', created: false, noop: true });
+    expect((await note('u-bot')).editedAt).toBeUndefined();
+    expect((await readBoard()).activity).toEqual([]);
+  });
+
+  it('headline and events are only changed when sent; events replaces, appendEvents appends', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      await post('/projects/p1/updates', { text: 'v1', headline: 'Waiting on HOA', events: [EV.svt], upsert: true });
+      expect(await note('u-bot')).toMatchObject({ headline: 'Waiting on HOA', events: [expect.objectContaining({ id: 'e-svt' })] });
+      tick(2);
+      await post('/projects/p1/updates', { text: 'v2', upsert: true });
+      expect(await note('u-bot')).toMatchObject({ text: 'v2', headline: 'Waiting on HOA' });
+      expect((await note('u-bot')).events as unknown[]).toHaveLength(1);
+      tick(3);
+      const json = await (await post('/projects/p1/updates', { text: 'v2', appendEvents: [EV.svt, EV.ta], upsert: true })).json();
+      expect(json).toMatchObject({ result: 'updated', appendedIds: ['e-ta'], skippedIds: ['e-svt'] });
+      expect((await note('u-bot')).events as unknown[]).toHaveLength(2);
+    });
+  });
+
+  it('appendEvents on an upsert that CREATES becomes the first events; events + appendEvents together is a 400', async () => {
+    await seedBotProject('pu-append');
+    const json = await (await post('/projects/pu-append/updates', { text: 'x', appendEvents: [EV.ta], upsert: true })).json();
+    expect(json.result).toBe('created');
+    expect(json.update.events).toHaveLength(1);
+    expect((await post('/projects/p1/updates', { text: 'x', events: [EV.ta], appendEvents: [EV.svt], upsert: true })).status).toBe(400);
+  });
+
+  it('400s a non-boolean upsert or dryRun', async () => {
+    expect((await post('/projects/p1/updates', { text: 'x', upsert: 'yes' })).status).toBe(400);
+    expect((await post('/projects/p1/updates', { text: 'x', dryRun: 1 })).status).toBe(400);
+  });
+
+  it('without upsert nothing changed: a post still adds a new note and answers the old body', async () => {
+    const res = await post('/projects/p1/updates', { text: 'Another one' });
+    expect(res.status).toBe(201);
+    const json = await res.json();
+    expect(Object.keys(json)).toEqual(['update']);
+    expect(await liveBotNotes('p1')).toHaveLength(2);
+  });
+
+  describe('row lock', () => {
+    it('works on a Done project, is 409 row_locked on an archived one, 404 on a deleted one', async () => {
+      const board = await readBoard();
+      board.labels.push({ id: 'st-done', columnKey: 'status', name: 'Completed', isDone: true });
+      board.projects.push(
+        { id: 'pu-done', name: 'Done Job', statusId: 'st-done', updatedAt: NOW },
+        { id: 'pu-arch', name: 'Archived Job', statusId: null, archivedAt: NOW, updatedAt: NOW },
+        { id: 'pu-gone', name: 'Deleted Job', statusId: null, deletedAt: NOW, updatedAt: NOW },
+      );
+      for (const id of ['pu-done', 'pu-arch']) {
+        board.updates.push({ id: `u-${id}`, projectId: id, text: 'Old', by: 'SOW Bot - Aboud', at: NOW, kind: 'note', updatedAt: NOW });
+      }
+      await store.setJSON('board', board);
+
+      const done = await post('/projects/pu-done/updates', { text: 'Closed out.', upsert: true });
+      expect(done.status).toBe(200);
+      expect((await done.json()).update.id).toBe('u-pu-done');
+
+      const arch = await post('/projects/pu-arch/updates', { text: 'x', upsert: true });
+      expect(arch.status).toBe(409);
+      expect((await arch.json()).code).toBe('row_locked');
+      expect((await note('u-pu-arch')).text).toBe('Old');
+
+      expect((await post('/projects/pu-gone/updates', { text: 'x', upsert: true })).status).toBe(404);
+    });
+  });
+
+  describe('dryRun', () => {
+    it('reports what an upsert WOULD do and writes nothing', async () => {
+      const snapshot = JSON.stringify(await readBoard());
+      const upd = await (await post('/projects/p1/updates', { text: 'Rehearsal', upsert: true, dryRun: true })).json();
+      expect(upd).toMatchObject({ dryRun: true, result: 'updated', created: false });
+      expect(upd.update).toMatchObject({ id: 'u-bot', text: 'Rehearsal' });
+
+      await seedBotProject('pu-dry');
+      const snapshot2 = JSON.stringify(await readBoard());
+      const cre = await (await post('/projects/pu-dry/updates', { text: 'Rehearsal', upsert: true, dryRun: true })).json();
+      expect(cre).toMatchObject({ dryRun: true, result: 'created', created: true });
+      expect(JSON.stringify(await readBoard())).toBe(snapshot2);
+      expect(snapshot2).toContain(JSON.parse(snapshot).updates[0].text);
+      expect(await store.get('idempotency')).toBeNull();
+    });
+
+    it('a plain post has dryRun too, and it reports the lock', async () => {
+      const before = (await readBoard()).updates.length;
+      const res = await post('/projects/p1/updates', { text: 'Not really', dryRun: true });
+      expect(res.status).toBe(200);
+      expect((await res.json()).dryRun).toBe(true);
+      expect((await readBoard()).updates).toHaveLength(before);
+    });
+
+    it('does not consume the Idempotency-Key', async () => {
+      await post('/projects/p1/updates', { text: 'Keyed', upsert: true, dryRun: true }, BOT_TOKEN, { 'Idempotency-Key': 'ups-dry' });
+      const real = await post('/projects/p1/updates', { text: 'Keyed', upsert: true }, BOT_TOKEN, { 'Idempotency-Key': 'ups-dry' });
+      expect((await real.json()).idempotent).toBeUndefined();
+    });
+  });
+
+  describe('Idempotency-Key', () => {
+    const key = { 'Idempotency-Key': 'ups-1' };
+
+    it('a replayed upsert returns the same note and logs no second edit', async () => {
+      await post('/projects/p1/updates', { text: 'Keyed upsert', upsert: true }, BOT_TOKEN, key);
+      const again = await post('/projects/p1/updates', { text: 'Keyed upsert', upsert: true }, BOT_TOKEN, key);
+      expect(again.status).toBe(200);
+      const json = await again.json();
+      expect(json.idempotent).toBe(true);
+      expect(json.update.id).toBe('u-bot');
+      expect((await readBoard()).activity.filter((a) => a.action === 'update-edit')).toHaveLength(1);
+    });
+
+    it('a replayed upsert that CREATED does not then edit — still one note, one post', async () => {
+      await seedBotProject('pu-key');
+      const first = await (await post('/projects/pu-key/updates', { text: 'Keyed create', upsert: true }, BOT_TOKEN, key)).json();
+      const again = await (await post('/projects/pu-key/updates', { text: 'Keyed create', upsert: true }, BOT_TOKEN, key)).json();
+      expect(again).toEqual({ idempotent: true, update: first.update });
+      expect(await liveBotNotes('pu-key')).toHaveLength(1);
+    });
+
+    it('the same key with different text is 422', async () => {
+      await post('/projects/p1/updates', { text: 'Keyed upsert', upsert: true }, BOT_TOKEN, key);
+      const res = await post('/projects/p1/updates', { text: 'Other text', upsert: true }, BOT_TOKEN, key);
+      expect(res.status).toBe(422);
     });
   });
 });
