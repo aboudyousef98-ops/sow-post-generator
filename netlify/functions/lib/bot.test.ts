@@ -3909,3 +3909,268 @@ describe('coordinator is checked against the live roster', () => {
     });
   });
 });
+
+// ---- item 7: X-Bot-Run-Id, ?runId=, revert-by-run ----------------------------
+
+describe('X-Bot-Run-Id and POST /changes/runs/:runId/revert', () => {
+  const RUN = 'run-2026-12-09.morning:1';
+  const run = (id = RUN) => ({ 'X-Bot-Run-Id': id });
+  const project = async (id: string) => (await readBoard()).projects.find((p) => p.id === id)!;
+  const entriesOf = async (runId: string) => (await readBoard()).activity.filter((a) => a.runId === runId);
+
+  beforeEach(async () => {
+    const board = await readBoard();
+    board.labels.push(
+      { id: 'phase-design', columnKey: 'phase', name: 'Design', sortOrder: 10 },
+      { id: 'phase-schedule', columnKey: 'phase', name: 'Schedule', sortOrder: 20 },
+      { id: 'st-work', columnKey: 'status', name: 'Working on it', updatedAt: NOW },
+      { id: 'st-done', columnKey: 'status', name: 'Done', isDone: true, updatedAt: NOW },
+    );
+    board.projects.push({ id: 'p2', name: 'Second Project', coordinator: '', statusId: null, updatedAt: NOW });
+    await store.setJSON('board', board);
+  });
+
+  it('a malformed X-Bot-Run-Id is a 400 on any route, and nothing is written', async () => {
+    for (const bad of ['has space', 'x'.repeat(81), 'slash/y', '']) {
+      const res = await patch('/projects/p1', { coordinator: 'Omar Rajab' }, BOT_TOKEN, run(bad));
+      expect(res.status).toBe(400);
+      expect((await res.json()).error).toContain('X-Bot-Run-Id must be 1 to 80 characters');
+    }
+    expect((await readBoard()).activity).toEqual([]);
+    expect((await patch('/projects/p1', { coordinator: 'Omar Rajab' }, BOT_TOKEN, run('x'.repeat(80)))).status).toBe(200);
+  });
+
+  it('every bot writer stamps runId on its activity entry; without the header there is none', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      const created = await (await post('/projects', { name: 'Run Stamped Job' }, BOT_TOKEN, run())).json();
+      const id = created.project.id as string;
+      tick(2);
+      const patched = await (await patch(`/projects/${id}`, { coordinator: 'Omar Rajab' }, BOT_TOKEN, run())).json();
+      tick(3);
+      const note = await (await post(`/projects/${id}/updates`, { text: 'run note' }, BOT_TOKEN, run())).json();
+      tick(4);
+      await patch(`/projects/${id}/updates/${note.update.id}`, { text: 'run note, edited' }, BOT_TOKEN, run());
+      tick(5);
+      await post(`/changes/${patched.batchId}/revert`, {}, BOT_TOKEN, run());
+      tick(6);
+      await del(`/projects/${id}`, BOT_TOKEN, run());
+      tick(7);
+      await patch('/projects/p1', { coordinator: 'Omar Rajab' });
+
+      const actions = (await entriesOf(RUN)).map((a) => a.action).sort();
+      expect(actions).toEqual(['archive', 'create', 'update', 'update', 'update-edit', 'update-post']);
+      const unstamped = (await readBoard()).activity.filter((a) => a.projectId === 'p1');
+      expect(unstamped).toHaveLength(1);
+      expect('runId' in unstamped[0]).toBe(false);
+    });
+  });
+
+  it('GET /changes?runId= returns exactly that run, and combines with the other filters', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      await patch('/projects/p1', { coordinator: 'Omar Rajab' }, BOT_TOKEN, run());
+      tick(2);
+      await patch('/projects/p2', { coordinator: 'Omar Rajab' }, BOT_TOKEN, run());
+      tick(3);
+      await patch('/projects/p2', { phase: 'Design' }, BOT_TOKEN, run('other-run'));
+      const all = await (await get(`/changes?runId=${encodeURIComponent(RUN)}`)).json();
+      expect(all.changes.map((c: { projectId: string }) => c.projectId).sort()).toEqual(['p1', 'p2']);
+      expect(all.changes.every((c: { runId: string }) => c.runId === RUN)).toBe(true);
+      const one = await (await get(`/changes?runId=${encodeURIComponent(RUN)}&projectId=p2`)).json();
+      expect(one.changes).toHaveLength(1);
+      expect((await (await get('/changes?runId=nope')).json()).changes).toEqual([]);
+    });
+  });
+
+  it('reverts a whole run newest-first: chained patches unwind, the created row is archived, one board write', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      await patch('/projects/p1', { coordinator: 'Omar Rajab' }, BOT_TOKEN, run());
+      tick(2);
+      await patch('/projects/p1', { phase: 'Design' }, BOT_TOKEN, run());
+      tick(3);
+      await patch('/projects/p1', { phase: 'Schedule', coordinator: null }, BOT_TOKEN, run());
+      tick(4);
+      const created = await (await post('/projects', { name: 'Run Made Job' }, BOT_TOKEN, run())).json();
+      const newId = created.project.id as string;
+      tick(5);
+      await patch(`/projects/${newId}`, { phase: 'Design' }, BOT_TOKEN, run());
+      sendWebhookMock.mockReset();
+      const setSpy = vi.spyOn(store, 'setJSON');
+
+      tick(10);
+      const res = await post(`/changes/runs/${RUN}/revert`, {});
+      expect(res.status).toBe(200);
+      const json = await res.json();
+      expect(setSpy.mock.calls.filter(([key]) => key === 'board')).toHaveLength(1);
+      setSpy.mockRestore();
+
+      expect(json.runId).toBe(RUN);
+      expect([...json.reverted].sort()).toEqual([newId, 'p1'].sort());
+      expect(json.conflicts).toEqual([]);
+      expect(json.skipped).toEqual([]);
+      expect(json.blocked).toEqual([]);
+      expect(json.entries).toEqual({ considered: 5, ignoredOtherActors: 0 });
+      expect(json.webhooks).toEqual({ sent: 1, suppressed: 0 });
+
+      const p1 = await project('p1');
+      expect(p1.coordinator).toBe('');
+      expect(p1.phaseId ?? null).toBeNull();
+      const made = await project(newId);
+      expect(made.archivedAt).toBeTruthy();
+      expect(made.phaseId ?? null).toBeNull();
+
+      // One NET entry per row for the fields, one lifecycle entry for the archive.
+      const written = (await readBoard()).activity.filter((a) => a.batchId === json.batchId);
+      expect(written.filter((a) => a.projectId === 'p1')).toMatchObject([
+        { action: 'update', actor: 'SOW Bot - Aboud', source: 'api', changes: { phaseId: { old: 'Schedule', new: '—' } } },
+      ]);
+      expect(written.filter((a) => a.projectId === newId).map((a) => a.action).sort()).toEqual(['archive', 'update']);
+      expect(written.every((a) => !('runId' in a))).toBe(true);
+      expect(sendWebhookMock).toHaveBeenCalledTimes(1);
+      expect(sendWebhookMock.mock.calls[0][1]).toBe('project.archived');
+    });
+  });
+
+  it('only the calling token\'s own entries are reverted; another actor\'s entries under the run are counted and left', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      await patch('/projects/p1', { coordinator: 'Omar Rajab' }, BOT_TOKEN, run());
+      tick(2);
+      await patch('/projects/p2', { phase: 'Design' }, HUMAN_TOKEN, run());
+      tick(3);
+      const json = await (await post(`/changes/runs/${RUN}/revert`, {})).json();
+      expect(json.reverted).toEqual(['p1']);
+      expect(json.entries).toEqual({ considered: 1, ignoredOtherActors: 1 });
+      expect((await project('p2')).phaseId).toBe('phase-design');
+
+      // The other token has nothing of its own left to confuse: its view is its one entry.
+      tick(4);
+      const theirs = await (await post(`/changes/runs/${RUN}/revert`, {}, HUMAN_TOKEN)).json();
+      expect(theirs.reverted).toEqual(['p2']);
+      expect(theirs.entries).toEqual({ considered: 1, ignoredOtherActors: 1 });
+    });
+  });
+
+  it('respects the row lock per row: a row since moved to Done or archived is blocked, the rest revert', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      await patch('/projects/p1', { coordinator: 'Omar Rajab' }, BOT_TOKEN, run());
+      tick(2);
+      await patch('/projects/p1', { phase: 'Design' }, BOT_TOKEN, run());
+      tick(3);
+      await patch('/projects/p2', { coordinator: 'Omar Rajab' }, BOT_TOKEN, run());
+      const board = await readBoard();
+      Object.assign(board.projects.find((p) => p.id === 'p1')!, { statusId: 'st-done' });
+      await store.setJSON('board', board);
+
+      tick(4);
+      const json = await (await post(`/changes/runs/${RUN}/revert`, {})).json();
+      expect(json.reverted).toEqual(['p2']);
+      // Two locked entries on one row are reported once.
+      expect(json.blocked).toEqual([{ projectId: 'p1', action: 'update', reason: 'row_locked', detail: expect.any(String) }]);
+      expect((await project('p1')).coordinator).toBe('Omar Rajab');
+      expect((await project('p2')).coordinator).toBe('');
+    });
+  });
+
+  it('undoing the run\'s own DELETE restores the row first, which re-opens it for the run\'s older field changes', async () => {
+    await onTicks(async (tick) => {
+      await seedBotProject('p-bot');
+      tick(1);
+      await patch('/projects/p-bot', { phase: 'Design' }, BOT_TOKEN, run());
+      tick(2);
+      expect((await del('/projects/p-bot', BOT_TOKEN, run())).status).toBe(200);
+      tick(3);
+      const json = await (await post(`/changes/runs/${RUN}/revert`, {})).json();
+      expect(json.reverted).toEqual(['p-bot']);
+      expect(json.blocked).toEqual([]);
+      const row = await project('p-bot');
+      expect(row.archivedAt).toBeUndefined();
+      expect(row.phaseId ?? null).toBeNull();
+      expect(json.webhooks).toEqual({ sent: 0, suppressed: 0 });
+    });
+  });
+
+  it('a field somebody changed since is a conflict, never clobbered', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      await patch('/projects/p1', { coordinator: 'Omar Rajab', phase: 'Design' }, BOT_TOKEN, run());
+      const board = await readBoard();
+      Object.assign(board.projects.find((p) => p.id === 'p1')!, { phaseId: 'phase-schedule' });
+      await store.setJSON('board', board);
+      tick(2);
+      const json = await (await post(`/changes/runs/${RUN}/revert`, {})).json();
+      expect(json.reverted).toEqual(['p1']);
+      expect(json.conflicts).toEqual([{ projectId: 'p1', fields: ['phaseId'] }]);
+      const p1 = await project('p1');
+      expect(p1.coordinator).toBe('');
+      expect(p1.phaseId).toBe('phase-schedule');
+    });
+  });
+
+  it('dryRun reports the same result and writes nothing', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      await patch('/projects/p1', { coordinator: 'Omar Rajab' }, BOT_TOKEN, run());
+      const snapshot = JSON.stringify(await readBoard());
+      sendWebhookMock.mockReset();
+      tick(2);
+      const res = await post(`/changes/runs/${RUN}/revert`, { dryRun: true });
+      expect(res.status).toBe(200);
+      const json = await res.json();
+      expect(json).toMatchObject({ dryRun: true, runId: RUN, reverted: ['p1'], conflicts: [], skipped: [], blocked: [] });
+      expect('batchId' in json).toBe(false);
+      expect(JSON.stringify(await readBoard())).toBe(snapshot);
+      expect(sendWebhookMock).not.toHaveBeenCalled();
+      expect((await post(`/changes/runs/${RUN}/revert`, { dryRun: 'yes' })).status).toBe(400);
+    });
+  });
+
+  it('a run over the cap is a 422 run_too_large, dry run included, and nothing is reverted', async () => {
+    const board = await readBoard();
+    for (let i = 0; i < 201; i++) {
+      board.activity.push({
+        id: `big-${i}`, projectId: 'p1', actor: 'SOW Bot - Aboud', action: 'update',
+        changes: { coordinator: { old: '—', new: 'Omar Rajab' } }, batchId: `b-${i}`, source: 'api', runId: 'big-run', at: NOW,
+      });
+    }
+    await store.setJSON('board', board);
+    const snapshot = JSON.stringify(await readBoard());
+    for (const body of [{}, { dryRun: true }]) {
+      const res = await post('/changes/runs/big-run/revert', body);
+      expect(res.status).toBe(422);
+      const json = await res.json();
+      expect(json.code).toBe('run_too_large');
+      expect(json.error).toContain('201');
+    }
+    expect(JSON.stringify(await readBoard())).toBe(snapshot);
+  });
+
+  it('refusals: unknown run 404, malformed run id 400, and the run\'s own id as X-Bot-Run-Id 400', async () => {
+    await patch('/projects/p1', { coordinator: 'Omar Rajab' }, BOT_TOKEN, run());
+    const none = await post('/changes/runs/never-ran/revert', {});
+    expect(none.status).toBe(404);
+    expect((await none.json()).code).toBe('not_found');
+    expect((await post('/changes/runs/bad%20id/revert', {})).status).toBe(400);
+    const same = await post(`/changes/runs/${RUN}/revert`, {}, BOT_TOKEN, run());
+    expect(same.status).toBe(400);
+    expect((await same.json()).error).toContain('must not be the run being reverted');
+    expect((await project('p1')).coordinator).toBe('Omar Rajab');
+  });
+
+  it('a second revert of the same run changes nothing more', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      await patch('/projects/p1', { coordinator: 'Omar Rajab' }, BOT_TOKEN, run());
+      tick(2);
+      expect((await (await post(`/changes/runs/${RUN}/revert`, {})).json()).reverted).toEqual(['p1']);
+      tick(3);
+      const again = await (await post(`/changes/runs/${RUN}/revert`, {})).json();
+      expect(again.reverted).toEqual([]);
+      expect(again.conflicts).toEqual([{ projectId: 'p1', fields: ['coordinator'] }]);
+      expect(again.note).toContain('nothing reverted');
+    });
+  });
+});

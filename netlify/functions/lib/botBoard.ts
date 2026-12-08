@@ -127,6 +127,8 @@ export interface Activity {
   changes?: Record<string, { old: string; new: string }>;
   batchId?: string;
   source?: string;
+  /** The caller's `X-Bot-Run-Id` — groups every write of one bot run. */
+  runId?: string;
   at: string;
 }
 

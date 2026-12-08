@@ -63,6 +63,16 @@ type Store = ReturnType<typeof getSowpostStore>;
 
 const uuid = () => crypto.randomUUID();
 
+// ---- X-Bot-Run-Id (item 7, 2026-12-09) --------------------------------------
+//
+// One id the bot picks per run and sends on every write of that run. Stored as
+// `runId` on each activity entry, so a whole run can be listed
+// (`GET /changes?runId=`) and undone (`POST /changes/runs/:runId/revert`)
+// without the bot keeping its own list of batch ids.
+const RUN_ID = /^[A-Za-z0-9._:-]{1,80}$/;
+const RUN_ID_RULE = (what: string) => `${what} must be 1 to 80 characters of letters, digits, ".", "_", ":" or "-"`;
+const runTag = (who: BotIdentity): { runId?: string } => (who.runId ? { runId: who.runId } : {});
+
 // Every field a redesign-touching PATCH can set — drives both the
 // redesignUpdatedAt stamp and the redesignHistory append (2026-11-30).
 const REDESIGN_FIELD_KEYS = [
@@ -404,6 +414,14 @@ export default async (req: Request): Promise<Response> => {
   // Best-effort lastUsedAt touch — never blocks or fails the request.
   void touchLastUsed(store, who.token).catch(() => {});
 
+  // X-Bot-Run-Id (item 7): optional; when sent it must be well-formed, and it
+  // is then stamped as `runId` on every activity entry this request writes.
+  const runHeader = req.headers.get('x-bot-run-id');
+  if (runHeader !== null) {
+    if (!RUN_ID.test(runHeader)) return err(400, RUN_ID_RULE('X-Bot-Run-Id'));
+    who.runId = runHeader;
+  }
+
   // Who is "the bot" for lastHumanActivity* — owners of a live token.
   const bots = botNameSet(tokens ?? [], roster);
 
@@ -429,6 +447,10 @@ export default async (req: Request): Promise<Response> => {
     // GET /changes
     if (seg.length === 1 && seg[0] === 'changes' && method === 'GET') {
       return await getChanges(store, url);
+    }
+    // POST /changes/runs/:runId/revert
+    if (seg.length === 4 && seg[0] === 'changes' && seg[1] === 'runs' && seg[3] === 'revert' && method === 'POST') {
+      return await revertRun(store, req, seg[2], who);
     }
     // POST /changes/:batchId/revert
     if (seg.length === 3 && seg[0] === 'changes' && seg[2] === 'revert' && method === 'POST') {
@@ -662,6 +684,8 @@ async function getChanges(store: Store, url: URL): Promise<Response> {
   const projectId = url.searchParams.get('projectId');
   const batchId = url.searchParams.get('batchId');
   const since = url.searchParams.get('since');
+  // `runId` (item 7): every entry written under one `X-Bot-Run-Id`. Exact match.
+  const runId = url.searchParams.get('runId');
   // `actor` and `action` added 2026-12-01 (SOW Bot): without them, finding
   // "every project I created since the run started" meant pulling the whole
   // capped 5,000-entry log and filtering client-side. `action` takes a
@@ -675,6 +699,7 @@ async function getChanges(store: Store, url: URL): Promise<Response> {
     .filter((a) => (projectId ? a.projectId === projectId : true))
     .filter((a) => (batchId ? a.batchId === batchId : true))
     .filter((a) => (since ? a.at >= since : true))
+    .filter((a) => (runId ? a.runId === runId : true))
     // Case-insensitive exact match, same rule as `?status=`/`?coordinator=`
     // on GET /board — actors are display names ("SOW Bot - Aboud"), which
     // nobody wants to case-match by hand.
@@ -892,6 +917,7 @@ async function createProject(store: Store, req: Request, who: BotIdentity, roste
     changes: { name: { old: '—', new: name } },
     batchId,
     source: 'api',
+    ...runTag(who),
     at: now,
   };
 
@@ -1229,7 +1255,7 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
     ...redesignExtra,
     ...sfNotesExtra,
   };
-  const activity: Activity = { id: uuid(), projectId: id, actor: who.displayName, action: 'update', changes, batchId, source: 'api', at: now };
+  const activity: Activity = { id: uuid(), projectId: id, actor: who.displayName, action: 'update', changes, batchId, source: 'api', ...runTag(who), at: now };
 
   const records = ((await store.get('records', { type: 'json' })) as Parameters<typeof linkFromRecords>[0] | null) ?? [];
   const loads = coordinatorLoads(board.projects as unknown as Project[], labels);
@@ -1355,7 +1381,7 @@ async function removeProject(store: Store, req: Request, id: string, who: BotIde
   // skips archivedAt/deletedAt: "logged as their own actions"). So
   // reverseFromActivity, which only understands a `changes` diff, cannot
   // reverse it — revertBatch handles the lifecycle actions explicitly instead.
-  const activity: Activity = { id: uuid(), projectId: id, actor: who.displayName, action: 'archive', batchId, source: 'api', at: now };
+  const activity: Activity = { id: uuid(), projectId: id, actor: who.displayName, action: 'archive', batchId, source: 'api', ...runTag(who), at: now };
 
   const merged = await applyToBoard(store, { projects: [after as never], activity: [activity as never] });
   if (!merged) return err(503, 'conflict, retry');
@@ -1509,7 +1535,7 @@ async function addUpdate(store: Store, req: Request, id: string, who: BotIdentit
         await recordIdempotency(store, idem, { updateId: before.id }, Date.parse(now));
         return jsonResponse(200, { result: 'unchanged', created: false, noop: true, update: before, ...appendReport, ...duplicatesReport }, undefined);
       }
-      const editActivity: Activity = { id: uuid(), projectId: id, actor: who.displayName, action: 'update-edit', batchId: uuid(), source: 'api', at: now };
+      const editActivity: Activity = { id: uuid(), projectId: id, actor: who.displayName, action: 'update-edit', batchId: uuid(), source: 'api', ...runTag(who), at: now };
       const mergedEdit = await applyToBoard(store, { updates: [after as never], activity: [editActivity as never] });
       if (!mergedEdit) return err(503, 'conflict, retry');
       await recordIdempotency(store, idem, { updateId: after.id }, Date.parse(now));
@@ -1545,6 +1571,7 @@ async function addUpdate(store: Store, req: Request, id: string, who: BotIdentit
     action: 'update-post',
     batchId: idem ? idemId(idem, 'batch', idemDay) : uuid(),
     source: 'api',
+    ...runTag(who),
     at: now,
   };
   const merged = await applyToBoard(store, { updates: [update as never], activity: [activity as never] });
@@ -1725,6 +1752,7 @@ async function editUpdate(store: Store, req: Request, projectId: string, updateI
     action: 'update-edit',
     batchId: uuid(),
     source: 'api',
+    ...runTag(who),
     at: now,
   };
 
@@ -1850,7 +1878,7 @@ async function revertBatch(store: Store, batchId: string, who: BotIdentity): Pro
       changedProjects.push(after);
       // No `changes` map — the lifecycle actions are their own event, exactly
       // as the browser board logs them (see removeProject above).
-      newActivity.push({ id: uuid(), projectId: p.id, actor: who.displayName, action: target, batchId: newBatch, source: 'api', at: now });
+      newActivity.push({ id: uuid(), projectId: p.id, actor: who.displayName, action: target, batchId: newBatch, source: 'api', ...runTag(who), at: now });
       reverted.push(p.id);
       // Reverting a create archives the row, which is the same disappearance
       // as DELETE /projects/:id — so it emits the same event. Queued, not
@@ -1876,7 +1904,7 @@ async function revertBatch(store: Store, batchId: string, who: BotIdentity): Pro
     const after: Project = { ...p, ...patch, updatedAt: now, updatedBy: who.displayName };
     const changes = changesFor(p, patch, labels);
     changedProjects.push(after);
-    newActivity.push({ id: uuid(), projectId: p.id, actor: who.displayName, action: 'update', changes, batchId: newBatch, source: 'api', at: now });
+    newActivity.push({ id: uuid(), projectId: p.id, actor: who.displayName, action: 'update', changes, batchId: newBatch, source: 'api', ...runTag(who), at: now });
     reverted.push(p.id);
   }
 
@@ -1895,4 +1923,179 @@ async function revertBatch(store: Store, batchId: string, who: BotIdentity): Pro
   }
   console.log(JSON.stringify({ at: now, endpoint: 'bot', op: 'revert', of: batchId.slice(0, 8), into: newBatch.slice(0, 8), by: who.username }));
   return jsonResponse(200, { batchId: newBatch, reverted, conflicts, skipped, blocked }, undefined);
+}
+
+// ---- POST /changes/runs/:runId/revert ---------------------------------------
+
+/** How many of a run's entries one call will reverse. Over it is a 422, never
+ *  a partial revert — half a run undone is harder to reason about than none. */
+const RUN_REVERT_MAX = 200;
+/** `project.archived` sends per call; the rest are counted, not sent. */
+const RUN_REVERT_WEBHOOK_MAX = 20;
+const RUN_TOO_LARGE = 'run_too_large';
+
+/**
+ * Undo everything ONE run wrote (item 7). Differs from revertBatch in four
+ * deliberate ways:
+ *
+ *  - OWN entries only, fields included: an entry counts only when its actor
+ *    is the calling token's user and it came through this API. Somebody
+ *    else's entries under the same run id are counted and left alone.
+ *  - Newest first, onto a WORKING COPY: a run usually touches one row several
+ *    times (create, then patch, then patch). Each entry is reversed against
+ *    the row as the previous reversals left it, so the chain unwinds cleanly
+ *    instead of every older entry reading as "changed since".
+ *  - ONE board write, and one activity entry per row for the NET change (plus
+ *    one archive/restore entry when the row's filed state flipped).
+ *  - Capped (RUN_REVERT_MAX) and rehearsable (`dryRun: true`).
+ *
+ * The row lock is the same one revertBatch applies, checked against the
+ * working copy — so undoing the run's own DELETE (a restore) first re-opens
+ * the row for the run's older field changes, while a row a human has since
+ * archived, or that sits in Done, is reported in `blocked` as `row_locked`.
+ */
+async function revertRun(store: Store, req: Request, runId: string, who: BotIdentity): Promise<Response> {
+  if (!RUN_ID.test(runId)) return err(400, RUN_ID_RULE('runId'));
+  // The entries this call writes are stamped with the CALL's run id. Sending
+  // the run being reverted would file the undo under the run it undoes, and a
+  // second revert of that run would then undo the undo.
+  if (who.runId === runId) {
+    return err(400, 'X-Bot-Run-Id on this call must not be the run being reverted — send a different run id, or none');
+  }
+  const body = (await readJsonBody(req)) as Record<string, unknown> | null | 'too-large';
+  if (body === 'too-large') return err(413, 'payload too large');
+  if (body && body.dryRun !== undefined && typeof body.dryRun !== 'boolean') return err(400, 'dryRun must be a boolean');
+  const dryRun = !!body && body.dryRun === true;
+
+  const board = await readBoard(store);
+  const labels = board.labels as unknown as Label[];
+  const projects = board.projects as unknown as Project[];
+  const activity = board.activity as unknown as Activity[];
+  const updates = (board.updates ?? []) as unknown as UpdateLike[];
+
+  const inRun = activity.filter((a) => a.runId === runId && REVERSIBLE_ACTIONS.has(a.action ?? ''));
+  const own = inRun.filter((a) => a.actor === who.displayName && a.source === 'api');
+  const ignoredOtherActors = inRun.length - own.length;
+  if (own.length === 0) return err(404, 'no reversible changes by this token for that run');
+  if (own.length > RUN_REVERT_MAX) {
+    return err(
+      422,
+      `run has ${own.length} reversible entries — the cap is ${RUN_REVERT_MAX} per call; revert it batch by batch with POST /changes/:batchId/revert`,
+      RUN_TOO_LARGE,
+    );
+  }
+  // Newest first; entries stamped in the same millisecond unwind in reverse log order.
+  const ordered = own
+    .map((entry, i) => ({ entry, i }))
+    .sort((a, b) => (a.entry.at < b.entry.at ? 1 : a.entry.at > b.entry.at ? -1 : b.i - a.i))
+    .map((x) => x.entry);
+
+  const now = new Date().toISOString();
+  const original = new Map(projects.map((p) => [p.id, p]));
+  const working = new Map<string, Project>();
+  const netPatch = new Map<string, Record<string, unknown>>();
+  const fieldSets = (m: Map<string, Set<string>>, id: string, fields: string[]) => {
+    const set = m.get(id) ?? new Set<string>();
+    for (const f of fields) set.add(f);
+    m.set(id, set);
+  };
+  const conflictSets = new Map<string, Set<string>>();
+  const skippedSets = new Map<string, Set<string>>();
+  const blocked: BlockedRevert[] = [];
+  const block = (b: BlockedRevert) => {
+    if (!blocked.some((x) => x.projectId === b.projectId && x.action === b.action && x.reason === b.reason)) blocked.push(b);
+  };
+
+  for (const entry of ordered) {
+    const p = working.get(entry.projectId) ?? original.get(entry.projectId);
+    if (!p || p.deletedAt) continue;
+
+    if (entry.action !== 'update') {
+      if (entry.action === 'create') {
+        const verdict = botRemovable(p, activity, updates, who.displayName);
+        if (!verdict.ok) {
+          block({ projectId: p.id, action: 'create', reason: verdict.reason, detail: verdict.detail });
+          continue;
+        }
+      }
+      const target = LIFECYCLE_INVERSE[entry.action ?? ''];
+      const alreadyThere = target === 'archive' ? !!p.archivedAt : !p.archivedAt;
+      if (alreadyThere) {
+        fieldSets(conflictSets, p.id, ['archivedAt']);
+        continue;
+      }
+      if (target === 'archive') {
+        const lock = rowWriteGuard(p, labels, 'field');
+        if (!lock.ok && lock.status === 409) {
+          block({ projectId: p.id, action: entry.action ?? '', reason: lock.code, detail: lock.error });
+          continue;
+        }
+      }
+      working.set(p.id, { ...p, archivedAt: target === 'archive' ? now : undefined });
+      continue;
+    }
+
+    const lock = rowWriteGuard(p, labels, 'field');
+    if (!lock.ok && lock.status === 409) {
+      block({ projectId: p.id, action: 'update', reason: lock.code, detail: lock.error });
+      continue;
+    }
+    const { patch, conflicts: c, skipped: s } = reverseFromActivity(entry, p, labels);
+    if (c.length) fieldSets(conflictSets, p.id, c);
+    if (s.length) fieldSets(skippedSets, p.id, s);
+    if (Object.keys(patch).length === 0) continue;
+    working.set(p.id, { ...p, ...patch });
+    netPatch.set(p.id, { ...(netPatch.get(p.id) ?? {}), ...patch });
+  }
+
+  const newBatch = uuid();
+  const changedProjects: Project[] = [];
+  const newActivity: Activity[] = [];
+  const reverted: string[] = [];
+  const archived: Project[] = [];
+  for (const [id, w] of working) {
+    const before = original.get(id)!;
+    const changes = changesFor(before, netPatch.get(id) ?? {}, labels);
+    const filed = !!before.archivedAt !== !!w.archivedAt ? (w.archivedAt ? 'archive' : 'restore') : null;
+    if (Object.keys(changes).length === 0 && !filed) continue;
+    const after: Project = { ...w, updatedAt: now, updatedBy: who.displayName };
+    changedProjects.push(after);
+    const base = { projectId: id, actor: who.displayName, batchId: newBatch, source: 'api', ...runTag(who), at: now };
+    if (Object.keys(changes).length) newActivity.push({ ...base, id: uuid(), action: 'update', changes });
+    if (filed) newActivity.push({ ...base, id: uuid(), action: filed });
+    if (filed === 'archive') archived.push(after);
+    reverted.push(id);
+  }
+
+  const listed = (m: Map<string, Set<string>>) => [...m].map(([projectId, fields]) => ({ projectId, fields: [...fields] }));
+  const report = {
+    runId,
+    reverted,
+    conflicts: listed(conflictSets),
+    skipped: listed(skippedSets),
+    blocked,
+    entries: { considered: own.length, ignoredOtherActors },
+  };
+
+  if (dryRun) return jsonResponse(200, { dryRun: true, ...report }, undefined);
+  if (changedProjects.length === 0) {
+    const note = blocked.length
+      ? 'nothing reverted — see `blocked`'
+      : skippedSets.size
+        ? 'nothing reverted — see `skipped`, those fields cannot be reversed from the log'
+        : 'nothing reverted — every field changed since';
+    return jsonResponse(200, { batchId: newBatch, ...report, note }, undefined);
+  }
+  const merged = await applyToBoard(store, { projects: changedProjects as never[], activity: newActivity as never[] });
+  if (!merged) return err(503, 'conflict, retry');
+  const toSend = archived.slice(0, RUN_REVERT_WEBHOOK_MAX);
+  for (const p of toSend) {
+    await sendWebhook(store, 'project.archived', archivedPayload(p, labels, who.displayName, now));
+  }
+  console.log(JSON.stringify({ at: now, endpoint: 'bot', op: 'revert-run', entries: own.length, into: newBatch.slice(0, 8), by: who.username }));
+  return jsonResponse(
+    200,
+    { batchId: newBatch, ...report, webhooks: { sent: toSend.length, suppressed: archived.length - toSend.length } },
+    undefined,
+  );
 }

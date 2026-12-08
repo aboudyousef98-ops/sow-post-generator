@@ -144,6 +144,7 @@ const html = `<!DOCTYPE html>
     <tr><td>409</td><td><code>row_locked</code></td><td>The project is archived or Done and closed to this write &mdash; the body also carries <code>rowState</code>. See <a href="#row-lock">Closed rows</a></td></tr>
     <tr><td>413</td><td><code>payload_too_large</code></td><td>Request body over the size cap</td></tr>
     <tr><td>422</td><td><code>idempotency_key_reused</code></td><td>The <code>Idempotency-Key</code> was already used for a different request in the last 24 hours &mdash; nothing was written; send a new key. See <a href="#idempotency">Idempotency keys</a></td></tr>
+    <tr><td>422</td><td><code>run_too_large</code></td><td><a href="#post-revert-run">POST /changes/runs/:runId/revert</a> only: the run has more than 200 reversible entries &mdash; nothing was reverted; revert it batch by batch</td></tr>
     <tr><td>500</td><td><code>internal_error</code></td><td>Unexpected server error</td></tr>
     <tr><td>503</td><td><code>unavailable</code></td><td>Write conflict on the underlying store &mdash; safe to retry</td></tr>
   </table>
@@ -210,6 +211,7 @@ const html = `<!DOCTYPE html>
       <li><a href="#timeline-events">Timeline events</a></li>
       <li><a href="#get-changes">GET /changes</a></li>
       <li><a href="#post-revert">POST /changes/:batchId/revert</a></li>
+      <li><a href="#run-id">X-Bot-Run-Id</a> &amp; <a href="#post-revert-run">POST /changes/runs/:runId/revert</a></li>
     </ul>
   </div>
 
@@ -1251,10 +1253,11 @@ const html = `<!DOCTYPE html>
       <tr><td><code>projectId</code></td><td>Only changes for this project</td></tr>
       <tr><td><code>batchId</code></td><td>Only changes in this batch</td></tr>
       <tr><td><code>since</code></td><td>Only changes at or after this timestamp</td></tr>
+      <tr><td><code>runId</code></td><td>Only changes written under this <a href="#run-id">X-Bot-Run-Id</a> (exact match). Each such entry also carries <code>"runId"</code></td></tr>
       <tr><td><code>actor</code></td><td>Only changes by this person or bot, matched on <strong>display name</strong> (<code>SOW Bot - Aboud</code>), case-insensitively</td></tr>
       <tr><td><code>action</code></td><td>Only these actions. Comma-separated for several: <code>create,archive</code>. One of <code>create</code> | <code>update</code> | <code>archive</code> | <code>restore</code> | <code>update-post</code> | <code>update-edit</code> | <code>update-delete</code></td></tr>
     </table>
-    <p>All five compose, so "everything I created since my run started" is one call:</p>
+    <p>They all compose, so "everything I created since my run started" is one call:</p>
     <pre><code>curl "$SITE/api/bot/v1/changes?actor=SOW+Bot+-+Aboud&amp;action=create&amp;since=2026-12-01T06:00:00Z" \\
   -H "Authorization: Bearer $SOW_BOT_TOKEN"</code></pre>
     <p class="muted">
@@ -1264,7 +1267,9 @@ const html = `<!DOCTYPE html>
       is left alone, rather than being yanked out from under them.
       <strong>There is no single batch covering a whole run</strong> &mdash;
       <code>POST /projects</code> mints a fresh <code>batchId</code> per project, so N creations are
-      N batches.
+      N batches. To group a whole run, send an <a href="#run-id">X-Bot-Run-Id</a> on every write
+      and use <code>?runId=</code> here, or undo it in one call with
+      <a href="#post-revert-run">POST /changes/runs/:runId/revert</a>.
     </p>
     <h3>Example</h3>
     <pre><code>curl "$SITE/api/bot/v1/changes?projectId=p_123&amp;since=2026-11-20T00:00:00Z" \\
@@ -1345,6 +1350,80 @@ const html = `<!DOCTYPE html>
       <code>reverted</code> and a <code>note</code> saying why &mdash; check
       <code>conflicts</code>, <code>skipped</code> and <code>blocked</code> rather than the status
       code.
+    </p>
+  </div>
+
+  <h2 id="run-id">Run ids</h2>
+  <div class="ep">
+    <p>
+      Send the optional header <code>X-Bot-Run-Id</code> on every write of one run (one morning
+      sync, one backfill). It is stored as <code>runId</code> on each activity entry that request
+      writes &mdash; create, PATCH, DELETE, note post, note edit and revert &mdash; so the whole run
+      can be listed with <a href="#get-changes">GET /changes?runId=</a> and undone with
+      <a href="#post-revert-run">POST /changes/runs/:runId/revert</a>.
+    </p>
+    <table>
+      <tr><th>Rule</th><th>Detail</th></tr>
+      <tr><td>Format</td><td>1&ndash;80 characters of letters, digits, <code>.</code> <code>_</code> <code>:</code> <code>-</code>. Anything else (including an empty value) is a <code>400</code> on any route, and nothing is written. e.g. <code>morning-2026-12-09T06:00</code></td></tr>
+      <tr><td>Optional</td><td>No header, no <code>runId</code> &mdash; everything behaves as before</td></tr>
+      <tr><td>You pick it</td><td>The server does not mint or check uniqueness. Use a new id per run; reusing one merges the two runs</td></tr>
+      <tr><td>Not an idempotency key</td><td>It never suppresses a write. An idempotent <strong>replay</strong> writes no new entry, so it adds nothing to the run</td></tr>
+      <tr><td>dryRun</td><td>A dry run writes no entry, so it is not part of the run</td></tr>
+    </table>
+    <pre><code>curl -X PATCH "$SITE/api/bot/v1/projects/p_123" \\
+  -H "Authorization: Bearer $SOW_BOT_TOKEN" \\
+  -H "X-Bot-Run-Id: morning-2026-12-09" \\
+  -H "Content-Type: application/json" \\
+  -d '{"phase":"Schedule"}'</code></pre>
+  </div>
+
+  <h2 id="post-revert-run">Revert a whole run</h2>
+  <div class="ep">
+    <p><span class="method m-post">POST</span><span class="path">/api/bot/v1/changes/runs/:runId/revert</span></p>
+    <p>
+      Reverses every reversible change <strong>your token</strong> wrote under one
+      <a href="#run-id">run id</a>, in a single board write. Same reversible actions and the same
+      conflict-safe rule as <a href="#post-revert">reverting a batch</a>, with these differences:
+    </p>
+    <table>
+      <tr><th>Rule</th><th>Detail</th></tr>
+      <tr><td>Own entries only</td><td>Only entries whose actor is your token's user are touched &mdash; field changes included (a batch revert reverses anyone's field change; this does not). Entries another user wrote under the same run id are counted in <code>entries.ignoredOtherActors</code> and left alone</td></tr>
+      <tr><td>Newest first</td><td>Entries are unwound newest to oldest, each against the row as the previous step left it. A row you created and then patched three times unwinds cleanly: the patches come off, then the create is reverted (the row is archived)</td></tr>
+      <tr><td>Row lock</td><td>A row that is now archived or Done is reported in <code>blocked</code> with <code>row_locked</code> (once per row) and the other rows still revert. Undoing the run's <strong>own</strong> DELETE restores the row first, which re-opens it for the run's older field changes</td></tr>
+      <tr><td>Cap</td><td>At most <strong>200</strong> reversible entries per run. Over that is <code>422</code> with <code>code: "run_too_large"</code> and nothing is reverted &mdash; list the run with <code>GET /changes?runId=</code> and revert it batch by batch</td></tr>
+      <tr><td><code>dryRun</code></td><td>Body <code>{"dryRun": true}</code> returns the same report with <code>"dryRun": true</code> and no <code>batchId</code>; nothing is written and no webhook is sent</td></tr>
+      <tr><td>Webhooks</td><td><code>project.archived</code> is sent for at most 20 rows this call archives; <code>webhooks.suppressed</code> counts the rest. Poll <a href="#get-board">GET /board</a> for the full picture</td></tr>
+      <tr><td>Logging</td><td>One <code>update</code> entry per row for the <strong>net</strong> field change, plus one <code>archive</code>/<code>restore</code> entry when the row's filed state flipped, all under the returned <code>batchId</code></td></tr>
+      <tr><td><code>X-Bot-Run-Id</code> on this call</td><td>Optional, and must <strong>not</strong> be the run being reverted (<code>400</code>) &mdash; otherwise the undo would be filed under the run it undoes</td></tr>
+    </table>
+    <h3>Example</h3>
+    <pre><code>curl -X POST "$SITE/api/bot/v1/changes/runs/morning-2026-12-09/revert" \\
+  -H "Authorization: Bearer $SOW_BOT_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{"dryRun": true}'</code></pre>
+    <h3>Response</h3>
+    <pre><code>{
+  "batchId": "b_120",
+  "runId": "morning-2026-12-09",
+  "reverted": ["p_123", "p_130"],
+  "conflicts": [ { "projectId": "p_124", "fields": ["status"] } ],
+  "skipped": [],
+  "blocked": [
+    { "projectId": "p_125", "action": "update", "reason": "row_locked", "detail": "..." }
+  ],
+  "entries": { "considered": 14, "ignoredOtherActors": 0 },
+  "webhooks": { "sent": 1, "suppressed": 0 }
+}</code></pre>
+    <p class="muted">
+      <code>reverted</code>, <code>conflicts</code>, <code>skipped</code> and <code>blocked</code> mean
+      what they mean on a batch revert. A run with no reversible entries of yours is a
+      <code>404</code>; when entries exist but nothing could be reverted the answer is
+      <code>200</code> with an empty <code>reverted</code> and a <code>note</code>. Reverting the same
+      run twice is safe: the second call finds every field already moved on. To undo the undo,
+      revert the returned <code>batchId</code>. The activity log keeps the newest 5,000 entries, so
+      revert a bad run soon &mdash; entries that have aged out can no longer be reversed. Notes
+      posted during the run are not removed (edit them with
+      <a href="#patch-update">PATCH /projects/:id/updates/:updateId</a>).
     </p>
   </div>
 
