@@ -39,6 +39,7 @@ import {
   serializeRow,
 } from './lib/botBoard';
 import { type AhjLike, type RecordLike as MatchRecord, matchReport } from './lib/botMatch';
+import { flagReasonsSummary, parseFlagReasons, sameFlagReasons } from './lib/botFlagReasons';
 import { type SfNotes, type SfNotesFill, fillEmptySfNotes, parseSfNotes, sfNotesSummary } from './lib/botSfNotes';
 import {
   type SowBotEvent,
@@ -143,7 +144,18 @@ const FIELD_COLUMN: Record<string, string> = {
   coordinator: 'coordinator',
   designedDate: 'designedDate',
   rating: 'rating',
+  // Added 2026-12-08, the same change that gave the Pre-Design section its
+  // "SVT partner" and "Flag reasons" columns — which is precisely the
+  // follow-through the note below used to ask for. Both are now in
+  // MANAGEABLE_COLUMNS (src/lib/columnPerms) and PATCH_COLUMN
+  // (src/board/BoardTab.tsx), so an admin can restrict either, and a MEMBER
+  // token answers to the same rule a human member does.
+  svtPartner: 'svtPartner',
+  flagReasons: 'flagReasons',
 };
+// (SVT members' OWN narrower rule — pair-scoped, pre-design-only — lives in
+// src/lib/teamPerms and is enforced in the browser. It is not a columnPerms
+// rule and cannot be expressed in this map; a bot token is not an SVT member.)
 // `redesign`/`redesignNote`/`redesignSource` (Aboud 2026-11-29) have no entry
 // here either, but for the opposite reason to `installFeedback` below: there
 // is no board UI column for them to restrict in the first place — the field
@@ -195,6 +207,10 @@ async function recordIdempotency(store: Store, key: string | null, batchId: stri
 
 function displayValue(key: string, value: unknown, labels: Label[]): string {
   if (key === 'redesignTypes') return Array.isArray(value) && value.length ? value.join(', ') : '—';
+  // flagReasons is stored as IDS and logged in WORDS — the same labels the
+  // board's own edit of this field writes (src/lib/board.displayValue), so the
+  // activity bell shows one vocabulary whichever lane wrote the change.
+  if (key === 'flagReasons') return flagReasonsSummary(Array.isArray(value) ? (value as string[]) : []);
   // sfNotes is an OBJECT — `String(value)` below would log "[object Object]".
   // The log carries the section LABELS and never the text, exactly as the
   // browser's own xlsx-import path logs it (src/lib/board.activityForPatch),
@@ -209,6 +225,15 @@ function displayValue(key: string, value: unknown, labels: Label[]): string {
 function changesFor(before: Project, patch: Record<string, unknown>, labels: Label[]): Record<string, { old: string; new: string }> {
   const changes: Record<string, { old: string; new: string }> = {};
   for (const key of Object.keys(patch)) {
+    // flagReasons is an ARRAY: the `===` below compares references, so without
+    // a SET compare every re-assertion of the same reasons would log a fresh
+    // change forever — the exact fix src/lib/board.activityForPatch needed for
+    // the browser lane. Absent and [] are not a change; they mean the same.
+    if (key === 'flagReasons') {
+      if (sameFlagReasons(before.flagReasons, patch.flagReasons as string[] | undefined)) continue;
+      changes[key] = { old: displayValue(key, before[key], labels), new: displayValue(key, patch[key], labels) };
+      continue;
+    }
     if (before[key] === patch[key]) continue;
     changes[key] = { old: displayValue(key, before[key], labels), new: displayValue(key, patch[key], labels) };
   }
@@ -231,6 +256,48 @@ function archivedPayload(p: Project, labels: Label[], actor: string, archivedAt:
   return { project: { id: p.id, name: p.name, status: labelName(labels, p.statusId) }, archivedAt, actor };
 }
 
+// ---- roster resolution (svtPartner) ----------------------------------------
+
+/** The roster rows this file reads — the same shape `authenticate` is given. */
+export interface RosterUser {
+  username: string;
+  displayName?: string;
+  role?: string;
+  deletedAt?: string;
+}
+
+/**
+ * Resolve a people-field value against the LIVE roster (Aboud 2026-12-07,
+ * `svtPartner`). Returns the roster's own spelling of the name, `''` for a
+ * clear, or `null` when nobody live answers to it.
+ *
+ * Validated, unlike `coordinator`, which this API has always taken as free
+ * text. That is NOT an oversight being inherited: `svtPartner` is the thing
+ * that grants an SVT member their edit on a pre-design row (src/lib/teamPerms
+ * pairs by display name), so a typo does not merely mislabel a row — it pairs
+ * the row to nobody, and the SVT side then cannot touch a project the board
+ * says is theirs. `coordinator` is left exactly as it was: tightening a field
+ * SOW Bot already writes every morning is a separate decision with its own
+ * blast radius, and this change is additive by design.
+ *
+ * Matched case-insensitively and canonicalised to the roster's spelling —
+ * the same courtesy `resolveLabelName` extends to status/phase names, and the
+ * same rule `?coordinator=`/`?actor=` already filter by. One spelling reaches
+ * the blob whatever the bot sent, so teamPerms' exact-match pairing holds.
+ */
+export function resolveRosterName(users: RosterUser[], raw: string): string | null {
+  const want = raw.trim().toLowerCase();
+  if (!want) return '';
+  const hit = users.find((u) => !u.deletedAt && (u.displayName ?? '').trim().toLowerCase() === want);
+  return hit?.displayName?.trim() ?? null;
+}
+
+/** The live roster display names, for the error message. */
+function rosterNames(users: RosterUser[]): string {
+  const names = users.filter((u) => !u.deletedAt && (u.displayName ?? '').trim()).map((u) => (u.displayName ?? '').trim());
+  return names.length ? names.join(', ') : '(the roster is empty)';
+}
+
 function defaultStatusId(labels: Label[]): string | null {
   const status = labels.filter((l) => l.columnKey === 'status' && !l.archived);
   return (status.find((l) => l.isDefault) ?? status[0])?.id ?? null;
@@ -249,8 +316,9 @@ export default async (req: Request): Promise<Response> => {
   // Authenticate against the LIVE users + tokens blobs.
   const [tokens, users] = await Promise.all([
     store.get('tokens', { type: 'json' }) as Promise<TokenRecord[] | null>,
-    store.get('users', { type: 'json' }) as Promise<{ username: string; displayName?: string; role?: string; deletedAt?: string }[] | null>,
+    store.get('users', { type: 'json' }) as Promise<RosterUser[] | null>,
   ]);
+  const roster = users ?? [];
   const who = authenticate(parseBearer(req.headers.get('authorization')), tokens ?? [], users ?? []);
   if (!who) return err(401, 'invalid or revoked token');
 
@@ -286,7 +354,7 @@ export default async (req: Request): Promise<Response> => {
     }
     // POST /projects
     if (seg.length === 1 && seg[0] === 'projects' && method === 'POST') {
-      return await createProject(store, req, who);
+      return await createProject(store, req, who, roster);
     }
     // GET /projects?ids=a,b,c — the batch read. Distinct from GET /board,
     // which returns light rows for everything.
@@ -295,7 +363,7 @@ export default async (req: Request): Promise<Response> => {
     }
     // PATCH /projects/:id
     if (seg.length === 2 && seg[0] === 'projects' && method === 'PATCH') {
-      return await patchProject(store, req, seg[1], who);
+      return await patchProject(store, req, seg[1], who, roster);
     }
     // GET /projects/:id
     if (seg.length === 2 && seg[0] === 'projects' && method === 'GET') {
@@ -514,12 +582,34 @@ async function getChanges(store: Store, url: URL): Promise<Response> {
 
 // ---- POST /projects ---------------------------------------------------------
 
-async function createProject(store: Store, req: Request, who: BotIdentity): Promise<Response> {
+async function createProject(store: Store, req: Request, who: BotIdentity, roster: RosterUser[]): Promise<Response> {
   const body = (await readJsonBody(req)) as Record<string, unknown> | null | 'too-large';
   if (body === 'too-large') return err(413, 'payload too large');
   if (!body || typeof body.name !== 'string' || !body.name.trim()) return err(400, 'name required');
+
+  /**
+   * `dryRun: true` — validate, run the duplicate check, compute the row this
+   * body WOULD create, write NOTHING (Aboud 2026-12-07). The exact precedent
+   * from `PATCH /projects/:id` below, for the same reason SOW Bot asked for it
+   * there ("I never test against production data") and because a rehearsal on
+   * CREATE is the one that matters most: a bad PATCH can be reverted, whereas
+   * a bad create leaves a row on the team's board — which is how November
+   * ended with 321 stray archived rows.
+   *
+   * Same discipline as PATCH: the SAME code path, with only the four side
+   * effects skipped (applyToBoard, recordIdempotency, sendWebhook, and the
+   * Idempotency-Key consumption). A dry run that validates differently from
+   * the real write is worse than no dry run at all.
+   */
+  if (body.dryRun !== undefined && typeof body.dryRun !== 'boolean') {
+    return err(400, 'dryRun must be a boolean');
+  }
+  const dryRun = body.dryRun === true;
+
   const idemKey = req.headers.get('idempotency-key');
-  const prior = await idempotentBatch(store, idemKey);
+  // A dry run neither consumes nor records an Idempotency-Key — it did not
+  // write, so the key must still be spendable on the real call afterwards.
+  const prior = dryRun ? null : await idempotentBatch(store, idemKey);
   if (prior) return jsonResponse(200, { idempotent: true, batchId: prior }, undefined);
 
   const board = await readBoard(store);
@@ -535,6 +625,31 @@ async function createProject(store: Store, req: Request, who: BotIdentity): Prom
   // coordinator: null means "skip auto-assign" (unassigned); a string sets it;
   // absent also means unassigned (the API never guesses, unlike the browser).
   const coordinator = typeof body.coordinator === 'string' ? body.coordinator : '';
+
+  // svtPartner (Aboud 2026-12-07) — the SVT member paired on a pre-design row.
+  // Same shape as `coordinator` (a roster display name, '' = nobody) but
+  // ROSTER-VALIDATED; see resolveRosterName for why the two differ. `null`,
+  // `''` and absent all mean unpaired, so a create never has to name anyone.
+  let svtPartner = '';
+  if (typeof body.svtPartner === 'string') {
+    const resolved = resolveRosterName(roster, body.svtPartner);
+    if (resolved === null) {
+      return err(400, `unknown svtPartner "${body.svtPartner}" — it must be a live team member's display name: ${rosterNames(roster)}`);
+    }
+    svtPartner = resolved;
+  } else if (body.svtPartner !== undefined && body.svtPartner !== null) {
+    return err(400, 'svtPartner must be a string (a roster display name), or null to leave it unpaired');
+  }
+
+  // flagReasons (Aboud 2026-12-07) — why this project needs pre-design
+  // analysis at all, so the row can be created already flagged instead of
+  // waiting for a second call. A closed list; see lib/botFlagReasons.
+  let flagReasons: string[] = [];
+  if (body.flagReasons !== undefined) {
+    const parsed = parseFlagReasons(body.flagReasons);
+    if (!parsed.ok) return err(400, parsed.error);
+    flagReasons = parsed.reasons;
+  }
   let statusId = defaultStatusId(labels);
   if (typeof body.status === 'string' && body.status.trim()) {
     const resolved = resolveLabelName(labels, 'status', body.status);
@@ -597,6 +712,13 @@ async function createProject(store: Store, req: Request, who: BotIdentity): Prom
     designedDate,
     rating: null,
     position: Date.parse(now),
+    // Only when there is something to say, so the stored shape of a row
+    // created without either field is byte-identical to every row created
+    // before today — the same rule the note `headline`/`events` follow. A row
+    // with no key and a row with `''`/`[]` read the same way anyway: both
+    // serialize as `svtPartner: ''` and `flagReasons: []`.
+    ...(svtPartner ? { svtPartner } : {}),
+    ...(flagReasons.length ? { flagReasons } : {}),
     ...(typeof body.sourceUrl === 'string' ? { sourceUrl: body.sourceUrl } : {}),
     ...(typeof body.requestedBy === 'string' ? { requestedBy: body.requestedBy } : {}),
     // Only when at least one section survived the trim — an all-blank
@@ -623,6 +745,33 @@ async function createProject(store: Store, req: Request, who: BotIdentity): Prom
     at: now,
   };
 
+  // --- dryRun: everything above ran, nothing below runs -----------------------
+  //
+  // The row EXACTLY as the real 201 would have returned it, computed by the
+  // same serializer from the same project object — including the fuzzy-
+  // duplicate 409 and every 400 above, which is the whole point of rehearsing
+  // a create. `batchId` is deliberately absent: nothing was written, so there
+  // is no batch to revert, and handing back an id that `POST
+  // /changes/:batchId/revert` would 404 on is worse than omitting it (same
+  // choice the dryRun on PATCH makes). The `id` is a throwaway — the real
+  // create mints its own.
+  if (dryRun) {
+    const dryLoads = coordinatorLoads(projects, labels);
+    const dryRow = serializeRow(
+      project,
+      labels,
+      [activity],
+      { installDate: null, address: null },
+      now,
+      dryLoads.get((project.coordinator ?? '').trim()),
+    );
+    return jsonResponse(
+      200,
+      { dryRun: true, project: dryRow, ...(sfNotesGiven ? { sfNotesFilled: sfNotesFill.filled } : {}) },
+      undefined,
+    );
+  }
+
   const merged = await applyToBoard(store, { projects: [project as never], activity: [activity as never] });
   if (!merged) return err(503, 'conflict, retry');
   await recordIdempotency(store, idemKey, batchId, Date.parse(now));
@@ -638,7 +787,7 @@ async function createProject(store: Store, req: Request, who: BotIdentity): Prom
 
 // ---- PATCH /projects/:id ----------------------------------------------------
 
-async function patchProject(store: Store, req: Request, id: string, who: BotIdentity): Promise<Response> {
+async function patchProject(store: Store, req: Request, id: string, who: BotIdentity, roster: RosterUser[]): Promise<Response> {
   const body = (await readJsonBody(req)) as Record<string, unknown> | null | 'too-large';
   if (body === 'too-large') return err(413, 'payload too large');
   if (!body) return err(400, 'bad payload');
@@ -719,6 +868,44 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
   }
   if (typeof body.coordinator === 'string') patch.coordinator = body.coordinator;
   if (body.coordinator === null) patch.coordinator = '';
+  /**
+   * svtPartner (Aboud 2026-12-07) — pair or unpair the SVT member on a
+   * pre-design row. `coordinator`'s clearing convention exactly: `null` (and
+   * `''`) write the empty string, which is this app's real value for "nobody",
+   * never `undefined` — the field is a people field, not an optional flag, and
+   * the board reads it with `?? ''`.
+   *
+   * Unlike `coordinator` it is checked against the LIVE roster, because the
+   * pairing is what grants the SVT side its edit on the row — see
+   * resolveRosterName for the whole argument.
+   */
+  if (typeof body.svtPartner === 'string') {
+    const resolved = resolveRosterName(roster, body.svtPartner);
+    if (resolved === null) {
+      return err(400, `unknown svtPartner "${body.svtPartner}" — it must be a live team member's display name: ${rosterNames(roster)}`);
+    }
+    patch.svtPartner = resolved;
+  } else if (body.svtPartner === null) {
+    patch.svtPartner = '';
+  } else if (body.svtPartner !== undefined) {
+    return err(400, 'svtPartner must be a string (a roster display name), or null to unpair');
+  }
+  /**
+   * flagReasons (Aboud 2026-12-07) — why this project needs pre-design
+   * analysis. A CLOSED list of six ids (lib/botFlagReasons), so an id nobody
+   * agreed to is a 400 naming all six rather than a stored value that renders
+   * as itself on somebody's board.
+   *
+   * `null` and `[]` both CLEAR, unlike `sfNotes`: there is no human prose to
+   * lose, and a reason that stopped being true has to be removable. Stored as
+   * `[]` rather than dropped, so the field a board edit writes and the field
+   * this API writes have one shape.
+   */
+  if (body.flagReasons !== undefined) {
+    const parsed = parseFlagReasons(body.flagReasons);
+    if (!parsed.ok) return err(400, parsed.error);
+    patch.flagReasons = parsed.reasons;
+  }
   if (typeof body.stars === 'number') {
     if (body.stars < 1 || body.stars > 5) return err(400, 'stars must be 1–5');
     patch.rating = body.stars;

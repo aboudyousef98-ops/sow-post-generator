@@ -765,6 +765,15 @@ export interface Ahj {
 
 export type UserRole = 'admin' | 'member';
 
+/**
+ * Which taskforce someone belongs to (Aboud 2026-12-07, the SVT/Pre-Design
+ * collab). ORTHOGONAL to `role`: role says what you may administer, team says
+ * which board work is yours. The rules live in lib/teamPerms — including the
+ * one that matters, that an ABSENT team reads as 'sow'.
+ */
+export const TEAMS = ['sow', 'svt', 'designer', 'lead'] as const;
+export type Team = (typeof TEAMS)[number];
+
 export interface TeamUser {
   /** Lowercase, unique — the login handle. */
   username: string;
@@ -777,6 +786,14 @@ export interface TeamUser {
    * this date have no such key. Normalised lowercase.
    */
   email?: string;
+  /**
+   * Which team this person is on (Aboud 2026-12-07). OPTIONAL, the same
+   * no-migration contract as `email`: every account created before this date
+   * has no such key, and `undefined` MUST behave as 'sow' so none of them
+   * changes behaviour — read it through lib/teamPerms.teamOf(), never
+   * directly.
+   */
+  team?: Team;
   role: UserRole;
   // Password material (scrypt `pw`, legacy salt/passHash) lives ONLY on the
   // server (netlify/functions/lib/users.ts). The browser never receives or
@@ -793,6 +810,15 @@ export interface Session {
   username: string;
   displayName: string;
   role: UserRole;
+  /**
+   * Copied from the user record at login so the UI can gate on it without a
+   * roster lookup on every render (2026-12-07). OPTIONAL for two reasons at
+   * once: accounts have no team until an admin sets one, and a session stored
+   * in localStorage BEFORE this date has no such key — both read as 'sow' via
+   * lib/teamPerms.teamOf(). reconcileSession() picks up a later change, the
+   * same way it already does for a rename or a role change.
+   */
+  team?: Team;
 }
 
 export interface Settings {

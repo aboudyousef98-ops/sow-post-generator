@@ -27,9 +27,14 @@ describe('filterChips', () => {
     expect(filterChips(f({ search: 'torres' }), labels)).toEqual([]);
   });
 
-  it('one chip per selected coordinator, each clearing only itself', () => {
+  it('one chip per selected person, each clearing only itself', () => {
     const chips = filterChips(f({ coordinators: ['Omar Rajab', 'Anas Yaghmour'] }), labels);
-    expect(chips.map((c) => c.label)).toEqual(['Coordinator: Omar Rajab', 'Coordinator: Anas Yaghmour']);
+    // "Person:", not "Coordinator:", since 2026-12-07 — the filter matches the
+    // SOW coordinator OR the SVT partner (matchesPerson), so a chip saying
+    // "Coordinator" would be describing a filter the board no longer has. The
+    // `coordinators` KEY is unchanged on purpose: renaming a persisted filter
+    // field would need a migration, and this board does not do those.
+    expect(chips.map((c) => c.label)).toEqual(['Person: Omar Rajab', 'Person: Anas Yaghmour']);
     // Removing Omar leaves Anas — per-chip clearing, not clear-everything.
     expect(chips[0].patch.coordinators).toEqual(['Anas Yaghmour']);
   });

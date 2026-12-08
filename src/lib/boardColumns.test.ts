@@ -174,3 +174,40 @@ describe('moveColumn', () => {
     expect(moveColumn(ALL, 'rating', 'name')).toEqual(ALL);
   });
 });
+
+describe('the Pre-Design collab columns (Aboud 2026-12-07)', () => {
+  test('SVT partner reads the display name, blank reads as the empty marker', () => {
+    expect(columnDisplayValue(project({ svtPartner: 'Sara Al Najjar' }), 'svtPartner', CTX)).toBe('Sara Al Najjar');
+    expect(columnDisplayValue(project({ svtPartner: '' }), 'svtPartner', CTX)).toBe(EMPTY_VALUE);
+    expect(columnDisplayValue(project({}), 'svtPartner', CTX)).toBe(EMPTY_VALUE);
+  });
+
+  test('Flag reasons reads the WORDS, never the stored ids', () => {
+    const p = project({ flagReasons: ['multi_story', 'kw15'] });
+    // In FLAG_REASONS display order, not the order they were ticked.
+    expect(columnDisplayValue(p, 'flagReasons', CTX)).toBe('≥15 kW, Multi-story');
+  });
+
+  test('an id from a newer bot is kept visible rather than dropped', () => {
+    const p = project({ flagReasons: ['kw15', 'kw30'] });
+    expect(columnDisplayValue(p, 'flagReasons', CTX)).toBe('≥15 kW, kw30');
+  });
+
+  test('no reasons — absent or [] — reads as the empty marker, so it is filterable', () => {
+    expect(columnDisplayValue(project({ flagReasons: [] }), 'flagReasons', CTX)).toBe(EMPTY_VALUE);
+    expect(columnDisplayValue(project({}), 'flagReasons', CTX)).toBe(EMPTY_VALUE);
+  });
+
+  test('the header filter narrows on either column', () => {
+    const sara = project({ id: 'a', svtPartner: 'Sara Al Najjar', flagReasons: ['kw20'] });
+    const free = project({ id: 'b' });
+    expect(matchesColumnFilters(sara, { svtPartner: ['Sara Al Najjar'] }, CTX)).toBe(true);
+    expect(matchesColumnFilters(free, { svtPartner: ['Sara Al Najjar'] }, CTX)).toBe(false);
+    expect(matchesColumnFilters(sara, { flagReasons: ['≥20 kW (big)'] }, CTX)).toBe(true);
+  });
+
+  test('the value list offers what is present, blanks last', () => {
+    const rows = [project({ id: 'a', svtPartner: 'Sara Al Najjar' }), project({ id: 'b' })];
+    expect(distinctColumnValues(rows, 'svtPartner', CTX)).toEqual(['Sara Al Najjar', EMPTY_VALUE]);
+  });
+});

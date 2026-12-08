@@ -23,8 +23,10 @@ import {
   withPredesignDefault,
   type ProjectPatch,
 } from '../lib/board';
-import { sortByStatus, splitSections } from '../lib/boardViews';
+import { sectionForProject, sortByStatus, splitSections } from '../lib/boardViews';
 import { canEditColumn, MANAGEABLE_COLUMNS } from '../lib/columnPerms';
+import { canEditField, isSvt } from '../lib/teamPerms';
+import type { Session, Team } from '../types';
 import { isReadyOrDoneLabel, openRequestsFor } from '../lib/requests';
 import { isoToUs, relativeTime } from '../lib/dates';
 import {
@@ -52,6 +54,11 @@ interface Props {
   /** Signed-in USERNAME — what column permissions key on. */
   meUsername: string;
   isAdmin: boolean;
+  /**
+   * Signed-in team (lib/teamPerms), 2026-12-08. Absent = 'sow', so a phone
+   * behaves exactly as it did for every account that existed before teams.
+   */
+  team?: Team;
   authors: string[];
   toast: (text: string, action?: { label: string; fn: () => void }) => void;
   /** Open the linked draft in the mobile Drafts review. */
@@ -84,7 +91,15 @@ function initials(name: string): string {
   return name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
 }
 
-export default function MobileBoard({ board, setBoard, records, me, meUsername, isAdmin, authors, toast, onOpenDraft }: Props) {
+export default function MobileBoard({ board, setBoard, records, me, meUsername, isAdmin, team, authors, toast, onOpenDraft }: Props) {
+  // The same synthetic session the desktop board builds, for the same reason
+  // (2026-12-08): lib/teamPerms speaks Session, and these three props ARE the
+  // session as far as this screen is concerned.
+  const meSession: Session = useMemo(
+    () => ({ username: meUsername, displayName: me, role: isAdmin ? 'admin' : 'member', ...(team ? { team } : {}) }),
+    [meUsername, me, isAdmin, team],
+  );
+  const svt = isSvt(meSession);
   const [search, setSearch] = useState('');
   const [mine, setMine] = useState(false);
   const [statusFilter, setStatusFilter] = useState<string | null>(null);
@@ -122,11 +137,29 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
     ['phaseId', 'phase'],
     ['rating', 'rating'],
   ];
-  const refuseIfBlocked = (patch: ProjectPatch): boolean => {
+  const refuseIfBlocked = (project: BoardProject, patch: ProjectPatch): boolean => {
     for (const [field, col] of PATCH_COLUMN) {
       if (field in patch && !canEditColumn(board.columnPerms, col, meUsername, isAdmin)) {
         const label = MANAGEABLE_COLUMNS.find((c) => c.key === col)?.label ?? col;
         toast(`View only — the ${label} column is restricted to specific editors. Ask an admin.`);
+        return true;
+      }
+    }
+    /**
+     * The TEAM gate (lib/teamPerms), 2026-12-08 — read-only unless paired.
+     *
+     * This screen edits status, coordinator, phase, rating and the designed
+     * date, and not one of them is on the SVT whitelist, so for an SVT session
+     * every cell here refuses. That is the intended answer: the pre-design
+     * analysis (sub-status, flag reasons, the pairing) has no mobile editor
+     * yet, and the phone must not be the one surface where a guest team can
+     * move a SOW row. Honest refusal with a reason beats a silent write.
+     */
+    if (svt) {
+      const section = sectionForProject(board.labels, project);
+      for (const field of Object.keys(patch)) {
+        if (canEditField(meSession, project, section, field)) continue;
+        toast('View only — SVT edits the Pre-Design analysis on the desktop board.');
         return true;
       }
     }
@@ -135,7 +168,7 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
 
   // Same mutation funnel as BoardTab.applyPatch — one row, one activity entry.
   const applyPatch = (project: BoardProject, rawPatch: ProjectPatch, withUpdate?: ProjectUpdate) => {
-    if (refuseIfBlocked(rawPatch)) return;
+    if (refuseIfBlocked(project, rawPatch)) return;
     // Entering Pre-Design seeds the sub-status default here too (2026-11-15).
     const patch = withPredesignDefault(project, rawPatch, board.labels);
     const patched = patchProject(project, patch, me);
@@ -264,6 +297,9 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
   const create = () => {
     const name = cleanName(addName);
     if (!name) return;
+    // Same rule as the desktop board: SVT is invited onto a row, not the team
+    // that opens one. The add row is hidden; this is the guard under it.
+    if (svt) return;
     const dup = findDuplicate(board.projects, name);
     if (dup) {
       const label = labelById(board.labels, dup.statusId)?.name ?? '—';
@@ -316,9 +352,11 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
           <h1>Board</h1>
           <span className="m-head-sub">{active.length} active</span>
           <span className="m-spacer" />
-          <button className="m-btn-orange small" onClick={() => addRef.current?.focus()}>
-            + New
-          </button>
+          {!svt && (
+            <button className="m-btn-orange small" onClick={() => addRef.current?.focus()}>
+              + New
+            </button>
+          )}
         </div>
         <input
           type="search"
@@ -431,6 +469,7 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
         </table>
         {active.length === 0 && <p className="m-empty">Nothing matches the filters.</p>}
 
+        {!svt && (
         <div className="m-add-row">
           <span className="m-add-plus">+</span>
           <input
@@ -446,6 +485,7 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
             Add
           </button>
         </div>
+        )}
 
         {/* Pre-Design, then Out of SOW scope, then Completed — the desktop
             order, so the two boards read the same way (Aboud 2026-10-19 /
@@ -459,15 +499,29 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
             </button>
             {predesignOpen && (
               <div className="m-done-list">
-                {preDesign.map((c) => (
-                  <div key={c.id} className="m-done-item">
-                    <span className="m-done-name">{c.name}</span>
-                    <span className="m-done-coord">{c.coordinator}</span>
-                    <span className="m-done-pill">
-                      {labelById(board.labels, c.preDesignStatusId ?? null)?.name ?? 'Pre-Design'}
-                    </span>
-                  </div>
-                ))}
+                {preDesign.map((c) => {
+                  const partner = (c.svtPartner ?? '').trim();
+                  return (
+                    <div key={c.id} className="m-done-item">
+                      <span className="m-done-name">{c.name}</span>
+                      {/* BOTH names on a pre-design card (Aboud 2026-12-07):
+                          a pre-design project has two owners, and a card that
+                          showed only the coordinator was the half of the pair
+                          the SVT member could not find themselves in.
+                          Read-only here — the pairing is picked up on the
+                          desktop board, where the one-click "Pick up" lives.
+                          "+ <name>" rather than a second plain column: it is
+                          one line, and the + says these two are a pair. */}
+                      <span className="m-done-coord">
+                        {c.coordinator || 'Unassigned'}
+                        {partner ? ` + ${partner}` : ''}
+                      </span>
+                      <span className="m-done-pill">
+                        {labelById(board.labels, c.preDesignStatusId ?? null)?.name ?? 'Pre-Design'}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -793,6 +847,10 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
             >
               View activity
             </button>
+            {/* Hidden, not refused, for an SVT session — the same two items
+                the desktop row menu hides (`canDeleteProject`, and
+                `archivedAt` is off the SVT whitelist). */}
+            {!svt && (
             <button
               className="m-sheet-item"
               onClick={() => {
@@ -806,6 +864,13 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
             >
               Archive
             </button>
+            )}
+            {/* `!svt`, not `canDeleteProject(meSession)`: for everyone else
+                this item has always been rendered and refused non-admins with
+                an explanatory toast, and that is still the right answer —
+                `canDeleteProject` would hide it from members too. For SVT it
+                is gone, which is what that function says about them. */}
+            {!svt && (
             <button
               className="m-sheet-item danger"
               onClick={() => {
@@ -823,6 +888,7 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
             >
               Delete permanently
             </button>
+            )}
           </div>
         </BottomSheet>
       )}

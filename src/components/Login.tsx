@@ -28,7 +28,16 @@ export default function Login({ onLogin, overlay = false }: { onLogin: (session:
     try {
       const s = await login(username.trim(), password);
       setPassword('');
-      onLogin({ username: s.username, displayName: s.displayName, role: s.role });
+      // `team` comes from the SERVER's session answer and rides along only
+      // when the account has one — absent means SOW (lib/teamPerms.teamOf).
+      // It is what gates the SVT / Designer / Lead views, so it must be on the
+      // session from the first paint, not only after the roster poll.
+      onLogin({
+        username: s.username,
+        displayName: s.displayName,
+        role: s.role,
+        ...(s.team && s.team !== 'sow' ? { team: s.team } : {}),
+      });
     } catch (err) {
       setError(explain(err as ApiError));
     } finally {

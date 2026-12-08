@@ -7,6 +7,7 @@ import {
   cleanName,
   defaultLabel,
   emptyBoard,
+  fieldLabel,
   findDuplicate,
   isCancelledLabel,
   isOutOfScopeLabel,
@@ -22,6 +23,7 @@ import {
   patchProject,
   positionForMove,
   predesignStatusIds,
+  sameReasons,
   seedLabels,
   withPredesignDefault,
 } from './board';
@@ -204,6 +206,75 @@ describe('activityForPatch', () => {
   it('ignores position — reorders are not activity noise', () => {
     const p = proj();
     expect(activityForPatch(p, { position: 42 }, 'X', seedLabels(), T2)).toBeNull();
+  });
+});
+
+// ---- SVT pairing + flag reasons (Aboud 2026-12-07) --------------------------
+// Both are OPTIONAL with the same contract as `reviewer`: a row written before
+// today has neither, and must render and merge exactly as it does today.
+
+describe('svtPartner and flagReasons on a row', () => {
+  it('undefined renders as the dash, exactly like an unassigned reviewer', () => {
+    const p = proj();
+    expect(p.svtPartner).toBeUndefined();
+    expect(p.flagReasons).toBeUndefined();
+    const entry = activityForPatch(p, { svtPartner: 'Sara Al Najjar' }, 'Omar Rajab', seedLabels(), T2);
+    expect(entry!.changes).toEqual({ svtPartner: { old: '—', new: 'Sara Al Najjar' } });
+  });
+
+  it('both fields carry their own human label in the activity log', () => {
+    expect(fieldLabel('svtPartner')).toBe('SVT partner');
+    expect(fieldLabel('flagReasons')).toBe('Flag reasons');
+    // Unchanged for the field it was mirrored from.
+    expect(fieldLabel('reviewer')).toBe('Reviewer');
+  });
+
+  it('the log spells flag reasons in WORDS, never as stored ids', () => {
+    const entry = activityForPatch(proj(), { flagReasons: ['svt_request', 'kw15'] }, 'X', seedLabels(), T2);
+    expect(entry!.changes).toEqual({ flagReasons: { old: '—', new: '≥15 kW, SVT request' } });
+  });
+
+  it('re-saving the SAME reasons in another order is not a change', () => {
+    // An array compares by reference, so without the set compare every board
+    // save would have written a fresh "Flag reasons" entry forever.
+    const p = proj({ flagReasons: ['kw15', 'multi_story'] });
+    expect(activityForPatch(p, { flagReasons: ['multi_story', 'kw15'] }, 'X', seedLabels(), T2)).toBeNull();
+  });
+
+  it('absent and [] are the same statement — clearing a never-set list logs nothing', () => {
+    expect(activityForPatch(proj(), { flagReasons: [] }, 'X', seedLabels(), T2)).toBeNull();
+    expect(sameReasons(undefined, [])).toBe(true);
+    expect(sameReasons(['kw15'], [])).toBe(false);
+    expect(sameReasons(['kw15', 'kw15'], ['kw15'])).toBe(true);
+  });
+
+  it('clearing real reasons IS logged, and reads as the dash', () => {
+    const p = proj({ flagReasons: ['kw20'] });
+    const entry = activityForPatch(p, { flagReasons: [] }, 'X', seedLabels(), T2);
+    expect(entry!.changes).toEqual({ flagReasons: { old: '≥20 kW (big)', new: '—' } });
+  });
+
+  it('a row carrying both survives the merge, newer wins, LWW — nothing special needed', () => {
+    const old = proj({ svtPartner: 'Sara Al Najjar', flagReasons: ['kw15'], updatedAt: T0 });
+    const next = { ...old, svtPartner: 'Rana Odeh', flagReasons: ['kw20', 'detached'], updatedAt: T1 };
+    const merged = mergeBoard({ ...emptyBoard(), projects: [old] }, { projects: [next] });
+    expect(merged.projects[0].svtPartner).toBe('Rana Odeh');
+    expect(merged.projects[0].flagReasons).toEqual(['kw20', 'detached']);
+  });
+
+  it('a row WITHOUT them is not given them by a merge', () => {
+    const bare = proj({ updatedAt: T1 });
+    const merged = mergeBoard({ ...emptyBoard(), projects: [bare] }, { projects: [proj({ updatedAt: T0 })] });
+    expect('svtPartner' in merged.projects[0]).toBe(false);
+    expect('flagReasons' in merged.projects[0]).toBe(false);
+  });
+
+  it('patchProject writes them without touching anything else', () => {
+    const after = patchProject(proj(), { svtPartner: 'Sara Al Najjar', flagReasons: ['svt_request'] }, 'X', T2);
+    expect(after.svtPartner).toBe('Sara Al Najjar');
+    expect(after.flagReasons).toEqual(['svt_request']);
+    expect(after.updatedAt).toBe(T2);
+    expect(after.schemaVersion).toBe(1);
   });
 });
 

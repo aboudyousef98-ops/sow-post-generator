@@ -148,6 +148,7 @@ const html = `<!DOCTYPE html>
       <li><a href="#get-matchreport">GET /match-report</a></li>
       <li><a href="#post-projects">POST /projects</a></li>
       <li><a href="#sfnotes">Salesforce notes</a></li>
+      <li><a href="#svt">SVT &amp; flag reasons</a></li>
       <li><a href="#patch-project">PATCH /projects/:id</a></li>
       <li><a href="#delete-project">DELETE /projects/:id</a></li>
       <li><a href="#post-update">POST /projects/:id/updates</a></li>
@@ -185,6 +186,8 @@ const html = `<!DOCTYPE html>
       "phase": "Design",
       "stars": 3,
       "coordinator": "jsmith",
+      "svtPartner": "Hamza Qadri",
+      "flagReasons": ["kw20", "multi_story"],
       "designedDate": "2026-11-28",
       "installDate": "2026-12-01",
       "jurisdiction": "Harris County",
@@ -209,6 +212,17 @@ const html = `<!DOCTYPE html>
       the label <strong>name</strong>, never the underlying id, so a renamed label needs no change on
       your side. Set it with <a href="#patch-project">PATCH /projects/:id</a> or
       <a href="#post-projects">POST /projects</a>.
+    </p>
+    <p class="muted">
+      <code>svtPartner</code> is the SVT member paired with the SOW coordinator on a pre-design row,
+      as a <strong>roster display name</strong>, and <code>""</code> &mdash; never <code>null</code>
+      &mdash; when nobody has picked the row up. <code>flagReasons</code> is why the project needs
+      pre-design analysis, as a list of <strong>ids</strong>, and <code>[]</code> when there are none.
+      Both are writable on <a href="#post-projects">POST /projects</a> and
+      <a href="#patch-project">PATCH /projects/:id</a> &mdash; see
+      <a href="#svt">SVT &amp; flag reasons</a> for the six ids and what they mean. Treat an id you
+      don't recognise as <strong>valid</strong>: a newer build may have added one, and it is echoed
+      here rather than dropped.
     </p>
     <p class="muted">
       <code>sfNotesAt</code> is when the <a href="#sfnotes">Salesforce notes</a> were last mirrored
@@ -258,7 +272,10 @@ const html = `<!DOCTYPE html>
   -H "Authorization: Bearer $SOW_BOT_TOKEN"</code></pre>
     <h3>Response</h3>
     <pre><code>{
-  "project": { "id": "p_123", "name": "123 Main St", "status": "Working on it" },
+  "project": {
+    "id": "p_123", "name": "123 Main St", "status": "Working on it",
+    "svtPartner": "Hamza Qadri", "flagReasons": ["kw20", "multi_story"]
+  },
   "installFeedback": {
     "outcome": "minor-changes",
     "whatChanged": ["Panel layout"],
@@ -282,6 +299,12 @@ const html = `<!DOCTYPE html>
     <p class="muted">
       <code>installFeedback</code> is <code>null</code> when nobody has entered any yet — read-only
       here too, same rule as <code>installFeedbackOutcome</code> on <code>GET /board</code>.
+    </p>
+    <p class="muted">
+      <code>project</code> is the <strong>same row</strong>
+      <a href="#get-board">GET /board</a> returns &mdash; one serializer, three routes &mdash; so
+      <code>svtPartner</code> and <code>flagReasons</code> are on it here too, with the same
+      <code>""</code> / <code>[]</code> empties. See <a href="#svt">SVT &amp; flag reasons</a>.
     </p>
     <p class="muted">
       <code>sfNotes</code> carries only the sections that have text, and is <code>null</code> when the
@@ -384,11 +407,14 @@ const html = `<!DOCTYPE html>
       <tr><td><code>phase</code></td><td>Optional, by name &mdash; <code>"Design"</code> or <code>"Schedule"</code> (case-insensitive). Omit it and the row is created with no phase, exactly as before. An unknown name is a <code>400</code></td></tr>
       <tr><td><code>preDesignStatus</code></td><td>Optional, by name</td></tr>
       <tr><td><code>coordinator</code></td><td>Optional. <code>null</code> = skip auto-assign (leave unassigned)</td></tr>
+      <tr><td><code>svtPartner</code></td><td>Optional. The SVT member paired on the row, by <strong>roster display name</strong>. <code>null</code>, <code>""</code> and omitting it all leave it unpaired. A name no live team member answers to is a <code>400</code> &mdash; see <a href="#svt">SVT &amp; flag reasons</a></td></tr>
+      <tr><td><code>flagReasons</code></td><td>Optional. Array of flag-reason <strong>ids</strong>. <code>null</code> / <code>[]</code> / omitting it all mean "no reasons". An unknown id is a <code>400</code> &mdash; see <a href="#svt">SVT &amp; flag reasons</a></td></tr>
       <tr><td><code>designedDate</code></td><td>Optional. Design completion date, <strong><code>YYYY-MM-DD</code> only</strong>. Must be a real calendar date &mdash; <code>2026-02-31</code> is a <code>400</code></td></tr>
       <tr><td><code>sourceUrl</code></td><td>Optional. Link back to the source record (e.g. the Salesforce opportunity)</td></tr>
       <tr><td><code>requestedBy</code></td><td>Optional. Who/what asked for the project</td></tr>
       <tr><td><code>sfNotes</code></td><td>Optional. The five Salesforce note fields the team reads on Compose &mdash; see <a href="#sfnotes">Salesforce notes</a> below</td></tr>
       <tr><td><code>force</code></td><td>Optional. <code>true</code> to create despite a fuzzy-duplicate name</td></tr>
+      <tr><td><code>dryRun</code></td><td>Optional boolean. <code>true</code> validates the whole body, runs the duplicate check and returns the row it <strong>would</strong> create, writing nothing &mdash; see below</td></tr>
     </table>
     <h3>Example</h3>
     <pre><code>curl -X POST "$SITE/api/bot/v1/projects" \\
@@ -418,6 +444,41 @@ const html = `<!DOCTYPE html>
   "error": "duplicate",
   "duplicates": [ { "id": "p_120", "name": "123 Main Street", "score": 0.92 } ]
 }</code></pre>
+    <h3><code>dryRun: true</code> &mdash; rehearse a create without writing</h3>
+    <p>
+      The same rehearsal <a href="#patch-project">PATCH /projects/:id</a> has, on the route where a
+      mistake is hardest to take back: a bad <code>PATCH</code> can be reverted, a bad create leaves
+      a row on the team's board. It runs the <strong>same</strong> code path &mdash; every
+      validation, the <strong>fuzzy-duplicate check</strong> (so a <code>409</code> under
+      <code>dryRun</code> is a real warning you should act on), and the same serialized row &mdash;
+      then skips every side effect: no project is written, <strong>no activity entry</strong>, no
+      <code>project.created</code> webhook, and your <code>Idempotency-Key</code> is
+      <strong>not consumed</strong> (the same key still creates for real afterwards).
+    </p>
+    <pre><code>curl -X POST "$SITE/api/bot/v1/projects" \\
+  -H "Authorization: Bearer $SOW_BOT_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{"name":"123 Main St","status":"New","flagReasons":["kw20"],"dryRun":true}'</code></pre>
+    <pre><code>{
+  "dryRun": true,
+  "project": { "id": "p_tmp", "name": "123 Main St", "status": "New", "flagReasons": ["kw20"] },
+  "sfNotesFilled": []
+}</code></pre>
+    <table>
+      <tr><th>Field</th><th>Meaning</th></tr>
+      <tr><td><code>project</code></td><td>The row <strong>as it would be created</strong> &mdash; not what is stored. Nothing was stored. The <code>id</code> is a throwaway; the real create mints its own</td></tr>
+      <tr><td><code>sfNotesFilled</code></td><td>Only when you sent <code>sfNotes</code>, same meaning as on a real create</td></tr>
+      <tr><td><code>batchId</code></td><td><strong>Absent.</strong> Nothing was written, so there is no batch to <a href="#post-revert">revert</a> &mdash; the same choice <code>dryRun</code> on <code>PATCH</code> makes</td></tr>
+    </table>
+    <p class="muted">
+      Status is <code>200</code>, not <code>201</code>: nothing was created. Validation answers with
+      the <strong>real</strong> code &mdash; a missing <code>name</code>, an unknown
+      <code>status</code>, a bad <code>designedDate</code>, a malformed <code>sfNotes</code>, an
+      unknown <code>flagReasons</code> id and an unknown <code>svtPartner</code> are all still
+      <code>400</code> under <code>dryRun</code>. A non-boolean <code>dryRun</code> is itself a
+      <code>400</code>, rather than being guessed at &mdash; <code>"dryRun": "yes"</code> must never
+      read as <code>false</code> and create for real.
+    </p>
   </div>
 
   <h2 id="sfnotes">Salesforce notes</h2>
@@ -482,6 +543,80 @@ const html = `<!DOCTYPE html>
     </p>
   </div>
 
+  <h2 id="svt">SVT &amp; flag reasons</h2>
+  <div class="ep">
+    <p>
+      Two fields that drive <strong>SVT</strong> (site-survey verification) pre-design routing. A
+      project the team flags goes to <strong>Pre-Design</strong> for an SVT partner to analyse
+      before design starts; <code>flagReasons</code> says <em>why</em> it is there, and
+      <code>svtPartner</code> says <em>whose</em> it is. They are accepted on
+      <a href="#post-projects">POST /projects</a> and
+      <a href="#patch-project">PATCH /projects/:id</a>, and returned on every
+      <a href="#get-board">GET /board</a> row,
+      <a href="#get-project">GET /projects/:id</a> and
+      <a href="#get-projects">GET /projects?ids=</a>.
+    </p>
+    <p>
+      <strong>You are a first-class writer here.</strong> You see the system size, the stories and
+      the electrical before anyone opens the project, so creating the row already flagged &mdash;
+      <code>{"flagReasons":["kw20","complex_electrical"]}</code> &mdash; is the intended use. It
+      queues in Pre-Design with its reasons visible instead of waiting for someone to notice.
+    </p>
+    <h3>The six flag reasons</h3>
+    <table>
+      <tr><th>Id</th><th>Means</th></tr>
+      <tr><td><code>kw15</code></td><td>&ge;15 kW</td></tr>
+      <tr><td><code>kw20</code></td><td>&ge;20 kW (big)</td></tr>
+      <tr><td><code>multi_story</code></td><td>Multi-story</td></tr>
+      <tr><td><code>detached</code></td><td>Detached structure</td></tr>
+      <tr><td><code>complex_electrical</code></td><td>Complex electrical</td></tr>
+      <tr><td><code>svt_request</code></td><td>SVT request (SVT asked for the project themselves)</td></tr>
+    </table>
+    <div class="note">
+      <strong>Send the id, never the label.</strong> The ids above are <strong>frozen</strong> &mdash;
+      a label may be reworded on the board at any time, an id never changes once shipped. So
+      <code>"multi_story"</code> is right and <code>"Multi-story"</code> is a <code>400</code>.
+      Matching is exact and case-sensitive. Ids may be <em>added</em> later; nothing will be removed
+      or renamed under you.
+    </div>
+    <h3>Writing them</h3>
+    <table>
+      <tr><th>Rule</th><th>Behaviour</th></tr>
+      <tr><td><code>flagReasons</code> must be an array of known ids</td><td>Anything else is <code>400</code>, and the message lists all six valid ids</td></tr>
+      <tr><td>Duplicates</td><td><strong>Dropped silently</strong> &mdash; <code>["kw15","kw15"]</code> is not an error</td></tr>
+      <tr><td>Order</td><td>Ignored on the way in; stored and returned in the canonical order above, so two rows with the same reasons always read the same way</td></tr>
+      <tr><td><code>flagReasons: []</code> or <code>null</code></td><td><strong>Clears</strong> them. (Unlike <a href="#sfnotes">Salesforce notes</a>, which this API may never clear &mdash; there is no human prose to lose here, and a reason that stopped being true has to be removable)</td></tr>
+      <tr><td>Maximum</td><td>Six &mdash; every reason there is. Reachable only by sending all six</td></tr>
+      <tr><td><code>svtPartner</code> must be a live team member's display name</td><td>Checked against the <strong>live roster</strong> on every write: an unknown or deactivated name is a <code>400</code> that names who <em>is</em> available. Matched case-insensitively and stored in the roster's own spelling</td></tr>
+      <tr><td><code>svtPartner: null</code> or <code>""</code></td><td><strong>Unpairs</strong> the row &mdash; stored as the empty string, which is this app's value for "nobody" (exactly like <code>coordinator</code>)</td></tr>
+    </table>
+    <p class="muted">
+      <strong>Why <code>svtPartner</code> is validated when <code>coordinator</code> is not:</strong>
+      the pairing is what grants an SVT member their edit on the row. A typo does not merely mislabel
+      a project &mdash; it pairs it to nobody, and the SVT side then cannot touch a row the board says
+      is theirs. Spend the <code>400</code> here rather than a confused Slack message later.
+    </p>
+    <p class="muted">
+      <strong>Attribution and the activity bell.</strong> Both fields are attributed to your token's
+      user like any other write, and land in <a href="#get-changes">GET /changes</a> in the same
+      <code>update</code> entry as anything else in the same call. <code>flagReasons</code> is logged
+      in <strong>words</strong>, never ids
+      (<code>{"flagReasons": {"old": "—", "new": "≥15 kW, Multi-story"}}</code>) &mdash; the same
+      entry a human's own edit of the field writes, so the bell shows one vocabulary. Re-asserting
+      the reasons a row already has, <em>in any order</em>, is the usual
+      <code>200 {"noop": true}</code>: no entry, no write, so a morning sync can re-state every
+      row's flags without filling the bell.
+    </p>
+    <p class="muted">
+      <strong>Reverting.</strong> <code>svtPartner</code> reverts normally through
+      <a href="#post-revert">POST /changes/:batchId/revert</a>, like <code>coordinator</code>.
+      <code>flagReasons</code> does <strong>not</strong>: the log holds the labels, and a label is
+      not a reliable way back to an id once one is reworded, so it is reported in
+      <code>skipped</code> and left exactly as it is while every other field in the same batch
+      reverts. Set it back explicitly instead &mdash; it is a short closed list, so that is cheap.
+    </p>
+  </div>
+
   <h2 id="patch-project">Update a project</h2>
   <div class="ep">
     <p><span class="method m-patch">PATCH</span><span class="path">/api/bot/v1/projects/:id</span></p>
@@ -493,6 +628,8 @@ const html = `<!DOCTYPE html>
       <tr><td><code>phase</code></td><td>Optional, by name &mdash; <code>"Design"</code> or <code>"Schedule"</code>. <strong>Both directions</strong> are allowed. <code>null</code> is a <code>400</code>: a phase cannot be cleared here. Permission-checked against the <code>phase</code> column, same as the board checks a human &mdash; see below</td></tr>
       <tr><td><code>preDesignStatus</code></td><td>Optional, by name</td></tr>
       <tr><td><code>coordinator</code></td><td>Optional</td></tr>
+      <tr><td><code>svtPartner</code></td><td>Optional. Pair the row with an SVT member, by <strong>roster display name</strong>; <code>null</code> or <code>""</code> unpairs it. An unknown or deactivated name is a <code>400</code> &mdash; see <a href="#svt">SVT &amp; flag reasons</a></td></tr>
+      <tr><td><code>flagReasons</code></td><td>Optional. Array of flag-reason <strong>ids</strong>, replacing whatever the row has; <code>[]</code> or <code>null</code> clears them. An unknown id is a <code>400</code> &mdash; see <a href="#svt">SVT &amp; flag reasons</a></td></tr>
       <tr><td><code>stars</code></td><td>Optional. <code>1</code>&ndash;<code>5</code> or <code>null</code> to clear</td></tr>
       <tr><td><code>designedDate</code></td><td>Optional. <code>YYYY-MM-DD</code>, or <code>null</code> to clear. Permission-checked against the <code>designedDate</code> column, same as the board checks a human</td></tr>
       <tr><td><code>sfNotes</code></td><td>Optional. <strong>Fills empty sections only</strong>, never overwrites, never clears &mdash; see <a href="#sfnotes">Salesforce notes</a></td></tr>
@@ -990,7 +1127,7 @@ const html = `<!DOCTYPE html>
       <tr><td><code>batchId</code></td><td>The <strong>new</strong> batch the revert itself was logged under &mdash; revert that one to undo the undo</td></tr>
       <tr><td><code>reverted</code></td><td>Project ids actually changed</td></tr>
       <tr><td><code>conflicts</code></td><td>Skipped because the value moved on since. For a lifecycle revert the field is <code>archivedAt</code> &mdash; e.g. the row is already archived, so there is nothing to do</td></tr>
-      <tr><td><code>skipped</code></td><td>Fields whose logged change <strong>cannot be turned back into a value</strong>. Today that is <code>sfNotes</code>: the log stores the section NAMES, not the note bodies, so there is nothing to restore from &mdash; the notes are left exactly as they are, and every other field in the same batch still reverts normally. Re-run the Salesforce <code>.xlsx</code> import to undo a notes mistake</td></tr>
+      <tr><td><code>skipped</code></td><td>Fields whose logged change <strong>cannot be turned back into a value</strong>, because the log stores a human-readable summary rather than the stored value. Today that is <code>sfNotes</code> (the section NAMES, not the note bodies &mdash; re-run the Salesforce <code>.xlsx</code> import to undo a notes mistake) and <code>flagReasons</code> (the LABELS, not the ids &mdash; set the reasons back explicitly, see <a href="#svt">SVT &amp; flag reasons</a>). Either way the field is left exactly as it is, and every other field in the same batch still reverts normally</td></tr>
       <tr><td><code>blocked</code></td><td>Refused outright, with the same <code>reason</code> vocabulary as <a href="#delete-project">DELETE</a>, plus <code>not_own_action</code> for a lifecycle entry that was not yours</td></tr>
     </table>
     <p class="muted">

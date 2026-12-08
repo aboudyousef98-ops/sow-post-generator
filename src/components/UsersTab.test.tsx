@@ -10,11 +10,12 @@ import type { Session, TeamUser } from '../types';
 import UsersTab from './UsersTab';
 
 const put = vi.fn(async (users: TeamUser[]) => users);
-const create = vi.fn(async (input: { username: string; displayName: string; role: 'admin' | 'member'; email?: string }) => ({
+const create = vi.fn(async (input: { username: string; displayName: string; role: 'admin' | 'member'; email?: string; team?: TeamUser['team'] }) => ({
   username: input.username,
   displayName: input.displayName,
   role: input.role,
   ...(input.email ? { email: input.email } : {}),
+  ...(input.team ? { team: input.team } : {}),
   createdAt: '2026-12-06T00:00:00.000Z',
   updatedAt: '2026-12-06T00:00:00.000Z',
   schemaVersion: 1,
@@ -52,6 +53,7 @@ describe('Admin › Users management', () => {
     localStorage.clear();
     toasts.length = 0;
     put.mockClear();
+    create.mockClear();
   });
   afterEach(cleanup);
 
@@ -107,6 +109,74 @@ describe('Admin › Users management', () => {
     fireEvent.click(within(row).getByRole('button', { name: 'Save' }));
     const pushed = put.mock.calls.at(-1)![0].find((u: TeamUser) => u.username === 'khaled')!;
     expect(pushed.email).toBeUndefined();
+  });
+
+  // Team (Aboud 2026-12-07, the SVT collab). An account with NO team is on
+  // SOW — the column must say so rather than leave a gap, because "unset"
+  // would read as a missing setting instead of the default it is.
+  it('shows SOW for an account with no team stored', async () => {
+    await renderTab();
+    const row = screen.getByText('Khaled Mattar').closest('tr')!;
+    expect(within(row).getByText('SOW')).toBeTruthy();
+  });
+
+  it('Edit can move an account to SVT, and back to SOW by removing the key', async () => {
+    await renderTab();
+    const open = () => {
+      const row = screen.getByText('Khaled Mattar').closest('tr')!;
+      fireEvent.click(within(row).getByRole('button', { name: /Actions for/ }));
+      fireEvent.click(within(row).getByRole('menuitem', { name: 'Edit' }));
+      return row;
+    };
+    let row = open();
+    fireEvent.change(within(row).getByLabelText('Team'), { target: { value: 'svt' } });
+    fireEvent.click(within(row).getByRole('button', { name: 'Save' }));
+    expect(put.mock.calls.at(-1)![0].find((u: TeamUser) => u.username === 'khaled')!.team).toBe('svt');
+    expect(within(screen.getByText('Khaled Mattar').closest('tr')!).getByText('SVT')).toBeTruthy();
+
+    row = open();
+    fireEvent.change(within(row).getByLabelText('Team'), { target: { value: 'sow' } });
+    fireEvent.click(within(row).getByRole('button', { name: 'Save' }));
+    const back = put.mock.calls.at(-1)![0].find((u: TeamUser) => u.username === 'khaled')!;
+    expect('team' in back).toBe(false);
+  });
+
+  it('the add-user form offers the four teams and defaults to SOW', async () => {
+    await renderTab();
+    const form = screen.getByText('Add a team member').closest('.card')! as HTMLElement;
+    const select = within(form).getByLabelText('Team') as HTMLSelectElement;
+    expect([...select.options].map((o) => o.value)).toEqual(['sow', 'svt', 'designer', 'lead']);
+    expect(select.value).toBe('sow');
+
+    fireEvent.change(within(form).getByLabelText('Username'), { target: { value: 'sara' } });
+    fireEvent.change(within(form).getByLabelText('Display name (appears on posts)'), {
+      target: { value: 'Sara Al Najjar' },
+    });
+    fireEvent.change(select, { target: { value: 'svt' } });
+    fireEvent.change(within(form).getByLabelText('Password'), { target: { value: 'pw1234' } });
+    fireEvent.click(within(form).getByRole('button', { name: 'Add user' }));
+    // Creation goes to the server (it hashes the password) — the team rides on
+    // that call, and the new row shows it without waiting for a roster pull.
+    await waitFor(() => expect(create).toHaveBeenCalled());
+    expect(create.mock.calls.at(-1)![0]).toMatchObject({ username: 'sara', team: 'svt' });
+    await waitFor(() =>
+      expect(within(screen.getByText('Sara Al Najjar').closest('tr')!).getByText('SVT')).toBeTruthy(),
+    );
+    // The form goes back to the default for the next person.
+    expect(select.value).toBe('sow');
+  });
+
+  it('a new SOW member is written with NO team key — absent is the default', async () => {
+    await renderTab();
+    const form = screen.getByText('Add a team member').closest('.card')! as HTMLElement;
+    fireEvent.change(within(form).getByLabelText('Username'), { target: { value: 'omar' } });
+    fireEvent.change(within(form).getByLabelText('Display name (appears on posts)'), {
+      target: { value: 'Omar Rajab' },
+    });
+    fireEvent.change(within(form).getByLabelText('Password'), { target: { value: 'pw1234' } });
+    fireEvent.click(within(form).getByRole('button', { name: 'Add user' }));
+    await waitFor(() => expect(create).toHaveBeenCalled());
+    expect('team' in create.mock.calls.at(-1)![0]).toBe(false);
   });
 
   it('the add-user form takes an optional email', async () => {

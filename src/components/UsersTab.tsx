@@ -24,7 +24,8 @@ import {
   normalizeEmail,
   saveCachedUsers,
 } from '../lib/auth';
-import type { Session, TeamUser, UserRole } from '../types';
+import { TEAM_OPTIONS, teamLabel, teamOf } from '../lib/teamPerms';
+import type { Session, Team, TeamUser, UserRole } from '../types';
 import { Bone, SkeletonStatus } from './Skeleton';
 
 interface Props {
@@ -114,11 +115,15 @@ export default function UsersTab({ session, toast }: Props) {
   const [newRole, setNewRole] = useState<UserRole>('member');
   const [newPassword, setNewPassword] = useState('');
   const [newEmail, setNewEmail] = useState('');
+  const [newTeam, setNewTeam] = useState<Team>('sow');
 
-  // Inline account editing (Aboud 2026-11-15): display name + email.
+  // Inline account editing (Aboud 2026-11-15): display name + email, and the
+  // team since 2026-12-07 — the six accounts that predate teams can only be
+  // moved to SVT here, so Edit has to carry it or the field is unreachable.
   const [editFor, setEditFor] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const [editEmail, setEditEmail] = useState('');
+  const [editTeam, setEditTeam] = useState<Team>('sow');
 
   // Per-row inline actions: which row has its reset box open, and the value.
   const [resetFor, setResetFor] = useState<string | null>(null);
@@ -226,6 +231,9 @@ export default function UsersTab({ session, toast }: Props) {
         displayName: newDisplay.trim(),
         role: newRole,
         email: normalizeEmail(newEmail),
+        // SOW is the absent key, never a stored 'sow' — the server enforces
+        // the same rule (lib/users.createUser).
+        ...(newTeam !== 'sow' ? { team: newTeam } : {}),
         password: newPassword,
       });
       const next = [...roster.filter((u) => u.username !== user.username), user];
@@ -236,6 +244,7 @@ export default function UsersTab({ session, toast }: Props) {
       setNewPassword('');
       setNewEmail('');
       setNewRole('member');
+      setNewTeam('sow');
       toast(`Added ${user.displayName}.`);
     } catch (err) {
       const e = err as ApiError;
@@ -268,6 +277,9 @@ export default function UsersTab({ session, toast }: Props) {
         // A cleared box REMOVES the email — undefined keys drop on save.
         if (email) next.email = email;
         else delete next.email;
+        // SOW is the absent key, never a stored 'sow' — see auth.toPublicUser.
+        if (editTeam !== 'sow') next.team = editTeam;
+        else delete next.team;
         return next;
       }),
     );
@@ -337,6 +349,7 @@ export default function UsersTab({ session, toast }: Props) {
                   <th>Username</th>
                   <th>Name</th>
                   <th>Email</th>
+                  <th>Team</th>
                   <th>Role</th>
                   <th aria-label="actions" />
                 </tr>
@@ -352,6 +365,9 @@ export default function UsersTab({ session, toast }: Props) {
                     </td>
                     <td>
                       <Bone style={{ width: 150 }} />
+                    </td>
+                    <td>
+                      <Bone style={{ width: 48 }} />
                     </td>
                     <td>
                       <Bone style={{ width: 52 }} />
@@ -373,6 +389,7 @@ export default function UsersTab({ session, toast }: Props) {
                 <th>Username</th>
                 <th>Name</th>
                 <th>Email</th>
+                <th>Team</th>
                 <th>Role</th>
                 <th aria-label="actions" />
               </tr>
@@ -409,6 +426,26 @@ export default function UsersTab({ session, toast }: Props) {
                       />
                     ) : (
                       u.email ?? '—'
+                    )}
+                  </td>
+                  <td>
+                    {editFor === u.username ? (
+                      <select
+                        aria-label="Team"
+                        value={editTeam}
+                        onChange={(e) => setEditTeam(e.target.value as Team)}
+                      >
+                        {TEAM_OPTIONS.map((t) => (
+                          <option key={t.key} value={t.key}>
+                            {t.label}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      // Never a dash: an account with no team IS on SOW, and
+                      // reading that as "unset" is the one misunderstanding
+                      // this column exists to prevent.
+                      teamLabel(u.team)
                     )}
                   </td>
                   <td>
@@ -471,6 +508,7 @@ export default function UsersTab({ session, toast }: Props) {
                               setEditFor(u.username);
                               setEditName(u.displayName);
                               setEditEmail(u.email ?? '');
+                              setEditTeam(teamOf(u));
                             },
                           },
                           { text: 'Reset password', onClick: () => setResetFor(u.username) },
@@ -561,6 +599,21 @@ export default function UsersTab({ session, toast }: Props) {
               value={newEmail}
               onChange={(e) => setNewEmail(e.target.value)}
             />
+          </label>
+          <label>
+            Team
+            {/* aria-label, because the hint below sits INSIDE the label and
+                would otherwise become part of the accessible name. */}
+            <select aria-label="Team" value={newTeam} onChange={(e) => setNewTeam(e.target.value as Team)}>
+              {TEAM_OPTIONS.map((t) => (
+                <option key={t.key} value={t.key}>
+                  {t.label}
+                </option>
+              ))}
+            </select>
+            <span className="field-hint">
+              SVT members only see and edit the Pre-Design projects paired with them.
+            </span>
           </label>
           <label>
             Role

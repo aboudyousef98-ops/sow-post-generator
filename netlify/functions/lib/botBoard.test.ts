@@ -547,3 +547,93 @@ describe('botBoard — install feedback (Aboud / SOW Bot, 2026-11-27)', () => {
     expect(installFeedbackOf(records, 'p1')?.notes).toBe('draft note');
   });
 });
+
+// svtPartner / flagReasons on the light row (Aboud 2026-12-07). Both OPTIONAL
+// on the stored project and both have a NON-NULL empty value on the row, each
+// mirroring the field it shares a contract with: '' like `coordinator`, []
+// like `redesignTypes`.
+describe('botBoard — serializeRow carries svtPartner and flagReasons', () => {
+  const base: Project = { id: 'p1', name: 'Row', statusId: 'status-predesign' };
+
+  it('answers "" and [] for a row written before the fields existed', () => {
+    const row = serializeRow(base, labels, [], { installDate: null, address: null }, '2026-12-07');
+    expect(row.svtPartner).toBe('');
+    expect(row.flagReasons).toEqual([]);
+  });
+
+  it('carries the stored values', () => {
+    const p: Project = { ...base, svtPartner: 'Hamza Qadri', flagReasons: ['kw20', 'multi_story'] };
+    const row = serializeRow(p, labels, [], { installDate: null, address: null }, '2026-12-07');
+    expect(row.svtPartner).toBe('Hamza Qadri');
+    expect(row.flagReasons).toEqual(['kw20', 'multi_story']);
+  });
+
+  it('passes an UNKNOWN id straight through — a reader never drops what a newer client stored', () => {
+    const p: Project = { ...base, flagReasons: ['kw15', 'kw30'] };
+    const row = serializeRow(p, labels, [], { installDate: null, address: null }, '2026-12-07');
+    expect(row.flagReasons).toEqual(['kw15', 'kw30']);
+  });
+});
+
+describe('botBoard — reverseFromActivity on svtPartner / flagReasons', () => {
+  it('reverses svtPartner exactly like coordinator, with — meaning ""', () => {
+    const p: Project = { id: 'p1', name: 'Row', statusId: 'status-predesign', svtPartner: '' };
+    const entry: Activity = {
+      id: 'a1',
+      projectId: 'p1',
+      action: 'update',
+      changes: { svtPartner: { old: 'Hamza Qadri', new: '—' } },
+      at: '2026-12-07T06:30:00.000Z',
+    };
+    const { patch, conflicts, skipped } = reverseFromActivity(entry, p, labels);
+    expect(patch).toEqual({ svtPartner: 'Hamza Qadri' });
+    expect(conflicts).toEqual([]);
+    expect(skipped).toEqual([]);
+  });
+
+  // The log holds the LABELS; the ids are frozen but the labels explicitly are
+  // not, so there is no reliable way back from "≥15 kW" to 'kw15' in a later
+  // build. Skipped and reported, exactly like sfNotes.
+  it('skips flagReasons — no patch key, no conflict, nothing thrown', () => {
+    const p: Project = { id: 'p1', name: 'Row', statusId: 'status-predesign', flagReasons: ['kw15'] };
+    const entry: Activity = {
+      id: 'a1',
+      projectId: 'p1',
+      action: 'update',
+      changes: { flagReasons: { old: '—', new: '≥15 kW' } },
+      at: '2026-12-07T06:30:00.000Z',
+    };
+    const { patch, conflicts, skipped } = reverseFromActivity(entry, p, labels);
+    expect(patch).toEqual({});
+    expect(conflicts).toEqual([]);
+    expect(skipped).toEqual(['flagReasons']);
+  });
+
+  it('displays flagReasons as the LABEL summary, so a moved-on row is a conflict, not garbage', () => {
+    const p: Project = { id: 'p1', name: 'Row', statusId: 'status-predesign', flagReasons: ['detached'] };
+    const entry: Activity = {
+      id: 'a1',
+      projectId: 'p1',
+      action: 'update',
+      changes: { flagReasons: { old: '—', new: '≥15 kW' } },
+      at: '2026-12-07T06:30:00.000Z',
+    };
+    const { conflicts, skipped } = reverseFromActivity(entry, p, labels);
+    expect(conflicts).toEqual(['flagReasons']);
+    expect(skipped).toEqual([]);
+  });
+
+  it('an EMPTY stored list displays as — , so clearing them reads as no conflict', () => {
+    const p: Project = { id: 'p1', name: 'Row', statusId: 'status-predesign', flagReasons: [] };
+    const entry: Activity = {
+      id: 'a1',
+      projectId: 'p1',
+      action: 'update',
+      changes: { flagReasons: { old: '≥15 kW', new: '—' } },
+      at: '2026-12-07T06:30:00.000Z',
+    };
+    const { conflicts, skipped } = reverseFromActivity(entry, p, labels);
+    expect(conflicts).toEqual([]);
+    expect(skipped).toEqual(['flagReasons']);
+  });
+});

@@ -84,3 +84,34 @@ describe('mergeBoard carries columnPerms', () => {
     expect(mergeBoard(emptyBoard(), {}).columnPerms).toEqual([]);
   });
 });
+
+describe('MANAGEABLE_COLUMNS mirrors the board (Aboud 2026-12-08)', () => {
+  // This list, PATCH_COLUMN in src/board/BoardTab.tsx and FIELD_COLUMN in
+  // netlify/functions/bot.mts are three copies of one fact. A column missing
+  // from any one of them is a column somebody can write past a restriction
+  // the other two enforce — which is why the two newest ones are pinned here.
+  it('includes the two Pre-Design collab columns', () => {
+    const keys = MANAGEABLE_COLUMNS.map((c) => c.key);
+    expect(keys).toContain('svtPartner');
+    expect(keys).toContain('flagReasons');
+  });
+
+  it('labels them the way the column headers read', () => {
+    expect(MANAGEABLE_COLUMNS.find((c) => c.key === 'svtPartner')?.label).toBe('SVT partner');
+    expect(MANAGEABLE_COLUMNS.find((c) => c.key === 'flagReasons')?.label).toBe('Flag reasons');
+  });
+
+  it('both can also be HIDDEN — only the pinned name cannot', () => {
+    const hideable = HIDEABLE_COLUMNS.map((c) => c.key);
+    expect(hideable).toContain('svtPartner');
+    expect(hideable).toContain('flagReasons');
+    expect(hideable).not.toContain('name');
+  });
+
+  it('an admin restriction on either actually bites a member', () => {
+    const perms = [perm({ id: 'flagReasons', columnKey: 'flagReasons', editors: ['snajjar'] })];
+    expect(canEditColumn(perms, 'flagReasons', 'khaled', false)).toBe(false);
+    expect(canEditColumn(perms, 'flagReasons', 'snajjar', false)).toBe(true);
+    expect(canEditColumn(perms, 'flagReasons', 'khaled', true)).toBe(true); // admins always
+  });
+});

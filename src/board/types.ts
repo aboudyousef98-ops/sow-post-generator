@@ -150,6 +150,26 @@ export interface BoardProject {
    * section; it keeps its last value when the row moves on, like `reviewer`.
    */
   preDesignStatusId?: string | null;
+  /**
+   * The SVT member paired with the SOW coordinator on this pre-design project
+   * (Aboud 2026-12-07). EXACTLY the `coordinator`/`reviewer` contract — a
+   * roster display name, '' = nobody — and OPTIONAL, because rows written
+   * before this date have no such field. Read with `?? ''`.
+   *
+   * It is the pairing that gives an SVT member their edit on the row
+   * (lib/teamPerms), so '' is not cosmetic: an unclaimed row is nobody's.
+   * Salesforce has no SVT column, so an import never touches it.
+   */
+  svtPartner?: string;
+  /**
+   * Why the project was flagged for pre-design analysis — FLAG_REASONS ids
+   * from lib/flagReasons (`'kw15'`, `'multi_story'`, …), never labels, because
+   * SOW Bot sends these ids verbatim. OPTIONAL, same no-migration contract as
+   * `svtPartner`: absent and [] both mean "no reasons recorded". A reader MUST
+   * tolerate an unknown id from a newer client or bot — flagReasonLabel()
+   * echoes it back rather than dropping it.
+   */
+  flagReasons?: string[];
   designedDate: string | null; // 'YYYY-MM-DD' — parse with lib/dates only
   rating: 1 | 2 | 3 | 4 | 5 | null; // null = not rated
   /** Manual order key; defaults to creation epoch ms → newest on top. */

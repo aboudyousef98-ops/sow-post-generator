@@ -9,11 +9,11 @@
 > It is `feat/server-login` plus: `team` carried through the server, no built-in admin password
 > (`SEED_ADMIN_PASSWORD`), login throttle keyed on username + client IP, token minting tied to the
 > signed-in admin and a live roster user, sticky token revocation.
-> **BLOCKER before any deploy: `main` has moved 17 commits past `74d727b` and is NOT merged into this
-> branch yet.** The merge conflicts in `src/lib/auth.ts`, `src/components/Login.tsx` and
-> `src/components/UsersTab.tsx` (the SVT `team` field). Until that merge is done and the client sends
-> and reads `team`, deploying this branch would drop the SVT/Designer/Lead work that is on `main`.
-> §0's numbers below are from 2026-12-07; re-run every gate after the merge.
+> `main` (17 commits past `74d727b`, the SVT/Designer/Lead work) **is merged into this branch**
+> (2026-12-09): the client reads `team` from the server's login/`me` answer and sends it on create and
+> edit. Gates after the merge: typecheck clean, lint clean, full tests pass except the 4 known failures
+> that also fail on `main`. §0's numbers below are from 2026-12-07; `npm run build` and
+> `check:nosecrets` have NOT been re-run since the merge — do that before §2.
 
 Site: `sow-post-generator` · id `33229d76-e599-4aab-88b9-f63c9897cb4e` · prod store `sowpost` · test store `sowpost-test`.
 Run everything from `Project submission notes\sow-post-generator` (the main repo, already linked to the site).
@@ -63,8 +63,8 @@ sign in once, then delete the variable. Use a throwaway value, not a real passwo
 
 ## 2. Rehearsal on the TEST store (mandatory)
 ```powershell
-# main HAS moved (2026-12-09). First, on sec/0-session-auth: `git merge main`, resolve the three client
-# conflicts, carry `team` through the client, re-run typecheck/lint/test/build. Only then:
+# main is already merged into sec/0-session-auth (2026-12-09). If main has moved AGAIN since, merge it
+# into the branch first and re-run typecheck/lint/test/build. Only then:
 git merge --ff-only sec/0-session-auth       # if this refuses, STOP
 npx netlify deploy --build --context deploy-preview --message "server-login rehearsal"   # NO --prod
 ```

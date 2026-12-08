@@ -2957,6 +2957,19 @@ tr:hover .board-label-cell.empty {
   color: var(--dyn-orange);
 }
 
+/* Read-only cells (2026-12-08, the SVT collab). Every cell editor in
+   board/cells.tsx renders a <span> instead of its <button> when `canEdit` is
+   false — same text, same box, so the row never reflows between a viewer and
+   an editor. All that has to change is the pointer: the value is still there
+   to read, it is just not yours to click. */
+span.board-name,
+span.board-label-cell,
+span.board-person,
+span.board-date,
+.board-rating[role='img'] .board-star {
+  cursor: default;
+}
+
 /* Row drag-to-reorder — hold a row and move it (main table only) */
 .board-table-main.board-reordering {
   user-select: none;

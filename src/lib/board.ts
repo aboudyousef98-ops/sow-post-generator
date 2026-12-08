@@ -11,6 +11,7 @@ import type {
   BoardState,
   LabelColumnKey,
 } from '../board/types';
+import { flagReasonLabels } from './flagReasons';
 import { renameLegacyNames } from './renames';
 import { sfNotesEqual, sfNotesSummary } from './sfNotes';
 
@@ -484,7 +485,8 @@ export function newProject(
 export type ProjectPatch = Partial<
   Pick<
     BoardProject,
-    | 'name' | 'coordinator' | 'reviewer' | 'statusId' | 'phaseId' | 'preDesignStatusId' | 'designedDate'
+    | 'name' | 'coordinator' | 'reviewer' | 'svtPartner' | 'statusId' | 'phaseId' | 'preDesignStatusId'
+    | 'flagReasons' | 'designedDate'
     | 'rating' | 'position' | 'sfNotes' | 'sfNotesAt' | 'sourceUrl' | 'requestedBy' | 'archivedAt' | 'deletedAt'
   >
 > & {
@@ -544,12 +546,29 @@ export function patchProject(
 
 // ---- activity ---------------------------------------------------------------
 
+/**
+ * Same reasons, whatever the order and however they were spelled absent
+ * (Aboud 2026-12-07). `undefined` and `[]` are the SAME value here — "no
+ * reasons" — so clearing a never-set list is not an activity entry.
+ */
+export function sameReasons(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  const left = [...new Set(a ?? [])].sort();
+  const right = [...new Set(b ?? [])].sort();
+  return left.length === right.length && left.every((v, i) => v === right[i]);
+}
+
 /** Human-readable value of one field, for the activity log and side panel. */
 function displayValue(key: keyof ProjectPatch, value: unknown, labels: BoardLabel[]): string {
   if (value === null || value === undefined || value === '') return '—';
   if (key === 'statusId' || key === 'phaseId' || key === 'preDesignStatusId')
     return labelById(labels, value as string)?.name ?? '—';
   if (key === 'rating') return `${value} star${value === 1 ? '' : 's'}`;
+  // Stored as FLAG_REASONS ids; the log must read in words, and an EMPTY list
+  // is "no reasons", which is the same statement as an absent one.
+  if (key === 'flagReasons') {
+    const words = flagReasonLabels(Array.isArray(value) ? (value as string[]) : []);
+    return words.length ? words.join(', ') : '—';
+  }
   return String(value);
 }
 
@@ -557,9 +576,11 @@ const FIELD_LABELS: Record<string, string> = {
   name: 'Project name',
   coordinator: 'SOW coordinator',
   reviewer: 'Reviewer',
+  svtPartner: 'SVT partner',
   statusId: 'Status',
   phaseId: 'Design/Schedule',
   preDesignStatusId: 'Pre-Design status',
+  flagReasons: 'Flag reasons',
   designedDate: 'Designed date',
   rating: 'Rating',
   sfNotes: 'Salesforce notes',
@@ -590,6 +611,17 @@ export function activityForPatch(
       changes.sfNotes = { old: sfNotesSummary(before.sfNotes), new: sfNotesSummary(patch.sfNotes) };
       continue;
     }
+    if (key === 'flagReasons') {
+      // An ARRAY: the `===` below compares references, so re-saving the same
+      // reasons would log a change on every write. Set compare, and absent
+      // vs [] is not a change — they mean the same thing.
+      if (sameReasons(before.flagReasons, patch.flagReasons)) continue;
+      changes.flagReasons = {
+        old: displayValue(key, before.flagReasons, labels),
+        new: displayValue(key, patch.flagReasons, labels),
+      };
+      continue;
+    }
     if (before[key] === patch[key]) continue;
     changes[key] = {
       old: displayValue(key, before[key], labels),
@@ -618,10 +650,14 @@ function resolveFieldValue(key: string, display: string, labels: BoardLabel[]): 
     const n = parseInt(display, 10);
     return n >= 1 && n <= 5 ? { value: n } : undefined;
   }
-  if (key === 'coordinator' || key === 'reviewer') return { value: display === DASH ? '' : display };
+  if (key === 'coordinator' || key === 'reviewer' || key === 'svtPartner')
+    return { value: display === DASH ? '' : display };
   if (key === 'name' || key === 'requestedBy' || key === 'sourceUrl') return { value: display === DASH ? '' : display };
   if (key === 'designedDate') return { value: display === DASH ? null : display };
-  return undefined; // sfNotes (summary only) and anything a newer client logs
+  // sfNotes (summary only), flagReasons (the log holds LABELS, and a label is
+  // not a reliable way back to an id once one is renamed in a later build) and
+  // anything a newer client logs.
+  return undefined;
 }
 
 export interface ReverseResult {

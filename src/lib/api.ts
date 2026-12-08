@@ -10,7 +10,7 @@
 // role. Never add a server check that treats this token (or the Origin header)
 // as proof of who is calling, and never put a secret in a VITE_* variable.
 
-import type { PolishKey, RewriteMode, Session, UserRole } from '../types';
+import type { PolishKey, RewriteMode, Session, Team, UserRole } from '../types';
 
 const TOKEN = import.meta.env.VITE_API_PATH_TOKEN ?? 'changeme';
 
@@ -291,6 +291,8 @@ export interface NewTeamUserInput {
   displayName: string;
   role: UserRole;
   email?: string;
+  /** Omit for SOW — absent is the one spelling of the default team. */
+  team?: Team;
   password: string;
 }
 

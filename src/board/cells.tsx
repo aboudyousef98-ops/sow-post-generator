@@ -5,8 +5,21 @@
 import { useEffect, useRef, useState } from 'react';
 import { isoToUs, relativeTime, todayIso } from '../lib/dates';
 import { labelTextColor, labelsFor } from '../lib/board';
+import { FLAG_REASONS, flagReasonLabels } from '../lib/flagReasons';
 import type { BoardLabel, BoardProject, LabelColumnKey } from './types';
 import Popover from './Popover';
+
+// `canEdit` (2026-12-08, the SVT collab) — every editor below takes it, and
+// every one DEFAULTS TO TRUE, so nothing about the board changes for the
+// people who already had it. False renders the same cell as a plain element
+// instead of a control: same text, same width, no affordance.
+//
+// It carries the TEAM rule (lib/teamPerms) only, deliberately NOT the
+// per-column permissions. columnPerms has always let a restricted cell stay
+// clickable and refused the WRITE with a toast naming the column, and quietly
+// changing that would re-answer a question Aboud already answered. Both are
+// client-side scoping for an honest team either way — the same trust model as
+// columnPerms itself, and neither is security.
 
 export function initialsOf(name: string): string {
   return name
@@ -22,9 +35,11 @@ export function initialsOf(name: string): string {
 export function NameCell({
   project,
   onRename,
+  canEdit = true,
 }: {
   project: BoardProject;
   onRename: (name: string) => void;
+  canEdit?: boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(project.name);
@@ -44,6 +59,13 @@ export function NameCell({
     if (next && next !== project.name) onRename(next);
   };
 
+  if (!canEdit) {
+    return (
+      <span className="board-name" title={project.name}>
+        {project.name}
+      </span>
+    );
+  }
   if (editing) {
     return (
       <input
@@ -75,16 +97,34 @@ export function LabelCell({
   valueId,
   onPick,
   onEditLabels,
+  canEdit = true,
 }: {
   labels: BoardLabel[];
   columnKey: LabelColumnKey;
   valueId: string | null;
   onPick: (id: string | null) => void;
-  onEditLabels: () => void;
+  /**
+   * Absent = no "✎ Edit labels" footer. The label SET belongs to the whole
+   * team, so somebody who may pick a value is not automatically somebody who
+   * may rename the choices (2026-12-08: an SVT guest sets their own Pre-Design
+   * sub-status, and does not get the team's label editor with it).
+   */
+  onEditLabels?: () => void;
+  canEdit?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const current = valueId ? labels.find((l) => l.id === valueId) : undefined;
   const options = labelsFor(labels, columnKey);
+
+  if (!canEdit) {
+    return current ? (
+      <span className="board-label-cell" style={{ background: current.color, color: labelTextColor(current.color) }}>
+        {current.name}
+      </span>
+    ) : (
+      <span className="board-label-cell empty">—</span>
+    );
+  }
 
   return (
     <Popover
@@ -125,16 +165,18 @@ export function LabelCell({
           </button>
         ))}
       </div>
-      <button
-        type="button"
-        className="board-popover-footer"
-        onClick={() => {
-          setOpen(false);
-          onEditLabels();
-        }}
-      >
-        ✎ Edit labels
-      </button>
+      {onEditLabels && (
+        <button
+          type="button"
+          className="board-popover-footer"
+          onClick={() => {
+            setOpen(false);
+            onEditLabels();
+          }}
+        >
+          ✎ Edit labels
+        </button>
+      )}
     </Popover>
   );
 }
@@ -147,17 +189,33 @@ export function PersonCell({
   me,
   onPick,
   label = 'SOW coordinator',
+  canEdit = true,
 }: {
   value: string;
   authors: string[];
   me: string;
   onPick: (name: string) => void;
-  /** Accessible name for the listbox — two person columns must not collide. */
+  /** Accessible name for the listbox — three person columns must not collide. */
   label?: string;
+  canEdit?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   // A coordinator removed from the roster must stay visible on the row.
   const options = value && !authors.includes(value) ? [value, ...authors] : authors;
+  if (!canEdit) {
+    return (
+      <span className={value ? 'board-person' : 'board-person empty'} title={value || undefined}>
+        {value ? (
+          <>
+            <span className="board-avatar">{initialsOf(value)}</span>
+            <span className="board-person-name">{value}</span>
+          </>
+        ) : (
+          '—'
+        )}
+      </span>
+    );
+  }
   return (
     <Popover
       open={open}
@@ -207,11 +265,16 @@ export function PersonCell({
 export function DateCell({
   value,
   onPick,
+  canEdit = true,
 }: {
   value: string | null;
   onPick: (iso: string | null) => void;
+  canEdit?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  if (!canEdit) {
+    return <span className={value ? 'board-date' : 'board-date empty'}>{value ? isoToUs(value) : '—'}</span>;
+  }
   return (
     <Popover
       open={open}
@@ -255,12 +318,28 @@ type Rating = 1 | 2 | 3 | 4 | 5;
 export function RatingCell({
   value,
   onPick,
+  canEdit = true,
 }: {
   value: Rating | null;
   onPick: (rating: Rating | null) => void;
+  canEdit?: boolean;
 }) {
   const [hover, setHover] = useState<number | null>(null);
   const shown = hover ?? value ?? 0;
+  if (!canEdit) {
+    // Spans, not disabled buttons: the stars are the VALUE here, and five
+    // disabled buttons in a row read as a control that is broken rather than
+    // one that is not yours.
+    return (
+      <div className="board-rating" role="img" aria-label={`Rating ${value ?? 0} of 5`}>
+        {([1, 2, 3, 4, 5] as const).map((n) => (
+          <span key={n} className={`board-star ${n <= shown ? 'on' : ''}`} aria-hidden="true">
+            ★
+          </span>
+        ))}
+      </div>
+    );
+  }
   return (
     <div
       className="board-rating"
@@ -290,6 +369,95 @@ export function RatingCell({
         </button>
       ))}
     </div>
+  );
+}
+
+// ---- Flag reasons: why this project is in Pre-Design ------------------------
+
+/**
+ * Why a project was flagged for pre-design analysis (Aboud 2026-12-07) — a
+ * compact multi-select over the closed FLAG_REASONS list.
+ *
+ * Built on FieldCell's `multiSelect` recipe, not a new one: the same
+ * `fieldcell-pick` trigger, the same `board-menu` popover, the same
+ * `fieldcell-check` rows. The cell TEXT differs — comma'd words rather than
+ * tag chips, since three chips in a 220px column wrap the row and the point of
+ * this cell is to be readable down the table at a glance.
+ *
+ * ⚠ `open` is OWNED BY THE BOARD, not by this component, and that is the one
+ * thing here that is not copied from FieldCell. Reasons come in twos and
+ * threes ("≥20 kW, Multi-story"), so the popover has to survive a tick — and
+ * component state cannot: each write appends to `board.activity`, which
+ * invalidates BoardTab's `columns` memo, which gives every `columnDef.cell` a
+ * new function identity, and `flexRender` treats that function as the element
+ * TYPE — so React unmounts and remounts the cell and any state inside it dies.
+ * (FieldCell's multiSelect has the same ceiling, one tick per open.) Hoisting
+ * it is exactly what `ColumnFilter`/`filterMenu` already do one level up.
+ *
+ * Writes the FLAG_REASONS **ids**; display order is `flagReasonLabels`', so
+ * two rows with the same reasons always read identically whatever order they
+ * were ticked in, and an id this build does not know is shown, not dropped.
+ */
+export function FlagReasonsCell({
+  value,
+  onPick,
+  open,
+  onOpenChange,
+  canEdit = true,
+}: {
+  value: string[] | undefined;
+  onPick: (ids: string[]) => void;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  canEdit?: boolean;
+}) {
+  const ids = value ?? [];
+  const text = flagReasonLabels(ids).join(', ');
+
+  if (!canEdit) {
+    return (
+      <span className="fieldcell-ro" title={text || undefined}>
+        {text || '—'}
+      </span>
+    );
+  }
+  return (
+    <Popover
+      open={open}
+      onOpenChange={onOpenChange}
+      trigger={
+        <button
+          type="button"
+          className={`fieldcell-pick ${ids.length ? '' : 'empty'}`}
+          // The cell can hold six reasons and show two — the title is the
+          // whole truth without widening the column for the worst case.
+          title={text || 'Why is this project in Pre-Design?'}
+        >
+          {text || '—'}
+        </button>
+      }
+    >
+      <div className="board-menu" aria-label="Flag reasons">
+        {FLAG_REASONS.map((r) => (
+          <label key={r.id} className="fieldcell-check">
+            <input
+              type="checkbox"
+              checked={ids.includes(r.id)}
+              // Appended, never re-sorted: an id this build has never seen
+              // (a newer bot's) rides along untouched, and the DISPLAY order
+              // is flagReasonLabels' job, not the stored order's.
+              onChange={(e) => onPick(e.target.checked ? [...ids, r.id] : ids.filter((x) => x !== r.id))}
+            />
+            {r.label}
+          </label>
+        ))}
+        {ids.length > 0 && (
+          <button type="button" className="board-menu-item muted" onClick={() => onPick([])}>
+            Clear
+          </button>
+        )}
+      </div>
+    </Popover>
   );
 }
 

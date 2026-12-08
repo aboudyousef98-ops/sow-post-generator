@@ -6,6 +6,7 @@
 // rules the API needs, so the function bundle never has to import the whole
 // client tree. They operate on the loose blob shapes.
 
+import { flagReasonsSummary } from './botFlagReasons';
 import { type SfNotes, sfNotesSummary } from './botSfNotes';
 
 export interface Label {
@@ -60,6 +61,20 @@ export interface Project {
   statusId?: string | null;
   phaseId?: string | null;
   preDesignStatusId?: string | null;
+  /**
+   * The SVT member paired with the SOW coordinator on this pre-design project
+   * (Aboud 2026-12-07) — EXACTLY the `coordinator`/`reviewer` contract: a
+   * roster display name, `''` = nobody, and OPTIONAL, because every row
+   * written before that date has no such field. Read with `?? ''`.
+   */
+  svtPartner?: string;
+  /**
+   * Why the project was flagged for pre-design analysis — FLAG_REASONS ids
+   * from lib/botFlagReasons, never labels. OPTIONAL: absent and `[]` both mean
+   * "no reasons recorded". A READER must tolerate an unknown id from a newer
+   * client or bot; a WRITER on this API may not send one.
+   */
+  flagReasons?: string[];
   rating?: number | null;
   position?: number;
   sourceUrl?: string;
@@ -407,6 +422,20 @@ export interface BoardRow {
   stars: number | null;
   coordinator: string;
   /**
+   * The SVT member paired on this pre-design project, `''` when unclaimed
+   * (Aboud 2026-12-07). A STRING, never null — the same shape `coordinator`
+   * has always had on this row, because it is the same contract: a roster
+   * display name, and the empty string is the real value for "nobody".
+   */
+  svtPartner: string;
+  /**
+   * Why the project was flagged for pre-design analysis — FLAG_REASONS ids
+   * (`'kw15'`, `'multi_story'`, …), `[]` when none. An ARRAY, never null, same
+   * shape as `redesignTypes`: a caller can iterate it without a guard, and
+   * "no reasons" and "never set" are the same statement.
+   */
+  flagReasons: string[];
+  /**
    * Design completion date, `YYYY-MM-DD` or null (SOW Bot, 2026-12-01). The
    * board has had this column all along; it was simply never serialized onto
    * an API row, so until now the bot could neither read nor write it.
@@ -484,6 +513,11 @@ export function serializeRow(
     phase: labelName(labels, p.phaseId),
     stars: (p.rating as number | null | undefined) ?? null,
     coordinator: p.coordinator ?? '',
+    svtPartner: p.svtPartner ?? '',
+    // Pass-through, NOT filtered against the known ids: a reader must survive
+    // an id a newer client stored (see flagReasonLabel) — dropping it here
+    // would be data loss that nobody notices.
+    flagReasons: p.flagReasons ?? [],
     designedDate: (p.designedDate as string | null | undefined) ?? null,
     installDate: link.installDate,
     jurisdiction: link.jurisdiction ?? null,
@@ -655,6 +689,11 @@ function displayOf(project: Project, labels: Label[], key: string): string {
     const arr = Array.isArray(v) ? (v as string[]) : [];
     return arr.length ? arr.join(', ') : DASH;
   }
+  // flagReasons is an ARRAY OF IDS, and the log carries the LABELS (the same
+  // words the board's own edit of this field writes) — `String(v)` would
+  // compare "kw15,detached" against "≥15 kW, Detached structure" and turn
+  // every entry into a phantom conflict, exactly the sfNotes bug below.
+  if (key === 'flagReasons') return flagReasonsSummary(Array.isArray(v) ? (v as string[]) : []);
   // sfNotes is an OBJECT, so it must be rendered the SAME way the log wrote
   // it (section labels, never the text) — `String(v)` would compare the stored
   // notes as "[object Object]", which matches no logged value and would turn
@@ -678,7 +717,12 @@ function resolveOld(key: string, display: string, labels: Label[]): { value: unk
     const n = parseInt(display, 10);
     return n >= 1 && n <= 5 ? { value: n } : undefined;
   }
-  if (key === 'coordinator' || key === 'reviewer') return { value: display === DASH ? '' : display };
+  // svtPartner reverses exactly like coordinator/reviewer — a display name is
+  // the stored value, and '—' is the empty string (src/lib/board.ts groups the
+  // three on one line for the same reason).
+  if (key === 'coordinator' || key === 'reviewer' || key === 'svtPartner') {
+    return { value: display === DASH ? '' : display };
+  }
   if (key === 'name' || key === 'requestedBy' || key === 'sourceUrl') return { value: display === DASH ? '' : display };
   if (key === 'redesignTypes') {
     if (display === DASH) return { value: undefined };
@@ -705,6 +749,14 @@ function resolveOld(key: string, display: string, labels: Label[]): { value: unk
   // mistake by re-running the Salesforce .xlsx import, which is the only
   // writer allowed to overwrite them anyway.
   if (key === 'sfNotes') return undefined;
+  // flagReasons is NOT REVERSIBLE either, and for the same shape of reason
+  // (2026-12-07): the log stores the LABELS ("≥15 kW, Multi-story"), and a
+  // label is not a reliable way back to an id once a later build renames one —
+  // the ids are frozen, the labels explicitly are not. The client's own
+  // resolveFieldValue refuses it for exactly this reason. Returning
+  // `undefined` lands the key in `skipped`, which the revert route reports;
+  // guessing would write reasons the API never saw onto a human's row.
+  if (key === 'flagReasons') return undefined;
   return undefined;
 }
 

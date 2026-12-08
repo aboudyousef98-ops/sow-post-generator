@@ -94,6 +94,35 @@ describe('MobileApp shell', () => {
     expect(screen.queryByRole('button', { name: /Admin/ })).toBeNull();
   });
 
+  // Extra Work (Hours on a phone) is SOW-team only (Aboud 2026-12-07/08 —
+  // lib/teamPerms.canSeeExtraWork): svt/designer/lead don't see it, even as
+  // admin. See src/lib/teamPerms.test.ts for the pure matrix and
+  // src/App.extrawork.test.tsx for the desktop counterpart.
+  it('hides the Hours tab for an svt team member', () => {
+    const svtMember: Session = { username: 'svtuser', displayName: 'Svt Person', role: 'member', team: 'svt' };
+    render(<Harness who={svtMember} />);
+    expect(screen.queryByRole('button', { name: /Hours/ })).toBeNull();
+  });
+
+  it('hides the Hours tab for a designer team member', () => {
+    const designer: Session = { username: 'designer1', displayName: 'Designer Person', role: 'member', team: 'designer' };
+    render(<Harness who={designer} />);
+    expect(screen.queryByRole('button', { name: /Hours/ })).toBeNull();
+  });
+
+  it('hides the Hours tab for an svt admin — team wins over role', () => {
+    const svtAdmin: Session = { username: 'svtadmin', displayName: 'Svt Admin', role: 'admin', team: 'svt' };
+    render(<Harness who={svtAdmin} />);
+    expect(screen.queryByRole('button', { name: /Hours/ })).toBeNull();
+    // Admin tab still shows — only Hours is team-gated.
+    expect(screen.getByRole('button', { name: /Admin/ })).toBeTruthy();
+  });
+
+  it('keeps showing Hours for a session with no team key (the no-migration default)', () => {
+    render(<Harness who={memberSession} />);
+    expect(screen.getByRole('button', { name: /Hours/ })).toBeTruthy();
+  });
+
   it('board: tapping the status cell opens a sheet; picking a label patches + logs activity', () => {
     const board = emptyBoard();
     const p = { ...newProject('Patrick Lingwall', 'Aboud Yousef', board.labels, '2026-10-01T00:00:00.000Z'), id: 'p1' };
@@ -252,5 +281,130 @@ describe('MobileApp shell', () => {
     fireEvent.change(within(sheet).getByPlaceholderText('Add a name'), { target: { value: 'Anas Yaghmour' } });
     fireEvent.keyDown(within(sheet).getByPlaceholderText('Add a name'), { key: 'Enter' });
     expect(lastSettings!.authors).toContain('Anas Yaghmour');
+  });
+});
+
+// ---- the SVT/Pre-Design collab on a phone (Aboud 2026-12-07/08) ------------
+//
+// The mobile board has no editor for the pre-design analysis (sub-status, flag
+// reasons, the pairing all live on the desktop board), so for an SVT session
+// the whole phone is read-only — which is the intended answer, not a gap: the
+// phone must not be the one surface where a guest team can move a SOW row.
+
+describe('MobileBoard — the SVT pairing', () => {
+  const SARA: Session = { username: 'snajjar', displayName: 'Sara Al Najjar', role: 'member', team: 'svt' };
+  const OMAR = 'Omar Rajab';
+
+  /** A board with one pre-design row, paired, and one ordinary active row. */
+  function predesignBoard(): BoardState {
+    const base = emptyBoard();
+    const pre = base.labels.find((l) => l.name === 'Pre-Design')!;
+    const paired = {
+      ...newProject('Paired Customer', OMAR, base.labels, '2026-12-01T00:00:00.000Z'),
+      id: 'pd1',
+      coordinator: OMAR,
+      statusId: pre.id,
+      svtPartner: 'Sara Al Najjar',
+      preDesignStatusId: base.labels.find((l) => l.columnKey === 'predesign')!.id,
+    };
+    const active = {
+      ...newProject('Active Customer', OMAR, base.labels, '2026-12-01T00:00:00.000Z'),
+      id: 'a1',
+      coordinator: OMAR,
+    };
+    return { ...base, projects: [paired, active] };
+  }
+
+  beforeEach(() => {
+    toasts.length = 0;
+    lastBoard = undefined;
+    localStorage.clear();
+  });
+  afterEach(cleanup);
+
+  const openPredesign = () => fireEvent.click(screen.getByRole('button', { name: /Pre-Design/ }));
+
+  it('a pre-design card shows BOTH owners — coordinator + SVT partner', () => {
+    render(<Harness board={predesignBoard()} />);
+    openPredesign();
+
+    // One line, "coordinator + partner": the + is what says these two are a
+    // pair. Before this the card showed only the coordinator, so the SVT
+    // member could not find their own work on their own phone.
+    expect(screen.getByText(`${OMAR} + Sara Al Najjar`)).toBeTruthy();
+  });
+
+  it('an unpaired pre-design card still reads cleanly — no trailing "+"', () => {
+    const b = predesignBoard();
+    b.projects[0] = { ...b.projects[0], svtPartner: '' };
+    render(<Harness board={b} />);
+    openPredesign();
+
+    // Scoped to the Pre-Design card: Omar coordinates the active row too.
+    const card = document.querySelector('.m-predesign') as HTMLElement;
+    expect(within(card).getByText(OMAR)).toBeTruthy();
+    expect(within(card).queryByText(new RegExp(`${OMAR} \\+`))).toBeNull();
+  });
+
+  it('an svt session cannot change a status from a phone, and is told why', () => {
+    render(<Harness who={SARA} board={predesignBoard()} />);
+    const row = screen.getByText('Active Customer').closest('tr')!;
+    fireEvent.click(within(row).getAllByRole('cell')[2]);
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Status' })).getByRole('button', { name: 'Working on it' }));
+
+    expect(lastBoard).toBeUndefined();
+    expect(toasts.some((t) => /SVT edits the Pre-Design analysis on the desktop board/.test(t.text))).toBe(true);
+  });
+
+  it('the pre-design card is read-only for everyone — nothing on it to tap', () => {
+    // Pre-existing and deliberate: the mobile Pre-Design section is a list,
+    // not a table, and the analysis is edited on the desktop board. Pinned
+    // here so "show the partner on the card" is not mistaken for "the card is
+    // now an editor" by the next person to touch it.
+    render(<Harness who={SARA} board={predesignBoard()} />);
+    openPredesign();
+    const card = document.querySelector('.m-predesign') as HTMLElement;
+
+    expect(within(card).getByText('Paired Customer')).toBeTruthy();
+    // One button: the section's own collapse toggle.
+    expect(within(card).getAllByRole('button')).toHaveLength(1);
+  });
+
+  it('refuses a coordinator change from a phone for an svt session', () => {
+    render(<Harness who={SARA} board={predesignBoard()} />);
+    const row = screen.getByText('Active Customer').closest('tr')!;
+    fireEvent.click(within(row).getAllByRole('cell')[1]); // coordinator
+    fireEvent.click(screen.getByRole('button', { name: 'Assign to me' }));
+
+    expect(lastBoard).toBeUndefined();
+    expect(toasts.some((t) => /View only/.test(t.text))).toBe(true);
+  });
+
+  it('hides + New and the add row for an svt session', () => {
+    render(<Harness who={SARA} board={predesignBoard()} />);
+    expect(screen.queryByRole('button', { name: '+ New' })).toBeNull();
+    expect(screen.queryByPlaceholderText('Add project')).toBeNull();
+  });
+
+  it('hides Archive and Delete permanently in the row sheet for an svt session', () => {
+    render(<Harness who={SARA} board={predesignBoard()} />);
+    fireEvent.click(screen.getByText('Active Customer'));
+    const sheet = screen.getByRole('dialog', { name: 'Active Customer' });
+
+    expect(within(sheet).queryByText('Archive')).toBeNull();
+    expect(within(sheet).queryByText('Delete permanently')).toBeNull();
+    // The read items stay — scoping, not a gutted sheet.
+    expect(within(sheet).getByText('Copy name')).toBeTruthy();
+  });
+
+  it('a session with NO team keeps every mobile write, exactly as before', () => {
+    render(<Harness board={predesignBoard()} />);
+    expect(screen.getByRole('button', { name: '+ New' })).toBeTruthy();
+    expect(screen.getByPlaceholderText('Add project')).toBeTruthy();
+
+    fireEvent.click(screen.getByText('Active Customer'));
+    const sheet = screen.getByRole('dialog', { name: 'Active Customer' });
+    expect(within(sheet).getByText('Archive')).toBeTruthy();
+    expect(within(sheet).getByText('Delete permanently')).toBeTruthy();
   });
 });

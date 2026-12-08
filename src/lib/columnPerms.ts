@@ -14,6 +14,13 @@ export const MANAGEABLE_COLUMNS: { key: string; label: string }[] = [
   { key: 'reviewer', label: 'Reviewer' },
   { key: 'status', label: 'Status' },
   { key: 'predesignStatus', label: 'Pre-Design status' },
+  // The two Pre-Design collab columns (Aboud 2026-12-07, board stage C). They
+  // are section-scoped, not team-defined, so they belong HERE with the other
+  // built-ins: an admin scopes them exactly like Pre-Design status.
+  // ⚠ These keys are mirrored by PATCH_COLUMN in src/board/BoardTab.tsx and
+  // FIELD_COLUMN in netlify/functions/bot.mts — all three or none.
+  { key: 'svtPartner', label: 'SVT partner' },
+  { key: 'flagReasons', label: 'Flag reasons' },
   { key: 'designedDate', label: 'Designed date' },
   { key: 'phase', label: 'Design/Schedule' },
   { key: 'rating', label: 'Rating' },

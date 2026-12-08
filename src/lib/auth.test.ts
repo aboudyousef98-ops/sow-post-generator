@@ -17,6 +17,7 @@ import {
   saveSession,
   toPublicUser,
 } from './auth';
+import { teamOf } from './teamPerms';
 
 function user(username: string, over: Partial<TeamUser> = {}): TeamUser {
   return {
@@ -302,5 +303,57 @@ describe('account email', () => {
     expect(looksLikeEmail('kmattar@dynamicecohome.com')).toBe(true);
     expect(looksLikeEmail('not-an-email')).toBe(false);
     expect(looksLikeEmail('a@b')).toBe(false);
+  });
+});
+
+// ---- Team on the account (Aboud 2026-12-07 — the SVT collab) ---------------
+
+describe('account team', () => {
+  // Accounts are created on the server now (lib/users.createUser has the
+  // matching tests); what the browser owns is keeping the team through its
+  // cache and its roster pushes.
+  it('toPublicUser omits the team when there is none — absent IS sow', () => {
+    // The six accounts that predate teams have no key, so writing 'sow' would
+    // give the roster two spellings of the same thing.
+    const plain = toPublicUser(user('a1'));
+    expect('team' in plain).toBe(false);
+    expect(teamOf(plain)).toBe('sow');
+    expect('team' in toPublicUser(user('omar', { team: 'sow' }))).toBe(false);
+  });
+
+  it('toPublicUser keeps an explicit non-SOW team — it is not credential material', () => {
+    expect(toPublicUser(user('sara', { team: 'svt' })).team).toBe('svt');
+  });
+
+  it('the offline roster cache round-trips the team (SVT gating survives a reload offline)', () => {
+    saveCachedUsers([user('sara', { team: 'svt' }), user('lina', { team: 'designer' }), user('omar')]);
+    const cached = loadCachedUsers();
+    expect(cached.map((u) => teamOf(u))).toEqual(['svt', 'designer', 'sow']);
+  });
+
+  describe('reconcileSession carries the team, like a rename or a role change', () => {
+    const svtRecord = [user('sara', { displayName: 'Sara Al Najjar', team: 'svt' })];
+
+    it('a session stored before teams existed picks the team up on the next poll', () => {
+      const old = { username: 'sara', displayName: 'Sara Al Najjar', role: 'member' as const };
+      expect(reconcileSession(old, svtRecord)?.team).toBe('svt');
+    });
+
+    it('moving someone back to SOW REMOVES the key rather than storing "sow"', () => {
+      const svt = { username: 'sara', displayName: 'Sara Al Najjar', role: 'member' as const, team: 'svt' as const };
+      const back = reconcileSession(svt, [user('sara', { displayName: 'Sara Al Najjar' })]);
+      expect(back).not.toBe(svt);
+      expect('team' in back!).toBe(false);
+    });
+
+    it('an absent key on both sides is NOT a change — no re-render every poll', () => {
+      const s = { username: 'sara', displayName: 'Sara Al Najjar', role: 'member' as const };
+      expect(reconcileSession(s, [user('sara', { displayName: 'Sara Al Najjar' })])).toBe(s);
+    });
+
+    it('the same team on both sides is not a change either', () => {
+      const s = { username: 'sara', displayName: 'Sara Al Najjar', role: 'member' as const, team: 'svt' as const };
+      expect(reconcileSession(s, svtRecord)).toBe(s);
+    });
   });
 });

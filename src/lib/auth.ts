@@ -5,6 +5,7 @@
 
 import type { Session, TeamUser } from '../types';
 import { renameValue } from './renames';
+import { teamOf } from './teamPerms';
 
 const KEY_SESSION = 'sowpost.session';
 const KEY_USERS = 'sowpost.users';
@@ -24,6 +25,11 @@ export function toPublicUser(u: TeamUser): TeamUser {
     schemaVersion: u.schemaVersion,
   };
   if (u.email) out.email = u.email;
+  // 'sow' is the DEFAULT meaning of an absent key (teamPerms.teamOf), so it is
+  // never written: the roster has exactly one way to say "SOW". The team is
+  // NOT credential material — it gates the SVT/Designer/Lead views — so it
+  // must survive the offline cache and every roster push.
+  if (u.team && u.team !== 'sow') out.team = u.team;
   if (u.deletedAt) out.deletedAt = u.deletedAt;
   return out;
 }
@@ -121,8 +127,16 @@ export function reconcileSession(session: Session | null, users: TeamUser[]): Se
   if (!record) return session;
   const displayName = renameValue((record.displayName ?? '').trim());
   if (!displayName) return session;
-  if (displayName === session.displayName && record.role === session.role) return session;
-  return { ...session, displayName, role: record.role };
+  // Compared through teamOf() on BOTH sides, so an absent key and an explicit
+  // 'sow' are the same answer and do not churn the session forever.
+  const sameTeam = teamOf(record) === teamOf(session);
+  if (displayName === session.displayName && record.role === session.role && sameTeam) return session;
+  const next: Session = { ...session, displayName, role: record.role };
+  // Moving someone back to SOW REMOVES the key rather than storing 'sow' —
+  // same single-spelling rule as toPublicUser.
+  if (record.team && record.team !== 'sow') next.team = record.team;
+  else delete next.team;
+  return next;
 }
 
 export function saveSession(session: Session): void {

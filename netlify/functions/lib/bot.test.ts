@@ -2246,3 +2246,428 @@ describe('events ride out of the read routes for free', () => {
     expect(batch.projects[0]).toEqual(single);
   });
 });
+
+// SVT pre-design routing through the bot API (Aboud 2026-12-07, stage B of the
+// SVT/Pre-Design collab). `svtPartner` and `flagReasons` landed on board rows
+// in stage A with no way to reach them from anywhere — and the bot is the
+// first thing that sees the kW, the stories and the electrical on a new job,
+// so it is the natural writer of the reasons.
+describe('svtPartner + flagReasons', () => {
+  const SVT = 'Hamza Qadri';
+  const ALL_REASONS = ['kw15', 'kw20', 'multi_story', 'detached', 'complex_electrical', 'svt_request'];
+
+  /** One live SVT member on the roster, plus one deactivated. */
+  async function seedSvtRoster() {
+    const users = (await store.get('users')) as Record<string, unknown>[];
+    users.push(
+      { username: 'hqadri', displayName: SVT, role: 'member', team: 'svt' },
+      { username: 'gone', displayName: 'Former Partner', role: 'member', team: 'svt', deletedAt: NOW },
+    );
+    await store.setJSON('users', users);
+  }
+
+  beforeEach(seedSvtRoster);
+
+  const p1 = async () => (await readBoard()).projects.find((x) => x.id === 'p1')!;
+
+  describe('reads', () => {
+    it('GET /board carries both — "" and [] on a row that never had them', async () => {
+      const row = (await (await get('/board')).json()).projects.find((r: { id: string }) => r.id === 'p1');
+      expect(row.svtPartner).toBe('');
+      expect(row.flagReasons).toEqual([]);
+    });
+
+    it('GET /board carries the stored values once set', async () => {
+      await patch('/projects/p1', { svtPartner: SVT, flagReasons: ['multi_story', 'kw20'] });
+      const row = (await (await get('/board')).json()).projects.find((r: { id: string }) => r.id === 'p1');
+      expect(row.svtPartner).toBe(SVT);
+      // Canonical FLAG_REASONS order, never the order the body happened to use.
+      expect(row.flagReasons).toEqual(['kw20', 'multi_story']);
+    });
+
+    it('GET /projects/:id and GET /projects?ids= carry them too — one serializer, three routes', async () => {
+      await patch('/projects/p1', { svtPartner: SVT, flagReasons: ['kw15'] });
+      const single = await (await get('/projects/p1')).json();
+      expect(single.project.svtPartner).toBe(SVT);
+      expect(single.project.flagReasons).toEqual(['kw15']);
+      const batch = await (await get('/projects?ids=p1')).json();
+      expect(batch.projects[0]).toEqual(single);
+    });
+
+    it('an unknown id stored by a newer client is echoed, never filtered out of a read', async () => {
+      const board = await readBoard();
+      board.projects.find((x) => x.id === 'p1')!.flagReasons = ['kw15', 'kw30'];
+      await store.setJSON('board', board);
+      const row = (await (await get('/board')).json()).projects.find((r: { id: string }) => r.id === 'p1');
+      expect(row.flagReasons).toEqual(['kw15', 'kw30']);
+    });
+  });
+
+  describe('POST /projects', () => {
+    it('stores both and returns them on the row', async () => {
+      const res = await post('/projects', { name: 'Flagged On Create', svtPartner: SVT, flagReasons: ['kw20', 'detached'] });
+      expect(res.status).toBe(201);
+      const { project } = await res.json();
+      expect(project.svtPartner).toBe(SVT);
+      expect(project.flagReasons).toEqual(['kw20', 'detached']);
+      const stored = (await readBoard()).projects.find((x) => x.name === 'Flagged On Create')!;
+      expect(stored.svtPartner).toBe(SVT);
+      expect(stored.flagReasons).toEqual(['kw20', 'detached']);
+    });
+
+    it('a create without either field stores NEITHER key — byte-identical to every older row', async () => {
+      const res = await post('/projects', { name: 'Unflagged' });
+      const { project } = await res.json();
+      expect(project.svtPartner).toBe('');
+      expect(project.flagReasons).toEqual([]);
+      const stored = (await readBoard()).projects.find((x) => x.name === 'Unflagged')!;
+      expect('svtPartner' in stored).toBe(false);
+      expect('flagReasons' in stored).toBe(false);
+    });
+
+    it('explicit null / "" / [] all mean "unpaired, no reasons" and store nothing', async () => {
+      await post('/projects', { name: 'Explicit Empty', svtPartner: null, flagReasons: null });
+      const a = (await readBoard()).projects.find((x) => x.name === 'Explicit Empty')!;
+      expect('svtPartner' in a).toBe(false);
+      expect('flagReasons' in a).toBe(false);
+
+      await post('/projects', { name: 'Explicit Blank', svtPartner: '', flagReasons: [] });
+      const b = (await readBoard()).projects.find((x) => x.name === 'Explicit Blank')!;
+      expect('svtPartner' in b).toBe(false);
+      expect('flagReasons' in b).toBe(false);
+    });
+
+    it('400s on an unknown svtPartner and on an unknown flag reason, creating nothing', async () => {
+      const bad = await post('/projects', { name: 'Bad Partner', svtPartner: 'Nobody At All' });
+      expect(bad.status).toBe(400);
+      expect((await bad.json()).error).toContain('Nobody At All');
+
+      const badReason = await post('/projects', { name: 'Bad Reason', flagReasons: ['kw15', 'kw30'] });
+      expect(badReason.status).toBe(400);
+      expect((await badReason.json()).error).toContain('kw30');
+
+      expect((await readBoard()).projects.filter((p) => String(p.name).startsWith('Bad '))).toEqual([]);
+    });
+
+    it('the create activity entry still logs the name only — flags are not a create diff', async () => {
+      await post('/projects', { name: 'Create Log Shape SVT', svtPartner: SVT, flagReasons: ['kw15'] });
+      const entry = (await readBoard()).activity.find((a) => a.action === 'create' && a.projectId !== 'p1')!;
+      expect(Object.keys(entry.changes as Record<string, unknown>)).toEqual(['name']);
+    });
+  });
+
+  describe('PATCH /projects/:id — svtPartner', () => {
+    it('pairs a live roster member, logs it under its own field, attributed to the token user', async () => {
+      const res = await patch('/projects/p1', { svtPartner: SVT });
+      expect(res.status).toBe(200);
+      expect((await res.json()).project.svtPartner).toBe(SVT);
+      const entry = (await readBoard()).activity.find((a) => a.action === 'update')!;
+      expect(entry.changes).toEqual({ svtPartner: { old: '—', new: SVT } });
+      expect(entry.actor).toBe('SOW Bot - Aboud');
+    });
+
+    it('resolves the name case-insensitively and stores the roster spelling', async () => {
+      await patch('/projects/p1', { svtPartner: '  hamza qadri ' });
+      expect((await p1()).svtPartner).toBe(SVT);
+    });
+
+    it('null and "" both unpair, writing the empty string — never undefined', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        await patch('/projects/p1', { svtPartner: SVT });
+        tick(2);
+        const cleared = await patch('/projects/p1', { svtPartner: null });
+        expect((await cleared.json()).project.svtPartner).toBe('');
+        expect((await p1()).svtPartner).toBe('');
+
+        tick(3);
+        await patch('/projects/p1', { svtPartner: SVT });
+        tick(4);
+        await patch('/projects/p1', { svtPartner: '' });
+        expect((await p1()).svtPartner).toBe('');
+      });
+    });
+
+    it('400s on a name nobody live answers to, and on a DEACTIVATED member', async () => {
+      const unknown = await patch('/projects/p1', { svtPartner: 'Totally Made Up' });
+      expect(unknown.status).toBe(400);
+      const json = await unknown.json();
+      expect(json.code).toBe('bad_request');
+      expect(json.error).toContain('Totally Made Up');
+      // The error names who IS available, so the bot's author can fix it.
+      expect(json.error).toContain(SVT);
+
+      const deactivated = await patch('/projects/p1', { svtPartner: 'Former Partner' });
+      expect(deactivated.status).toBe(400);
+      expect((await p1()).svtPartner).toBeUndefined();
+    });
+
+    it('400s on a non-string, non-null svtPartner rather than guessing', async () => {
+      expect((await patch('/projects/p1', { svtPartner: 42 })).status).toBe(400);
+      expect((await patch('/projects/p1', { svtPartner: ['x'] })).status).toBe(400);
+      expect((await p1()).svtPartner).toBeUndefined();
+    });
+
+    it('re-asserting the same partner is a 200 noop — no second activity entry', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        await patch('/projects/p1', { svtPartner: SVT });
+        const count = (await readBoard()).activity.length;
+        tick(2);
+        const again = await patch('/projects/p1', { svtPartner: SVT });
+        expect((await again.json()).noop).toBe(true);
+        expect((await readBoard()).activity.length).toBe(count);
+      });
+    });
+  });
+
+  describe('PATCH /projects/:id — flagReasons', () => {
+    it('sets them in canonical order and logs the change in WORDS, not ids', async () => {
+      const res = await patch('/projects/p1', { flagReasons: ['svt_request', 'kw15'] });
+      expect(res.status).toBe(200);
+      expect((await res.json()).project.flagReasons).toEqual(['kw15', 'svt_request']);
+      const entry = (await readBoard()).activity.find((a) => a.action === 'update')!;
+      expect(entry.changes).toEqual({ flagReasons: { old: '—', new: '≥15 kW, SVT request' } });
+    });
+
+    it('dedupes silently', async () => {
+      await patch('/projects/p1', { flagReasons: ['kw15', 'kw15', 'detached', 'kw15'] });
+      expect((await p1()).flagReasons).toEqual(['kw15', 'detached']);
+    });
+
+    it('accepts all six at once — the cap is every reason there is', async () => {
+      const res = await patch('/projects/p1', { flagReasons: [...ALL_REASONS].reverse() });
+      expect(res.status).toBe(200);
+      expect((await res.json()).project.flagReasons).toEqual(ALL_REASONS);
+    });
+
+    it('[] and null both clear', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        await patch('/projects/p1', { flagReasons: ['kw20'] });
+        tick(2);
+        expect((await (await patch('/projects/p1', { flagReasons: [] })).json()).project.flagReasons).toEqual([]);
+        tick(3);
+        await patch('/projects/p1', { flagReasons: ['kw20'] });
+        tick(4);
+        expect((await (await patch('/projects/p1', { flagReasons: null })).json()).project.flagReasons).toEqual([]);
+      });
+    });
+
+    it('400s on an unknown id, listing all six valid ones, and writes nothing', async () => {
+      const res = await patch('/projects/p1', { flagReasons: ['kw15', 'kw30'] });
+      expect(res.status).toBe(400);
+      const json = await res.json();
+      expect(json.code).toBe('bad_request');
+      expect(json.error).toContain('kw30');
+      for (const id of ALL_REASONS) expect(json.error).toContain(id);
+      expect((await p1()).flagReasons).toBeUndefined();
+    });
+
+    it('400s on a LABEL instead of an id, on a non-array, and on a non-string element', async () => {
+      for (const bad of [['Multi-story'], 'kw15', 42, {}, [null], [42]]) {
+        const res = await patch('/projects/p1', { flagReasons: bad });
+        expect(res.status, JSON.stringify(bad)).toBe(400);
+      }
+      expect((await p1()).flagReasons).toBeUndefined();
+    });
+
+    it('re-asserting the same reasons in a different order is a noop — no activity churn', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        await patch('/projects/p1', { flagReasons: ['kw15', 'detached'] });
+        const count = (await readBoard()).activity.length;
+        tick(2);
+        const again = await patch('/projects/p1', { flagReasons: ['detached', 'kw15', 'kw15'] });
+        expect((await again.json()).noop).toBe(true);
+        expect((await readBoard()).activity.length).toBe(count);
+      });
+    });
+
+    it('clearing a list that was never set is a noop — absent and [] are the same statement', async () => {
+      const res = await patch('/projects/p1', { flagReasons: [] });
+      expect(res.status).toBe(200);
+      expect((await res.json()).noop).toBe(true);
+      expect((await readBoard()).activity).toEqual([]);
+    });
+
+    it('rides in ONE activity batch alongside another field', async () => {
+      const res = await patch('/projects/p1', { flagReasons: ['kw20'], svtPartner: SVT, stars: 4 });
+      const { batchId } = await res.json();
+      const entries = (await readBoard()).activity.filter((a) => a.batchId === batchId);
+      expect(entries).toHaveLength(1);
+      expect(Object.keys(entries[0].changes as Record<string, unknown>).sort()).toEqual([
+        'flagReasons',
+        'rating',
+        'svtPartner',
+      ]);
+    });
+
+    it('never stamps redesign metadata — these are not redesign fields', async () => {
+      await patch('/projects/p1', { flagReasons: ['kw20'], svtPartner: SVT });
+      const p = await p1();
+      expect(p.redesignUpdatedAt).toBeUndefined();
+      expect(p.redesignHistory).toBeUndefined();
+    });
+
+    it('a flags-only PATCH never fires project.status_changed', async () => {
+      await patch('/projects/p1', { flagReasons: ['kw20'], svtPartner: SVT });
+      expect(sendWebhookMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('dryRun covers them like any other field', () => {
+    it('reports wouldChange for both and writes absolutely nothing', async () => {
+      const snapshot = JSON.stringify(await readBoard());
+      const res = await patch('/projects/p1', { svtPartner: SVT, flagReasons: ['kw20'], dryRun: true });
+      expect(res.status).toBe(200);
+      const json = await res.json();
+      expect(json.dryRun).toBe(true);
+      expect(json.project.svtPartner).toBe(SVT);
+      expect(json.project.flagReasons).toEqual(['kw20']);
+      expect(Object.keys(json.wouldChange).sort()).toEqual(['flagReasons', 'svtPartner']);
+      expect(JSON.stringify(await readBoard())).toBe(snapshot);
+    });
+
+    it('still 400s on an unknown partner or reason under dryRun', async () => {
+      expect((await patch('/projects/p1', { svtPartner: 'Nobody', dryRun: true })).status).toBe(400);
+      expect((await patch('/projects/p1', { flagReasons: ['kw30'], dryRun: true })).status).toBe(400);
+    });
+  });
+
+  describe('POST /changes/:batchId/revert', () => {
+    it('reverts svtPartner back to its old value, like coordinator', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        await patch('/projects/p1', { svtPartner: SVT });
+        tick(2);
+        const { batchId } = await (await patch('/projects/p1', { svtPartner: null })).json();
+        tick(3);
+        const res = await post(`/changes/${batchId}/revert`, {});
+        expect((await res.json()).reverted).toEqual(['p1']);
+        expect((await p1()).svtPartner).toBe(SVT);
+      });
+    });
+
+    it('a flagReasons change is SKIPPED, not reversed — the log holds labels, not ids', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        await patch('/projects/p1', { flagReasons: ['kw15'], stars: 3 });
+        tick(2);
+        const { batchId } = await (await patch('/projects/p1', { flagReasons: ['kw20'], stars: 5 })).json();
+        tick(3);
+        const res = await post(`/changes/${batchId}/revert`, {});
+        expect(res.status).toBe(200);
+        const json = await res.json();
+        expect(json.skipped).toEqual([{ projectId: 'p1', fields: ['flagReasons'] }]);
+        expect(json.conflicts).toEqual([]);
+        expect(json.reverted).toEqual(['p1']);
+        const p = await p1();
+        // The other field in the same batch still reverted; the reasons stand.
+        expect(p.rating).toBe(3);
+        expect(p.flagReasons).toEqual(['kw20']);
+      });
+    });
+
+    it('a batch whose ONLY change is flagReasons reverts nothing, 200, reasons intact', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        const { batchId } = await (await patch('/projects/p1', { flagReasons: ['kw15'] })).json();
+        tick(2);
+        const json = await (await post(`/changes/${batchId}/revert`, {})).json();
+        expect(json.reverted).toEqual([]);
+        expect(json.skipped).toEqual([{ projectId: 'p1', fields: ['flagReasons'] }]);
+        expect(json.note).toContain('skipped');
+        expect((await p1()).flagReasons).toEqual(['kw15']);
+      });
+    });
+  });
+});
+
+// dryRun on CREATE (Aboud 2026-12-07) — the same rehearsal PATCH has had since
+// 2026-12-04, on the route where a mistake is hardest to take back: a bad
+// PATCH is revertible, a bad create leaves a row on the team's board.
+describe('POST /projects — dryRun', () => {
+  it('computes the whole create payload and writes absolutely nothing', async () => {
+    const board = await readBoard();
+    board.labels.push({ id: 'status-new', columnKey: 'status', name: 'New', isDefault: true });
+    await store.setJSON('board', board);
+    const snapshot = JSON.stringify(await readBoard());
+
+    const res = await post('/projects', {
+      name: 'Rehearsal Row',
+      status: 'New',
+      flagReasons: ['kw20'],
+      sfNotes: { alerts: 'Dog on site.' },
+      dryRun: true,
+    });
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.dryRun).toBe(true);
+    expect(json.project.name).toBe('Rehearsal Row');
+    expect(json.project.status).toBe('New');
+    expect(json.project.flagReasons).toEqual(['kw20']);
+    expect(typeof json.project.sfNotesAt).toBe('string');
+    expect(json.sfNotesFilled).toEqual(['alerts']);
+    // No batchId: nothing was written, so there is no batch to revert.
+    expect(json.batchId).toBeUndefined();
+
+    // The board blob is byte-identical — no project, no activity entry. No
+    // idempotency record either, and no webhook went out.
+    expect(JSON.stringify(await readBoard())).toBe(snapshot);
+    expect(await store.get('idempotency')).toBeNull();
+    expect(sendWebhookMock).not.toHaveBeenCalled();
+  });
+
+  it('runs the fuzzy-duplicate check for real — 409 with the candidates, still nothing written', async () => {
+    const snapshot = JSON.stringify(await readBoard());
+    const res = await post('/projects', { name: 'Test Projekt', dryRun: true });
+    expect(res.status).toBe(409);
+    const json = await res.json();
+    expect(json.duplicates.map((d: { id: string }) => d.id)).toEqual(['p1']);
+    expect(JSON.stringify(await readBoard())).toBe(snapshot);
+  });
+
+  it('force: true gets past the duplicate check under dryRun too, and still writes nothing', async () => {
+    const snapshot = JSON.stringify(await readBoard());
+    const res = await post('/projects', { name: 'Test Projekt', force: true, dryRun: true });
+    expect(res.status).toBe(200);
+    expect((await res.json()).dryRun).toBe(true);
+    expect(JSON.stringify(await readBoard())).toBe(snapshot);
+  });
+
+  it('still returns the real 4xx on invalid input — that is the whole point', async () => {
+    expect((await post('/projects', { dryRun: true })).status).toBe(400); // name required
+    expect((await post('/projects', { name: 'X', status: 'No Such Status', dryRun: true })).status).toBe(400);
+    expect((await post('/projects', { name: 'X', designedDate: '12/09/2026', dryRun: true })).status).toBe(400);
+    expect((await post('/projects', { name: 'X', sfNotes: { ahjNotes: 'typo' }, dryRun: true })).status).toBe(400);
+    expect((await post('/projects', { name: 'X', flagReasons: ['kw30'], dryRun: true })).status).toBe(400);
+    expect((await readBoard()).projects.filter((p) => p.name === 'X')).toEqual([]);
+  });
+
+  it('400s on a non-boolean dryRun rather than guessing, and false is the normal write', async () => {
+    expect((await post('/projects', { name: 'Guessed', dryRun: 'yes' })).status).toBe(400);
+    expect((await readBoard()).projects.filter((p) => p.name === 'Guessed')).toEqual([]);
+    expect((await post('/projects', { name: 'Really Created', dryRun: false })).status).toBe(201);
+    expect((await readBoard()).projects.some((p) => p.name === 'Really Created')).toBe(true);
+  });
+
+  it('burns no Idempotency-Key — the same key still creates for real afterwards', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      const dry = await post('/projects', { name: 'Keyed Row', dryRun: true }, BOT_TOKEN, { 'Idempotency-Key': 'create-keyed' });
+      expect((await dry.json()).dryRun).toBe(true);
+      tick(2);
+      const real = await post('/projects', { name: 'Keyed Row' }, BOT_TOKEN, { 'Idempotency-Key': 'create-keyed' });
+      expect(real.status).toBe(201);
+      expect((await real.json()).idempotent).toBeUndefined();
+    });
+  });
+
+  it('a dry run leaves no trace in GET /board or GET /changes', async () => {
+    await post('/projects', { name: 'Ghost Row', dryRun: true });
+    const rows = (await (await get('/board')).json()).projects;
+    expect(rows.some((r: { name: string }) => r.name === 'Ghost Row')).toBe(false);
+    expect((await (await get('/changes')).json()).changes).toEqual([]);
+  });
+});
