@@ -50,7 +50,7 @@ function legacyAdmin(extra: Record<string, unknown> = {}) {
   };
 }
 
-function postLogin(body: unknown, origin: string | null = SITE) {
+function postLogin(body: unknown, origin: string | null = SITE, ip?: string) {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (origin) headers.origin = origin;
   return loginHandler(
@@ -59,6 +59,8 @@ function postLogin(body: unknown, origin: string | null = SITE) {
       headers,
       body: typeof body === 'string' ? body : JSON.stringify(body),
     }),
+    // What Netlify passes as the second argument; absent ⇒ the 'unknown' bucket.
+    ip ? { ip } : undefined,
   );
 }
 
@@ -80,6 +82,7 @@ beforeEach(() => {
   process.env.ALLOWED_ORIGINS = SITE;
   process.env.API_PATH_TOKEN = 'tok';
   process.env.SESSION_SECRET = SECRET;
+  delete process.env.SEED_ADMIN_PASSWORD;
   store.data.set('users', [legacyAdmin()]);
 });
 
@@ -161,6 +164,84 @@ describe('POST login', () => {
     store.data.set('users', [legacyAdmin(), legacyAdmin({ username: 'omar', displayName: 'Omar', role: 'member', salt: SALT, passHash: legacyHash('omar-pw', SALT) })]);
     for (let i = 0; i < 5; i++) await postLogin({ username: 'aboudyousef', password: 'wrong' + i });
     expect((await postLogin({ username: 'omar', password: 'omar-pw' })).status).toBe(200);
+  });
+
+  it('the lock is per username + client IP: a stranger elsewhere cannot lock a teammate out', async () => {
+    const STRANGER = '198.51.100.9';
+    const OFFICE = '203.0.113.7';
+    for (let i = 0; i < 5; i++) await postLogin({ username: 'aboudyousef', password: 'wrong' + i }, SITE, STRANGER);
+    // The address that guessed is locked out, even with the right password…
+    expect((await postLogin({ username: 'aboudyousef', password: 'old-pass' }, SITE, STRANGER)).status).toBe(429);
+    // …and the real owner, signing in from somewhere else, is not.
+    expect((await postLogin({ username: 'aboudyousef', password: 'old-pass' }, SITE, OFFICE)).status).toBe(200);
+  });
+
+  it('a successful login clears only its own bucket, not the other address’s failures', async () => {
+    const STRANGER = '198.51.100.9';
+    for (let i = 0; i < 5; i++) await postLogin({ username: 'aboudyousef', password: 'wrong' + i }, SITE, STRANGER);
+    await postLogin({ username: 'aboudyousef', password: 'old-pass' }, SITE, '203.0.113.7');
+    expect((await postLogin({ username: 'aboudyousef', password: 'old-pass' }, SITE, STRANGER)).status).toBe(429);
+  });
+});
+
+describe('team rides on the session (SVT gating)', () => {
+  it('login and me both carry a non-SOW team, read live from the users blob', async () => {
+    store.data.set('users', [legacyAdmin({ team: 'svt' })]);
+    const login = await postLogin({ username: 'aboudyousef', password: 'old-pass' });
+    expect((await login.json()).session).toEqual({ username: 'aboudyousef', displayName: 'Aboud Yousef', role: 'admin', team: 'svt' });
+    const cookie = sessionCookieFrom(login);
+    expect((await (await getMe(cookie)).json()).session.team).toBe('svt');
+
+    // An admin moves them to another team: the very next `me` says so.
+    const [user] = store.data.get('users') as Record<string, unknown>[];
+    store.data.set('users', [{ ...user, team: 'lead' }]);
+    expect((await (await getMe(cookie)).json()).session.team).toBe('lead');
+  });
+
+  it('a SOW account (no key, "sow", or junk) has NO team key on the session', async () => {
+    for (const team of [undefined, 'sow', 'not-a-team']) {
+      store.data.set('users', [legacyAdmin(team === undefined ? {} : { team })]);
+      const login = await postLogin({ username: 'aboudyousef', password: 'old-pass' });
+      expect((await login.json()).session).not.toHaveProperty('team');
+    }
+  });
+});
+
+describe('seeding an EMPTY store (no built-in password)', () => {
+  beforeEach(() => {
+    store.data.delete('users');
+  });
+
+  it('seeds nothing without SEED_ADMIN_PASSWORD — the login is a plain 401 and no users blob is written', async () => {
+    const res = await postLogin({ username: 'aboudyousef', password: 'anything-at-all' });
+    expect(res.status).toBe(401);
+    expect(store.data.has('users')).toBe(false);
+  });
+
+  it('refuses a too-short SEED_ADMIN_PASSWORD rather than opening the store with it', async () => {
+    process.env.SEED_ADMIN_PASSWORD = 'short';
+    expect((await postLogin({ username: 'aboudyousef', password: 'short' })).status).toBe(401);
+    expect(store.data.has('users')).toBe(false);
+  });
+
+  it('with SEED_ADMIN_PASSWORD set, seeds ONE scrypt admin that signs in with it', async () => {
+    process.env.SEED_ADMIN_PASSWORD = 'a-long-seed-password-1';
+    const res = await postLogin({ username: 'aboudyousef', password: 'a-long-seed-password-1' });
+    expect(res.status).toBe(200);
+    const users = store.data.get('users') as Record<string, unknown>[];
+    expect(users).toHaveLength(1);
+    expect(String(users[0].pw)).toMatch(/^scrypt\$/);
+    expect(users[0]).not.toHaveProperty('salt');
+    expect(users[0]).not.toHaveProperty('passHash');
+    // Nothing of the env value is stored in the clear.
+    expect(JSON.stringify(users)).not.toContain('a-long-seed-password-1');
+  });
+
+  it('never seeds over a store that already has accounts', async () => {
+    store.data.set('users', [legacyAdmin()]);
+    process.env.SEED_ADMIN_PASSWORD = 'a-long-seed-password-1';
+    expect((await postLogin({ username: 'aboudyousef', password: 'a-long-seed-password-1' })).status).toBe(401);
+    expect((await postLogin({ username: 'aboudyousef', password: 'old-pass' })).status).toBe(200);
   });
 });
 

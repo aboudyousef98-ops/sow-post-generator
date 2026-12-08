@@ -7,8 +7,19 @@ const OLD = '2026-10-02T00:00:00.000Z';
 const NEWER = '2026-12-06T12:00:00.000Z';
 
 function admin(over: Partial<StoredUser> = {}): StoredUser {
-  return { ...seedAdmin(), pw: 'scrypt$stored', ...over } as StoredUser;
+  return { ...seedAdmin('scrypt$stored', OLD), ...over } as StoredUser;
 }
+
+describe('seedAdmin', () => {
+  it('carries only the scrypt credential it is given — no built-in password or legacy hash', () => {
+    const seeded = seedAdmin('scrypt$from-env', NOW);
+    expect(seeded.pw).toBe('scrypt$from-env');
+    expect(seeded).not.toHaveProperty('salt');
+    expect(seeded).not.toHaveProperty('passHash');
+    expect(seeded.role).toBe('admin');
+    expect(seeded.createdAt).toBe(NOW);
+  });
+});
 function member(over: Partial<StoredUser> = {}): StoredUser {
   return {
     username: 'omar',
@@ -97,6 +108,28 @@ describe('applyRosterPut', () => {
     if (!r.ok) expect(r.status).toBe(409);
   });
 
+  it('sets a team from a newer row, and keeps the credential', () => {
+    const r = applyRosterPut([admin(), member()], [incoming({ team: 'svt' })], 'aboudyousef', NOW);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const omar = r.users.find((u) => u.username === 'omar')!;
+    expect(omar.team).toBe('svt');
+    expect(omar.pw).toBe('scrypt$omar');
+  });
+
+  it('moving someone back to SOW REMOVES the key — absent and "sow" are the same statement', () => {
+    const svt = member({ team: 'svt' });
+    for (const team of ['sow', undefined] as const) {
+      const r = applyRosterPut([admin(), svt], [incoming({ team })], 'aboudyousef', NOW);
+      expect(r.ok && 'team' in (r.users.find((u) => u.username === 'omar') ?? {})).toBe(false);
+    }
+  });
+
+  it('a row for ANOTHER user never touches somebody else’s team', () => {
+    const r = applyRosterPut([admin(), member({ team: 'lead' })], [{ username: 'aboudyousef', displayName: 'Aboud Y.', role: 'admin', updatedAt: NEWER }], 'aboudyousef', NOW);
+    expect(r.ok && r.users.find((u) => u.username === 'omar')?.team).toBe('lead');
+  });
+
   it('promoting a member to admin is allowed', () => {
     const r = applyRosterPut([admin(), member()], [incoming({ role: 'admin' })], 'aboudyousef', NOW);
     expect(r.ok && r.users.find((u) => u.username === 'omar')?.role).toBe('admin');
@@ -112,6 +145,15 @@ describe('createUser', () => {
     expect(r.value?.displayName).toBe('Khaled Mattar');
     expect(r.value?.email).toBe('k@x.com');
     expect(r.value?.pw).toBe('scrypt$k');
+  });
+
+  it('stores a non-SOW team, and omits the key for SOW or none', () => {
+    const svt = createUser([], { username: 'hamza', displayName: 'Hamza', role: 'member', team: 'svt', pw: 'p' }, NOW);
+    expect(svt.ok && svt.value?.team).toBe('svt');
+    const sow = createUser([], { username: 'sam', displayName: 'Sam', role: 'member', team: 'sow', pw: 'p' }, NOW);
+    expect(sow.ok && 'team' in (sow.value ?? {})).toBe(false);
+    const none = createUser([], { username: 'nia', displayName: 'Nia', role: 'member', pw: 'p' }, NOW);
+    expect(none.ok && 'team' in (none.value ?? {})).toBe(false);
   });
 
   it('omits the email key entirely when none is given', () => {

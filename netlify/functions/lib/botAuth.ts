@@ -94,7 +94,13 @@ export function mergeTokens(current: TokenRecord[], incoming: TokenRecord[]): To
   const byId = new Map(current.map((t) => [t.id, t]));
   for (const t of incoming) {
     const ex = byId.get(t.id);
-    if (!ex || t.updatedAt > ex.updatedAt) byId.set(t.id, t);
+    if (!ex) byId.set(t.id, t);
+    // Revocation is one-way: a revoked record is never replaced by a live one,
+    // and a revoke always lands — even on an updatedAt tie (a revoke in the
+    // same millisecond as the mint or a lastUsedAt touch used to be dropped
+    // while the endpoint still answered 200).
+    else if (ex.revokedAt && !t.revokedAt) continue;
+    else if ((t.revokedAt && !ex.revokedAt) || t.updatedAt > ex.updatedAt) byId.set(t.id, t);
   }
   return [...byId.values()];
 }

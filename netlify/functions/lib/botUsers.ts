@@ -6,22 +6,20 @@
 // only" here is a genuine 403, not a browser-side courtesy like the rest of
 // the app's role checks.
 //
-// ⚠ TWO LIMITS OF THE SPEC, STATED RATHER THAN PAPERED OVER:
+// STATUS (2026-12-09): these are helpers only — no route in bot.mts calls them
+// yet. Two notes for whoever wires them up, both changed by the server-verified
+// login (_PLAN_server_login.md):
 //
-// 1. "The user must change it at first sign-in" cannot be ENFORCED. Sign-in is
-//    verified in the browser against the publicly-fetched roster
-//    (src/lib/auth.ts: "this is identity, not hard security"); no server
-//    endpoint ever checks a password. `mustChangePassword` below is therefore
-//    a flag the login screen honours — good UX, zero enforcement. Anyone
-//    ignoring the client keeps using the temp password. The real fix is
-//    server-verified sessions (_PLAN_bot_api_and_team_scale.md §2F).
+// 1. Sign-in is now verified on the SERVER (login.mts), and members cannot
+//    change their own password in-app — only an admin reset (Aboud's decision,
+//    plan §8.3). `mustChangePassword` below therefore has no screen to honour
+//    it; treat it as advisory until that decision is revisited.
 //
-// 2. "Never return password hashes" is honoured here — `publicUser()` cannot
-//    emit salt or passHash, and a test pins that. But GET /api/<token>/users
-//    still serves every salt+hash to the browser by design, because that is
-//    how login works. Omitting them on this route is correct and also not a
-//    secret kept: the hash is SHA-256(salt:password) with no stretching, so
-//    treat any leaked roster as crackable.
+// 2. "Never return password hashes" holds on BOTH lanes now: `publicUser()`
+//    here cannot emit a credential, and GET /api/<token>/users strips
+//    pw/salt/passHash too (lib/users.publicUser). Passwords are hashed with
+//    scrypt (lib/password.ts); the legacy SHA-256(salt:password) pair is only
+//    ever READ, so that existing logins keep working until they upgrade.
 //
 // Keyed by USERNAME: the roster has no separate id field, so `:id` in these
 // routes is the username. "Deactivate, never delete" maps onto the existing
@@ -33,8 +31,11 @@ export interface TeamUserLike {
   displayName: string;
   email?: string;
   role: 'admin' | 'member';
-  salt: string;
-  passHash: string;
+  /** scrypt string — new and upgraded accounts (lib/password.ts). */
+  pw?: string;
+  /** Legacy browser-era pair. Read-only history: never written by new code. */
+  salt?: string;
+  passHash?: string;
   createdAt?: string;
   updatedAt?: string;
   deletedAt?: string;
@@ -78,23 +79,19 @@ export function emailTaken(users: TeamUserLike[], email: string | undefined, exc
 }
 
 /**
- * The same hash the browser verifies against: SHA-256 of `salt:password`,
- * hex. Duplicated here rather than imported because `src/` is the browser
- * bundle and functions must not reach into it — if one changes, the other
- * must, and `botUsers.test.ts` pins the exact digest of a known pair so a
- * silent drift fails the suite instead of locking everyone out.
+ * Password hashing for any account this lane creates or resets — scrypt, the
+ * ONE server hasher (lib/password.ts), returning the `scrypt$…` string that is
+ * stored as `pw`.
+ *
+ * This module used to carry its own copy of the browser-era fast hash,
+ * SHA-256(`salt:password`), plus a `randomSalt()` for it (retired 2026-12-09).
+ * Nothing may mint that format any more: the browser no longer verifies
+ * passwords, and the server only still READS the legacy pair so existing
+ * logins keep working until each is upgraded on its next sign-in
+ * (password.verifyPasswordFields / login.mts). Re-exported rather than
+ * re-implemented so there is no second hasher to drift.
  */
-export async function hashPassword(password: string, salt: string): Promise<string> {
-  const data = new TextEncoder().encode(`${salt}:${password}`);
-  const digest = await crypto.subtle.digest('SHA-256', data);
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-export function randomSalt(): string {
-  const b = new Uint8Array(16);
-  crypto.getRandomValues(b);
-  return [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
-}
+export { hashPassword } from './password';
 
 /**
  * A temporary password that a human has to retype off a Slack message, so

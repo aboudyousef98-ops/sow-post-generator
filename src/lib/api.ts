@@ -1,6 +1,14 @@
 // Client wrappers for the Netlify Functions — spec/07-netlify-functions.md.
-// Paths are tokenized: /api/<VITE_API_PATH_TOKEN>/<endpoint>. The token is a
-// build-time constant (not a secret — just a non-guessable path segment).
+// Paths are tokenized: /api/<VITE_API_PATH_TOKEN>/<endpoint>.
+//
+// THE PATH TOKEN IS NOT A CREDENTIAL. It is a build-time constant compiled into
+// this bundle, so anyone who can open the site can read it. It is a route
+// segment and nothing more: it keeps crawlers off the functions, it does not
+// authenticate anybody. What gates every data endpoint is the HttpOnly
+// `sow_session` cookie the server sets at login (netlify/functions/lib/
+// sessionGuard.ts); admin-only endpoints additionally re-read the caller's live
+// role. Never add a server check that treats this token (or the Origin header)
+// as proof of who is calling, and never put a secret in a VITE_* variable.
 
 import type { PolishKey, RewriteMode, Session, UserRole } from '../types';
 

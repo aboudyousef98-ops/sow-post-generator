@@ -5,11 +5,11 @@
 //   pw                  scrypt string (new + upgraded accounts)
 //   salt + passHash     legacy browser sha256 pair (accepted once, see password.ts)
 // Every write path here keeps the stored credential and only changes the metadata
-// the browser is allowed to edit: display name, email, role, archive.
+// the browser is allowed to edit: display name, email, role, team, archive.
 //
 // Pure functions. The caller hashes passwords and handles storage / CAS.
 
-import type { StoredUser } from './sessionGuard';
+import { type StoredUser, nonDefaultTeam } from './sessionGuard';
 
 export const USERNAME_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/;
 export const MIN_PASSWORD_LENGTH = 4;
@@ -24,16 +24,26 @@ export function publicUser(u: StoredUser): Record<string, unknown> {
   return out;
 }
 
-/** The first account on a fresh deployment (legacy hash; login upgrades it). */
-export function seedAdmin(): StoredUser {
+export const SEED_ADMIN_USERNAME = 'aboudyousef';
+/** Below this a seed password is refused — an empty store must not be opened with "1234". */
+export const SEED_ADMIN_MIN_PASSWORD = 12;
+
+/**
+ * The first account on a fresh, EMPTY store. There is no built-in password any
+ * more: the caller passes a scrypt string it hashed from the SEED_ADMIN_PASSWORD
+ * env var, and when that var is unset nothing is seeded at all (login.mts).
+ * The hash that used to be hard-coded here is still in git history, so the
+ * account it belonged to must have its password rotated in production
+ * (_RELEASE_server_login.md §8).
+ */
+export function seedAdmin(pw: string, now: string): StoredUser {
   return {
-    username: 'aboudyousef',
+    username: SEED_ADMIN_USERNAME,
     displayName: 'Aboud Yousef',
     role: 'admin',
-    salt: 'fb23fe231a475e9f607a4e88',
-    passHash: '71177710bdcead8830900a1c4cb34e3d40f16927e1872e11c11785a40352a5bb',
-    createdAt: '2026-10-02T00:00:00.000Z',
-    updatedAt: '2026-10-02T00:00:00.000Z',
+    pw,
+    createdAt: now,
+    updatedAt: now,
     schemaVersion: 1,
   };
 }
@@ -52,6 +62,8 @@ export interface IncomingUser {
   displayName: string;
   role: 'admin' | 'member';
   email?: string;
+  /** Absent or 'sow' both mean SOW; anything else must be a known team (zod checks it). */
+  team?: string;
   deletedAt?: string;
   updatedAt: string;
 }
@@ -87,6 +99,12 @@ export function applyRosterPut(
     const email = inc.email?.trim().toLowerCase();
     if (email) next.email = email;
     else delete next.email;
+    // Team (SVT / Designer / Lead) — admin-editable metadata, like role. SOW is
+    // stored as an ABSENT key, never 'sow': the same single-spelling rule the
+    // browser has always followed (src/lib/auth.makeUser).
+    const team = nonDefaultTeam(inc.team);
+    if (team) next.team = team;
+    else delete next.team;
 
     if (cur.deletedAt) next.deletedAt = cur.deletedAt; // one-way
     else if (archivingNow) {
@@ -108,6 +126,7 @@ export interface NewUserInput {
   displayName: string;
   role: 'admin' | 'member';
   email?: string;
+  team?: string;
   /** scrypt string from password.hashPassword — never the plain password */
   pw: string;
 }
@@ -125,6 +144,7 @@ export function createUser(stored: StoredUser[], input: NewUserInput, now: strin
     username,
     displayName: input.displayName.trim(),
     ...(email ? { email } : {}),
+    ...(nonDefaultTeam(input.team) ? { team: nonDefaultTeam(input.team) } : {}),
     role: input.role,
     pw: input.pw,
     createdAt: now,

@@ -38,10 +38,30 @@ export interface StoredUser {
   [k: string]: unknown;
 }
 
+/**
+ * MUST MIRROR `TEAMS` in src/types.ts (functions never import from src/).
+ * 'sow' is the default meaning of an ABSENT key (src/lib/teamPerms.teamOf), so
+ * it is never stored and never sent: there is exactly one way to say "SOW".
+ */
+export const TEAMS = ['sow', 'svt', 'designer', 'lead'] as const;
+export type Team = (typeof TEAMS)[number];
+
+/** A stored/incoming team value → the non-default team, or undefined for SOW / anything unknown. */
+export function nonDefaultTeam(raw: unknown): Exclude<Team, 'sow'> | undefined {
+  return raw === 'svt' || raw === 'designer' || raw === 'lead' ? raw : undefined;
+}
+
 export interface SessionUser {
   username: string;
   displayName: string;
   role: 'admin' | 'member';
+  /**
+   * Present only for a non-SOW account. The browser gates SVT/Designer/Lead
+   * views on it (src/lib/teamPerms), so it has to ride on the session the
+   * server hands out — login and `me` are the only places a browser learns
+   * who it is.
+   */
+  team?: Exclude<Team, 'sow'>;
 }
 
 export type SessionGuardResult =
@@ -76,6 +96,7 @@ export function toSessionUser(u: StoredUser): SessionUser {
     username: u.username,
     displayName: typeof u.displayName === 'string' && u.displayName ? u.displayName : u.username,
     role: u.role === 'admin' ? 'admin' : 'member',
+    ...(nonDefaultTeam(u.team) ? { team: nonDefaultTeam(u.team) } : {}),
   };
 }
 

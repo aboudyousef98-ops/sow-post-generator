@@ -5,6 +5,16 @@
 > auto-review (it protects production config and secrets), so it was left for a human. All local
 > gates are green (see §0).
 
+> **UPDATE 2026-12-09 — branch `sec/0-session-auth` (local only, not pushed) continues this work.**
+> It is `feat/server-login` plus: `team` carried through the server, no built-in admin password
+> (`SEED_ADMIN_PASSWORD`), login throttle keyed on username + client IP, token minting tied to the
+> signed-in admin and a live roster user, sticky token revocation.
+> **BLOCKER before any deploy: `main` has moved 17 commits past `74d727b` and is NOT merged into this
+> branch yet.** The merge conflicts in `src/lib/auth.ts`, `src/components/Login.tsx` and
+> `src/components/UsersTab.tsx` (the SVT `team` field). Until that merge is done and the client sends
+> and reads `team`, deploying this branch would drop the SVT/Designer/Lead work that is on `main`.
+> §0's numbers below are from 2026-12-07; re-run every gate after the merge.
+
 Site: `sow-post-generator` · id `33229d76-e599-4aab-88b9-f63c9897cb4e` · prod store `sowpost` · test store `sowpost-test`.
 Run everything from `Project submission notes\sow-post-generator` (the main repo, already linked to the site).
 
@@ -20,7 +30,9 @@ Run everything from `Project submission notes\sow-post-generator` (the main repo
 | Built bundle contains `passHash` / `subtle.digest` / the old seed password | **0 matches** (client no longer hashes or holds credentials) |
 
 ## 0a. What else ships in this deploy (it is a PACKAGE deploy, not only login)
-The branch sits on `main` @ `74d727b`, and `main` has commits that are pushed but not yet live. Shipping this also ships:
+**Stale as of 2026-12-09:** `main` is now 17 commits past `74d727b`; after the merge this deploy also ships
+everything on `main` that is not live yet. Re-derive the list with `git log --oneline <last-deployed-commit>..HEAD`.
+As written on 2026-12-07 — the branch sat on `main` @ `74d727b`, and shipping it also shipped:
 - **`74d727b` — fixes the LIVE Admin crash** (Admin › Settings/Users has been broken for every admin since deploy `6b12071c`) and makes Extra Work members-own-only.
 - Parked on 2026-12-04 ("we wont deploy now"): bot phase API (`2129316`), SVT roof rating (`8237e2d`), SOW-Bot note timeline (`c66f8f2`), board Ctrl+Z undo (`daf3232`).
 If any of those should NOT go out with login, say so before §4 — the clean alternative is a branch with only `74d727b` + this work.
@@ -43,15 +55,23 @@ npx netlify env:list --json | Select-String SESSION_SECRET   # names only; confi
 ```
 Setting it is harmless before the deploy: the currently deployed code ignores it. It only takes effect on the **next** deploy, so it must be set before §2 (previews) and before §4 (production).
 
+**`SEED_ADMIN_PASSWORD` (optional, never in Production).** The code no longer contains an admin password.
+An EMPTY `users` store is seeded with `aboudyousef` only if this variable is set (12–256 chars); otherwise
+nobody can sign in to that store and the function log shows `op: "seed-skipped"`. Production already has
+users, so it needs nothing. Set it only for a context whose store is empty (e.g. a fresh `sowpost-test`),
+sign in once, then delete the variable. Use a throwaway value, not a real password.
+
 ## 2. Rehearsal on the TEST store (mandatory)
 ```powershell
-git merge --ff-only feat/server-login        # main has not moved since 74d727b; if this refuses, STOP
+# main HAS moved (2026-12-09). First, on sec/0-session-auth: `git merge main`, resolve the three client
+# conflicts, carry `team` through the client, re-run typecheck/lint/test/build. Only then:
+git merge --ff-only sec/0-session-auth       # if this refuses, STOP
 npx netlify deploy --build --context deploy-preview --message "server-login rehearsal"   # NO --prod
 ```
 Open the draft URL it prints. **First check — before anything that writes:**
 `GET /api/<token>/health` → must report store `sowpost-test`. If it says `sowpost`, **STOP** (a draft is pointing at live data).
 
-Then, on the draft URL only (sign in as an account that exists in `sowpost-test`; a brand-new empty test store seeds `aboudyousef`):
+Then, on the draft URL only (sign in as an account that exists in `sowpost-test`; a brand-new empty test store seeds `aboudyousef` **only if `SEED_ADMIN_PASSWORD` is set for that context** — see §1):
 | Check | Expect |
 |---|---|
 | `GET records` / `GET users` with no cookie | 401 |
@@ -63,7 +83,10 @@ Then, on the draft URL only (sign in as an account that exists in `sowpost-test`
 | member account `PUT users`, `POST tokens`, `PUT botconfig` | 403 |
 | admin creates a user, then creates the same username again | 200, then 409 (proves real-Blobs CAS) |
 | admin resets that user's password | that user's old session → 401 on next call |
-| 6 wrong passwords for one username | 6th = 429 with `Retry-After` |
+| 6 wrong passwords for one username **from one network** | 6th = 429 with `Retry-After` (the lock is per username + client IP; the same username from another network is not locked) |
+| admin `POST tokens` for a username that is not on the roster, or archived | 400, nothing minted |
+| admin `POST tokens` for a real user | 200; the stored record's `createdBy` is the admin who was signed in |
+| an account with a team (SVT / Designer / Lead) signs in | `login` and `me` responses carry `team`; SVT-only views still gate correctly |
 | legacy account (has `salt`+`passHash`, no `pw`) logs in | 200; record now ALSO has `pw`; `salt`/`passHash` still present |
 | In a browser: sign in, edit something, expire the session (delete the `sow_session` cookie in DevTools), keep editing | sign-in **overlay** appears over the app; after signing in the edit is still there |
 | In a browser: signed in, go offline (DevTools → Offline), reload | app still opens with the cached session |
@@ -80,7 +103,11 @@ $keys
 foreach ($k in $keys) { npx netlify blobs:get sowpost $k -O "$dir\$k.json" }
 Get-ChildItem $dir | Select Name, Length
 ```
-All five of `records, ahjs, board, extrawork, users` must be present and non-empty (v61 had exactly these). If the list shows other keys (e.g. `tokens`, `botconfig`), they must be backed up too. **No backup ⇒ no deploy.**
+All five of `records, ahjs, board, extrawork, users` must be present and non-empty (v61 had exactly these).
+The loop backs up every key the store lists; today that should also include `tokens`, `botconfig`,
+`idempotency`, `webhookDeliveries` and (after the first login on the new build) `loginattempts`. `users`
+and `tokens` hold credential hashes and `botconfig` holds the webhook secret — keep the folder out of git
+and out of chat. **No backup ⇒ no deploy.**
 
 ## 4. Production deploy
 Best done when few people are using it (the team is US-based; Sunday evening US time is quiet).
@@ -131,8 +158,14 @@ Dashboard → Deploys → the deploy noted in §4 → **Publish deploy** (instan
 
 ## 8. After it is live
 1. Tell the team (draft below). Everyone signs in once; open tabs from before the deploy need a reload.
-2. **Rotate the 5 known passwords** (Admin → Users → Reset password), now that it protects something. The seeded admin password is in git history and must not stay.
-3. Later release: drop the legacy `salt`/`passHash` and the hard-coded seed admin (`lib/users.ts` `seedAdmin`), once rollback is moot.
+2. **Rotate the 5 known passwords** (Admin → Users → Reset password), now that it protects something.
+   **Aboud's step, by hand:** the old seeded admin password is no longer in the code (2026-12-09) but it is
+   still in git history and may still be the live `aboudyousef` password — removing it from the code did
+   NOT change the stored one. Reset it in production right after the deploy. (A reset drops the legacy
+   hash for that account, so do it once you are sure you will not roll back — see §7.)
+3. Later release: drop the legacy `salt`/`passHash`, once rollback is moot.
+5. Review the token list (Admin → Users): tokens minted before this deploy have a `createdBy` that the
+   browser supplied, so it proves nothing. Revoke any you do not recognise.
 4. Rotate `SESSION_SECRET` if it ever appears in a chat or a log.
 
 ### Draft message to the team (not sent)

@@ -1,7 +1,7 @@
 // /api/<token>/users — the shared team roster (PLAN_server_login.md §3.3, Phase B).
 //
 // GET   any signed-in member → the roster WITHOUT password material.
-// PUT   admin → metadata-only merge (display name, email, role, archive).
+// PUT   admin → metadata-only merge (display name, email, role, team, archive).
 //       Credentials are never accepted from the browser; the stored ones are kept.
 // POST  admin → { action:'create', … } or { action:'setPassword', … }.
 //       Passwords are hashed here (scrypt) and never stored in plain text.
@@ -13,7 +13,7 @@ import { guardSession } from './lib/sessionGuard';
 import { jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
 import { hashPassword, MAX_PASSWORD_LENGTH } from './lib/password';
 import { applyRosterPut, createUser, publicUser, setUserPassword, MIN_PASSWORD_LENGTH } from './lib/users';
-import type { StoredUser } from './lib/sessionGuard';
+import { TEAMS, type StoredUser } from './lib/sessionGuard';
 import { getSowpostStoreStrong } from './lib/store';
 
 const RosterUser = z
@@ -22,6 +22,9 @@ const RosterUser = z
     displayName: z.string().min(1).max(120),
     role: z.enum(['admin', 'member']),
     email: z.string().max(254).optional(),
+    // A typo'd team is a 400, never a silent fall-back to SOW: the browser
+    // gates SVT/Designer/Lead views on this value.
+    team: z.enum(TEAMS).optional(),
     deletedAt: z.string().max(64).optional(),
     updatedAt: z.string().min(1).max(64),
   })
@@ -36,6 +39,7 @@ const CreateSchema = z
     displayName: z.string().min(1).max(120),
     role: z.enum(['admin', 'member']),
     email: z.string().max(254).optional(),
+    team: z.enum(TEAMS).optional(),
     password: PasswordField,
   })
   .strict();
@@ -116,7 +120,7 @@ export default async (req: Request): Promise<Response> => {
         ? await casUsers(store, (current) => {
             const r = createUser(
               current,
-              { username: input.username, displayName: input.displayName, role: input.role, email: input.email, pw },
+              { username: input.username, displayName: input.displayName, role: input.role, email: input.email, team: input.team, pw },
               now,
             );
             return r.ok ? { ok: true, users: r.users, value: r.value } : { ok: false, status: r.status, error: r.error };

@@ -2,7 +2,8 @@
 //
 // Verifies a username + password ON THE SERVER and answers with a signed,
 // HttpOnly session cookie. NOT session-gated (it is how you get a session); it
-// keeps the Origin + path-token check and adds a per-username failure throttle.
+// keeps the Origin + path-token check (neither is a credential — the password is)
+// and adds a failure throttle keyed on username + client IP.
 //
 // A successful login against a user that still has the legacy salt/passHash ADDS a
 // scrypt `pw` to that record and KEEPS the legacy pair, so rolling back to the
@@ -11,11 +12,11 @@
 
 import { z } from 'zod';
 import { guardRequest, jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
-import { type Attempts, clearFailures, isLocked, normaliseKey, prune, recordFailure } from './lib/loginThrottle';
+import { type Attempts, clearFailures, clientIp, isLocked, prune, recordFailure, throttleKey } from './lib/loginThrottle';
 import { MAX_PASSWORD_LENGTH, burnDummyVerification, hashPassword, verifyPasswordFields } from './lib/password';
 import { buildSessionCookie, isSecureRequest, sessionSecretOk, signSession } from './lib/session';
 import { type StoredUser, findActiveUser, toSessionUser, withCookies } from './lib/sessionGuard';
-import { seedAdmin } from './lib/users';
+import { SEED_ADMIN_MIN_PASSWORD, seedAdmin } from './lib/users';
 import { getSowpostStoreStrong } from './lib/store';
 
 const BodySchema = z
@@ -70,7 +71,35 @@ async function upgradeCredential(store: Store, username: string, password: strin
   console.log(JSON.stringify({ at: new Date().toISOString(), endpoint: 'login', op: 'upgrade-failed', username }));
 }
 
-export default async (req: Request): Promise<Response> => {
+/**
+ * Seed the first admin on an EMPTY store — only when SEED_ADMIN_PASSWORD is set
+ * (and long enough). No env var ⇒ no seed: an empty store then simply has no
+ * accounts, and every login answers the usual 401. There is deliberately no
+ * built-in password; the old hard-coded one is in git history.
+ */
+async function seedIfConfigured(store: Store): Promise<StoredUser[]> {
+  const at = new Date().toISOString();
+  const seedPassword = process.env.SEED_ADMIN_PASSWORD ?? '';
+  if (!seedPassword) {
+    console.log(JSON.stringify({ at, endpoint: 'login', op: 'seed-skipped', reason: 'users store is empty and SEED_ADMIN_PASSWORD is not set — no account was created' }));
+    return [];
+  }
+  if (seedPassword.length < SEED_ADMIN_MIN_PASSWORD || seedPassword.length > MAX_PASSWORD_LENGTH) {
+    console.log(JSON.stringify({ at, endpoint: 'login', op: 'seed-skipped', reason: `SEED_ADMIN_PASSWORD must be ${SEED_ADMIN_MIN_PASSWORD}-${MAX_PASSWORD_LENGTH} characters — no account was created` }));
+    return [];
+  }
+  const users = [seedAdmin(await hashPassword(seedPassword), at)];
+  try {
+    // onlyIfNew, so two first logins cannot race and nothing existing is ever overwritten.
+    await store.setJSON('users', users, { onlyIfNew: true });
+    console.log(JSON.stringify({ at, endpoint: 'login', op: 'seeded', username: users[0].username }));
+    return users;
+  } catch {
+    return ((await store.get('users', { type: 'json' })) as StoredUser[] | null) ?? [];
+  }
+}
+
+export default async (req: Request, context?: { ip?: string }): Promise<Response> => {
   const cfg = readGuardConfig(process.env);
   const guard = guardRequest(cfg, req);
   if (!guard.ok) return jsonResponse(guard.status ?? 403, { error: 'forbidden' }, guard.corsOrigin);
@@ -88,7 +117,9 @@ export default async (req: Request): Promise<Response> => {
   const { username, password } = parsed.data;
 
   const store = getSowpostStoreStrong();
-  const key = normaliseKey(username);
+  // Username + client IP: five bad guesses from one place lock THAT place out
+  // of that account, so a stranger elsewhere cannot lock a teammate out.
+  const key = throttleKey(username, clientIp(req, context));
   const now = Date.now();
 
   let attempts = prune(await readAttempts(store), now);
@@ -100,15 +131,7 @@ export default async (req: Request): Promise<Response> => {
   }
 
   let users = ((await store.get('users', { type: 'json' })) as StoredUser[] | null) ?? [];
-  if (users.length === 0) {
-    // Fresh deployment: create the first admin. onlyIfNew, so two first logins cannot race.
-    users = [seedAdmin()];
-    try {
-      await store.setJSON('users', users, { onlyIfNew: true });
-    } catch {
-      users = ((await store.get('users', { type: 'json' })) as StoredUser[] | null) ?? users;
-    }
-  }
+  if (users.length === 0) users = await seedIfConfigured(store);
   const user = findActiveUser(users, username);
 
   let verified: Awaited<ReturnType<typeof verifyPasswordFields>> = { ok: false };

@@ -1,13 +1,19 @@
 // Failed-login throttle — PLAN_server_login.md §3.3.
 //
 // Pure functions over a plain object persisted by login.mts under the Blobs key
-// `loginattempts`. 5 failures inside 15 minutes lock that username for the rest
-// of the window. Keyed by the (normalised) username the caller TYPED — including
-// names that do not exist — so a lockout does not reveal which accounts are real.
+// `loginattempts`. 5 failures inside 15 minutes lock that USERNAME + CLIENT IP
+// pair for the rest of the window (Aboud 2026-12-09). Keyed by the (normalised)
+// username the caller TYPED — including names that do not exist — so a lockout
+// does not reveal which accounts are real.
 //
-// Known trade-off, accepted for a 5-person team: someone who knows a username can
-// lock that person out for up to 15 minutes. That is the cheaper failure than
-// unthrottled password guessing.
+// Why the IP is in the key: keyed on the username alone, anyone who knew a
+// teammate's username could lock them out for 15 minutes from anywhere. With
+// the pair, five bad guesses lock out only the place they came from.
+//
+// Known trade-off of that choice: an attacker who can rotate source addresses
+// gets five guesses per address. scrypt makes each guess slow and MAX_KEYS bounds
+// the stored object, but this is a throttle, not a substitute for strong
+// passwords.
 
 export const MAX_FAILS = 5;
 export const WINDOW_MS = 15 * 60 * 1000;
@@ -19,6 +25,24 @@ export type Attempts = Record<string, number[]>;
 
 export function normaliseKey(username: string): string {
   return username.trim().toLowerCase().slice(0, 64);
+}
+
+/**
+ * The address Netlify saw the request come from. `context.ip` is the platform's
+ * own value; the `x-nf-client-connection-ip` header is the same thing for
+ * runtimes that do not pass a context. `x-forwarded-for` is deliberately NOT
+ * read: a caller can put anything in it, which would hand out a fresh throttle
+ * bucket per request. No address at all ⇒ one shared 'unknown' bucket, which
+ * degrades to the old per-username behaviour rather than to "no throttle".
+ */
+export function clientIp(req: Request, context?: { ip?: string } | null): string {
+  const raw = (context?.ip ?? req.headers.get('x-nf-client-connection-ip') ?? '').trim().toLowerCase();
+  return raw ? raw.slice(0, 64) : 'unknown';
+}
+
+/** The throttle bucket: this username, tried from this address. */
+export function throttleKey(username: string, ip: string): string {
+  return `${normaliseKey(username)}|${ip.trim().toLowerCase().slice(0, 64) || 'unknown'}`;
 }
 
 /** Drop failures older than the window, and any key left empty. */

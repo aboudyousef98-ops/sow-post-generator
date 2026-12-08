@@ -1003,14 +1003,22 @@ const html = `<!DOCTYPE html>
 
   <h2 id="browser">Browser-facing management endpoints</h2>
   <p>
-    Two management endpoints also exist but are <strong>not part of the bot lane</strong>. They are
-    guarded by <strong>Origin + path-token</strong> (the app's own browser session), not by a bearer
-    token, so they are not callable with <code>$SOW_BOT_TOKEN</code>:
+    Two management endpoints also exist but are <strong>not part of the bot lane</strong>. They need
+    a <strong>signed-in admin's browser session</strong> (the <code>sow_session</code> login cookie,
+    role re-checked on every call), not a bearer token, so they are not callable with
+    <code>$SOW_BOT_TOKEN</code>. The path token in the URL is a public route segment, not a
+    credential: on its own it gets a <code>401</code>.
   </p>
   <ul>
-    <li><code>GET/POST /api/&lt;path-token&gt;/tokens</code> &mdash; list and generate bot tokens</li>
+    <li><code>GET/POST /api/&lt;path-token&gt;/tokens</code> &mdash; list, generate and revoke bot tokens.
+      A token can only be generated for a current (non-archived) team member, and records which
+      admin created it.</li>
     <li><code>GET/PUT /api/&lt;path-token&gt;/botconfig</code> &mdash; read and update bot configuration</li>
   </ul>
+  <p>
+    Nothing changes for the bot: <code>/api/bot/v1</code> still authenticates with the bearer token
+    alone and never needs a cookie.
+  </p>
 
 </div>
 </body>

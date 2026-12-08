@@ -1,20 +1,25 @@
 // GET/POST /api/<token>/tokens — API-token management for the Users screen
-// (Aboud 2026-11-23, item 14). Browser-facing, so it rides the EXISTING
-// Origin + path-token guard (not the bearer lane — that is for machine clients).
+// (Aboud 2026-11-23, item 14). Browser-facing (not the bearer lane — that is
+// for machine clients).
+//
+// ADMIN SESSION REQUIRED, on every method (2026-12-09). The Origin + path token
+// are public — the token ships in the JS bundle — so on their own they prove
+// nothing; until the session guard, anyone who opened the site could mint a
+// bearer token for ANY username, an admin's included. Now the caller must hold
+// a signed session cookie whose LIVE role is admin (lib/sessionGuard).
 //
 // GET    → list every token, display-safe (prefix/username/dates). Never a hash.
 // POST   { username, label? }  → mint a token, store its hash, return the VALUE
 //          exactly once (`{ token }`). The value is never retrievable again.
+//          `username` must be a LIVE roster user (an unknown or archived name is
+//          a 400 — such a token could never authenticate, and a typo would
+//          otherwise mint a dead credential nobody notices). `createdBy` is the
+//          signed-in admin, taken from the session, never from the body.
 // POST   { action:'revoke', id } → tombstone a token (revokedAt).
-//
-// Honest-team caveat (same as the whole app): with no server-verified session
-// this endpoint cannot PROVE the caller is an admin — the Users screen only
-// shows it to admins, and every mint/revoke is logged. The long-term fix is a
-// real login (see _PLAN_bot_api_and_team_scale.md §2F).
 
 import { z } from 'zod';
 import { jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
-import { guardSession } from './lib/sessionGuard';
+import { type StoredUser, findActiveUser, guardSession } from './lib/sessionGuard';
 import { getSowpostStore, getSowpostStoreStrong } from './lib/store';
 import {
   type TokenRecord,
@@ -72,20 +77,26 @@ export default async (req: Request): Promise<Response> => {
       const now = new Date().toISOString();
       const merged = await writeTokens(store, [{ ...rec, revokedAt: now, updatedAt: now }]);
       if (!merged) return jsonResponse(503, { error: 'conflict, retry' }, cors);
-      console.log(JSON.stringify({ at: now, endpoint: 'tokens', op: 'revoke', id: revoke.data.id.slice(0, 8) }));
+      console.log(JSON.stringify({ at: now, endpoint: 'tokens', op: 'revoke', id: revoke.data.id.slice(0, 8), by: guard.user.username }));
       const out = merged.find((t) => t.id === revoke.data.id);
       return jsonResponse(200, { record: out ? toDisplay(out) : null }, cors);
     }
 
     const gen = GenerateSchema.safeParse(body);
     if (!gen.success) return jsonResponse(400, { error: 'bad payload' }, cors);
+    // The token acts AS this user, so it must be somebody who exists right now.
+    // Stored under the roster's own spelling of the username: bearer auth
+    // (lib/botAuth.authenticate) matches it exactly.
+    const roster = ((await store.get('users', { type: 'json' })) as StoredUser[] | null) ?? [];
+    const target = findActiveUser(roster, gen.data.username);
+    if (!target) return jsonResponse(400, { error: 'no such active user — a token can only be created for a current team member' }, cors);
     const now = new Date().toISOString();
     const token = generateTokenValue();
-    const record = newTokenRecord(token, gen.data.username, gen.data.username, gen.data.label, now);
+    const record = newTokenRecord(token, target.username, guard.user.username, gen.data.label, now);
     const merged = await writeTokens(store, [record]);
     if (!merged) return jsonResponse(503, { error: 'conflict, retry' }, cors);
-    // The token VALUE is logged NOWHERE — only its prefix, and who it is for.
-    console.log(JSON.stringify({ at: now, endpoint: 'tokens', op: 'generate', username: gen.data.username, prefix: record.prefix }));
+    // The token VALUE is logged NOWHERE — only its prefix, who it is for, and who minted it.
+    console.log(JSON.stringify({ at: now, endpoint: 'tokens', op: 'generate', username: target.username, by: guard.user.username, prefix: record.prefix }));
     return jsonResponse(200, { token, record: toDisplay(record) }, cors);
   }
 

@@ -10,10 +10,10 @@ import {
   listForBot,
   normalizeEmail,
   publicUser,
-  randomSalt,
   safeChanges,
   type TeamUserLike,
 } from './botUsers';
+import { verifyPasswordFields } from './password';
 
 const u = (over: Partial<TeamUserLike> = {}): TeamUserLike => ({
   username: 'orajab',
@@ -55,26 +55,24 @@ describe('publicUser — never leaks a credential (spec point 1)', () => {
   });
 });
 
-describe('hashPassword — must stay byte-identical to the browser (src/lib/auth.ts)', () => {
-  // Pinned digest. If this fails, the server is minting passwords the login
-  // screen cannot verify — i.e. locking people out — so it must fail loudly.
-  it('matches SHA-256(salt:password) hex for a known pair', async () => {
-    // Value computed INDEPENDENTLY with node's crypto, not copied from this
-    // module's own output — otherwise the test only proves it agrees with
-    // itself: `sha256("abc123:hunter2")`.
-    expect(await hashPassword('hunter2', 'abc123')).toBe(
-      '3be51c0169d14d4e33f1f70bc98999018228841e29b9afe9142ee60b2ec74f60',
-    );
+describe('hashPassword — the legacy SHA-256 hasher is retired (2026-12-09)', () => {
+  it('mints a scrypt string the login path verifies, never the old fast hash', async () => {
+    const stored = await hashPassword('hunter2');
+    expect(stored).toMatch(/^scrypt\$N=\d+,r=\d+,p=\d+\$/);
+    // The pinned legacy digest of ("hunter2", salt "abc123") must not appear.
+    expect(stored).not.toContain('3be51c0169d14d4e33f1f70bc98999018228841e29b9afe9142ee60b2ec74f60');
+    expect(await verifyPasswordFields({ pw: stored }, 'hunter2')).toEqual({ ok: true, upgrade: false });
+    expect(await verifyPasswordFields({ pw: stored }, 'hunter3')).toEqual({ ok: false });
   });
 
-  it('is salt-sensitive — the same password under two salts differs', async () => {
-    expect(await hashPassword('hunter2', 'a')).not.toBe(await hashPassword('hunter2', 'b'));
+  it('is salted — the same password hashes differently each time', async () => {
+    expect(await hashPassword('hunter2')).not.toBe(await hashPassword('hunter2'));
   });
 
-  it('randomSalt is 32 hex chars and does not repeat', () => {
-    const a = randomSalt();
-    expect(a).toMatch(/^[0-9a-f]{32}$/);
-    expect(a).not.toBe(randomSalt());
+  it('a legacy salt+passHash record still VERIFIES (read-only) and is flagged for upgrade', async () => {
+    const legacy = { salt: 'abc123', passHash: '3be51c0169d14d4e33f1f70bc98999018228841e29b9afe9142ee60b2ec74f60' };
+    expect(await verifyPasswordFields(legacy, 'hunter2')).toEqual({ ok: true, upgrade: true });
+    expect(await verifyPasswordFields(legacy, 'wrong')).toEqual({ ok: false });
   });
 });
 
