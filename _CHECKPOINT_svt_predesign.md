@@ -9,7 +9,7 @@
 | `0c77d33` | Phase 2 plan only: `_PLAN_predesign_checklist.md` (pre-design checklist — awaits Daniel Beier) |
 | `b97f8cf` | Bot API: reads/writes `svtPartner` (roster-validated, canonicalised) + `flagReasons` (6 ids, 400 on unknown), `dryRun` on POST /projects (200, no batchId), /api/docs updated, revert skips flagReasons |
 | `a3321e7` | Board UI: SVT-partner column (Pre-Design-scoped, one-click **Pick up** for SVT), Flag-reasons multi-select cell, **Person** filter (matches coordinator OR svtPartner) + My projects, full SVT client-side gating desktop, read-only mobile, svtPartner undoable / flagReasons not, FIELD_COLUMN+columnPerms follow-through |
-| `0ace5d8` | **SVT Guide** tab (static onboarding page, all users, desktop-only, no sub-nav) |
+| `0ace5d8` | ~~SVT Guide tab~~ — **REMOVED entirely by `7e00752`** (Aboud saw the tab and killed it: first scoped to SVT-only `6828cff`, then deleted on his word 2026-12-08). SVT onboarding happens OUTSIDE the tool — do not re-add a guide page/tab. Revert `7e00752` to resurrect if he ever changes his mind |
 | `05dce36` | This checkpoint + `_REPLY_sowbot_predesign_api.md` (brief to paste into the Grok app AFTER deploy) |
 | `6d2542c` | **Extra Work is SOW-team-only** (Aboud 2026-12-08: "only the SOW team… designers don't need to see it at all and the SVT don't"). `canSeeExtraWork` = team sow only, TEAM WINS OVER ROLE (an svt/designer/lead admin still doesn't see it). Desktop tab + mobile Hours tab hidden; existing no-team accounts (the 5 SOW + Khaled) unaffected |
 
