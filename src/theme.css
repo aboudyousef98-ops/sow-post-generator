@@ -1879,33 +1879,6 @@ table.list tr.row:hover {
   margin: 0 auto;
 }
 
-/* ---- SVT Guide: plain reading page, no cards (Aboud's taste — dense, no
-   decorative boxes) ---------------------------------------------------- */
-.guide-page .guide-section {
-  padding-top: 16px;
-  margin-top: 16px;
-  border-top: 1px solid var(--dyn-line);
-  max-width: 68ch;
-}
-
-.guide-page .guide-section:first-of-type {
-  padding-top: 0;
-  margin-top: 0;
-  border-top: 0;
-}
-
-.guide-page .guide-section h2 {
-  font-size: 14px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  margin-bottom: 6px;
-}
-
-.guide-page .guide-section p {
-  margin: 0;
-  line-height: 1.5;
-}
-
 .ahj-layout {
   display: flex;
   gap: 20px;
