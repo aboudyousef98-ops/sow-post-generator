@@ -34,6 +34,7 @@ import {
   isIsoDate,
   labelName,
   linkFromRecords,
+  parseSourceUrl,
   resolveLabelName,
   reverseFromActivity,
   rowWriteGuard,
@@ -248,6 +249,9 @@ function changesFor(before: Project, patch: Record<string, unknown>, labels: Lab
       changes[key] = { old: displayValue(key, before[key], labels), new: displayValue(key, patch[key], labels) };
       continue;
     }
+    // sourceUrl: absent and '' are the same "no link" (the browser clears it by
+    // dropping the key), so clearing a row that has none is not a change.
+    if (key === 'sourceUrl' && (before[key] ?? '') === (patch[key] ?? '')) continue;
     if (before[key] === patch[key]) continue;
     changes[key] = { old: displayValue(key, before[key], labels), new: displayValue(key, patch[key], labels) };
   }
@@ -631,9 +635,34 @@ async function createProject(store: Store, req: Request, who: BotIdentity, roste
   const projects = board.projects as unknown as Project[];
   const name = body.name.trim().replace(/\s+/g, ' ');
 
+  // sourceUrl (validated 2026-12-09) — https:// only, the same rule a timeline
+  // event's url follows, because the board renders it as a link. Until now
+  // this route stored whatever string it was sent. Validated BEFORE the
+  // duplicate check, which reads it.
+  let sourceUrl = '';
+  if (body.sourceUrl !== undefined) {
+    const parsed = parseSourceUrl(body.sourceUrl);
+    if (!parsed.ok) return err(400, parsed.error);
+    sourceUrl = parsed.url;
+  }
+
   if (body.force !== true) {
-    const dups = findSimilar(projects, name);
-    if (dups.length) return jsonResponse(409, { error: 'possible duplicate', code: 'conflict', duplicates: dups }, undefined);
+    // The site address is on the Compose record, not the board row — read only
+    // if there is something to report, so a clean create costs no extra read.
+    let dups = findSimilar(projects, name, undefined, { sourceUrl });
+    if (dups.length) {
+      const records = ((await store.get('records', { type: 'json' })) as Parameters<typeof linkFromRecords>[0] | null) ?? [];
+      dups = dups.map((d) => ({ ...d, address: linkFromRecords(records, d.id).address }));
+      // `certain` = at least one live row came from the very same source link:
+      // not a fuzzy guess, the same message parsed twice. `code` stays
+      // `conflict` either way; `matchedOn` on each entry says which kind it is.
+      const certain = dups.some((d) => d.matchedOn === 'sourceUrl');
+      return jsonResponse(
+        409,
+        { error: certain ? 'duplicate — a project with this sourceUrl already exists' : 'possible duplicate', code: 'conflict', certain, duplicates: dups },
+        undefined,
+      );
+    }
   }
 
   // coordinator: null means "skip auto-assign" (unassigned); a string sets it;
@@ -733,7 +762,7 @@ async function createProject(store: Store, req: Request, who: BotIdentity, roste
     // serialize as `svtPartner: ''` and `flagReasons: []`.
     ...(svtPartner ? { svtPartner } : {}),
     ...(flagReasons.length ? { flagReasons } : {}),
-    ...(typeof body.sourceUrl === 'string' ? { sourceUrl: body.sourceUrl } : {}),
+    ...(sourceUrl ? { sourceUrl } : {}),
     ...(typeof body.requestedBy === 'string' ? { requestedBy: body.requestedBy } : {}),
     // Only when at least one section survived the trim — an all-blank
     // `sfNotes` must not leave an `sfNotesAt` stamp claiming notes were
@@ -924,6 +953,19 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
     const parsed = parseFlagReasons(body.flagReasons);
     if (!parsed.ok) return err(400, parsed.error);
     patch.flagReasons = parsed.reasons;
+  }
+  /**
+   * sourceUrl (2026-12-09) — settable after the fact, so a row created by hand
+   * or before the bot knew its source can be linked (and then recognised by
+   * the create route's duplicate check). https:// only; `null` or `''` clears
+   * it by DROPPING the key, exactly as the board's own panel input does.
+   * Logged in `changes` and reversible like any other field. No columnPerms
+   * entry: it is a panel field, not a board column, so nothing can restrict it.
+   */
+  if (body.sourceUrl !== undefined) {
+    const parsed = parseSourceUrl(body.sourceUrl);
+    if (!parsed.ok) return err(400, parsed.error);
+    patch.sourceUrl = parsed.url || undefined;
   }
   if (typeof body.stars === 'number') {
     if (body.stars < 1 || body.stars > 5) return err(400, 'stars must be 1–5');

@@ -593,13 +593,101 @@ export function nameSimilarity(a: string, b: string): number {
 
 export const DUPLICATE_THRESHOLD = 0.82;
 
-export function findSimilar(projects: Project[], name: string, threshold = DUPLICATE_THRESHOLD) {
-  if (!nameTokens(name).length) return [];
-  return projects
-    .filter((p) => !p.deletedAt && !p.archivedAt)
-    .map((p) => ({ id: p.id, name: p.name, score: Number(nameSimilarity(name, p.name).toFixed(3)) }))
-    .filter((m) => m.score >= threshold)
-    .sort((a, b) => b.score - a.score);
+// ---- sourceUrl (2026-12-09) -------------------------------------------------
+//
+// The link back to where a project came from — for SOW Bot, the Slack message
+// or Salesforce record it parsed. It is rendered as an href on the board, so
+// the SAME rule as a timeline event's `url` (lib/botEvents): https:// only,
+// checked on the STORED value, so `javascript:` / `data:` never reach the blob.
+
+export const SOURCE_URL_MAX = 500;
+
+/**
+ * Validate a `sourceUrl` body value. `null` and `''` both mean CLEAR and come
+ * back as `url: ''`; anything else must be an https:// link within the cap.
+ */
+export function parseSourceUrl(raw: unknown): { ok: true; url: string } | { ok: false; error: string } {
+  if (raw === null) return { ok: true, url: '' };
+  if (typeof raw !== 'string') return { ok: false, error: 'sourceUrl must be a string (an https:// link), or null to clear it' };
+  const url = raw.trim();
+  if (!url) return { ok: true, url: '' };
+  if (!/^https:\/\//i.test(url)) return { ok: false, error: 'sourceUrl must be an https:// link' };
+  if (url.length > SOURCE_URL_MAX) {
+    return { ok: false, error: `sourceUrl is ${url.length} characters — the cap is ${SOURCE_URL_MAX}` };
+  }
+  return { ok: true, url };
+}
+
+/**
+ * The form two source links are compared in: scheme + host lowercased, the
+ * fragment and one trailing slash dropped. The query STAYS — on a Slack
+ * permalink it is what tells a thread reply from its parent.
+ */
+export function sourceUrlKey(raw: string | null | undefined): string {
+  const s = (raw ?? '').trim();
+  if (!s) return '';
+  try {
+    const u = new URL(s);
+    return `${u.protocol}//${u.host.toLowerCase()}${u.pathname.replace(/\/$/, '')}${u.search}`;
+  } catch {
+    return s.replace(/\/$/, '');
+  }
+}
+
+/** One entry of the 409 `duplicates` list on `POST /projects`. */
+export interface DuplicateMatch {
+  id: string;
+  name: string;
+  /** Name similarity, 0–1 — reported on a sourceUrl match too, where it may be low. */
+  score: number;
+  /**
+   * WHY it matched. `sourceUrl` = the same source link, a CERTAIN duplicate
+   * whatever the names say; `name` = a fuzzy name match, a POSSIBLE one.
+   */
+  matchedOn: 'sourceUrl' | 'name';
+  sourceUrl: string | null;
+  /** From the Compose record, when the caller supplies `addressOf`; else null. */
+  address: string | null;
+}
+
+export interface FindSimilarOptions {
+  /** The new project's source link — an exact match is a certain duplicate. */
+  sourceUrl?: string | null;
+  /** Site-address lookup (the address lives on the Compose record, not the row). */
+  addressOf?: (projectId: string) => string | null;
+}
+
+/**
+ * Live rows that look like the project about to be created. Source-link
+ * matches first (certain), then fuzzy name matches by score. Archived and
+ * deleted rows never count — re-creating something the bot archived as a
+ * mis-parse, from the same message, is the legitimate retry.
+ */
+export function findSimilar(
+  projects: Project[],
+  name: string,
+  threshold = DUPLICATE_THRESHOLD,
+  opts: FindSimilarOptions = {},
+): DuplicateMatch[] {
+  const wantUrl = sourceUrlKey(opts.sourceUrl);
+  const hasName = nameTokens(name).length > 0;
+  if (!hasName && !wantUrl) return [];
+  const out: DuplicateMatch[] = [];
+  for (const p of projects) {
+    if (p.deletedAt || p.archivedAt) continue;
+    const score = hasName ? Number(nameSimilarity(name, p.name).toFixed(3)) : 0;
+    const sameUrl = !!wantUrl && sourceUrlKey(p.sourceUrl) === wantUrl;
+    if (!sameUrl && !(hasName && score >= threshold)) continue;
+    out.push({
+      id: p.id,
+      name: p.name,
+      score,
+      matchedOn: sameUrl ? 'sourceUrl' : 'name',
+      sourceUrl: p.sourceUrl || null,
+      address: opts.addressOf?.(p.id) ?? null,
+    });
+  }
+  return out.sort((a, b) => Number(b.matchedOn === 'sourceUrl') - Number(a.matchedOn === 'sourceUrl') || b.score - a.score);
 }
 
 // ---- removal eligibility (Aboud 2026-11-30) ---------------------------------

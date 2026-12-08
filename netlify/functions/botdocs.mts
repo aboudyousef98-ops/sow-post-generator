@@ -443,10 +443,10 @@ const html = `<!DOCTYPE html>
       <tr><td><code>svtPartner</code></td><td>Optional. The SVT member paired on the row, by <strong>roster display name</strong>. <code>null</code>, <code>""</code> and omitting it all leave it unpaired. A name no live team member answers to is a <code>400</code> &mdash; see <a href="#svt">SVT &amp; flag reasons</a></td></tr>
       <tr><td><code>flagReasons</code></td><td>Optional. Array of flag-reason <strong>ids</strong>. <code>null</code> / <code>[]</code> / omitting it all mean "no reasons". An unknown id is a <code>400</code> &mdash; see <a href="#svt">SVT &amp; flag reasons</a></td></tr>
       <tr><td><code>designedDate</code></td><td>Optional. Design completion date, <strong><code>YYYY-MM-DD</code> only</strong>. Must be a real calendar date &mdash; <code>2026-02-31</code> is a <code>400</code></td></tr>
-      <tr><td><code>sourceUrl</code></td><td>Optional. Link back to the source record (e.g. the Salesforce opportunity)</td></tr>
+      <tr><td><code>sourceUrl</code></td><td>Optional. Link back to where the project came from (the Slack message, the Salesforce opportunity). <strong><code>https://</code> only</strong>, at most 500 characters &mdash; anything else is a <code>400</code> (validated from 2026-12-09; it used to be stored as sent). <code>""</code> / <code>null</code> = no link. <strong>Send it whenever you have one:</strong> it is what makes the duplicate check certain instead of a guess &mdash; see the <code>409</code> below</td></tr>
       <tr><td><code>requestedBy</code></td><td>Optional. Who/what asked for the project</td></tr>
       <tr><td><code>sfNotes</code></td><td>Optional. The five Salesforce note fields the team reads on Compose &mdash; see <a href="#sfnotes">Salesforce notes</a> below</td></tr>
-      <tr><td><code>force</code></td><td>Optional. <code>true</code> to create despite a fuzzy-duplicate name</td></tr>
+      <tr><td><code>force</code></td><td>Optional. <code>true</code> to create despite the duplicate check &mdash; a fuzzy name match <em>or</em> a <code>sourceUrl</code> match</td></tr>
       <tr><td><code>dryRun</code></td><td>Optional boolean. <code>true</code> validates the whole body, runs the duplicate check and returns the row it <strong>would</strong> create, writing nothing &mdash; see below</td></tr>
     </table>
     <h3>Example</h3>
@@ -471,13 +471,37 @@ const html = `<!DOCTYPE html>
       The <code>create</code> activity entry still logs the project NAME only; notes are not part of a
       creation diff.
     </p>
-    <h3>Response — 409 (fuzzy duplicate)</h3>
-    <p>Returned when the name resembles an existing project, unless <code>force: true</code> is sent.</p>
+    <h3>Response — 409 (duplicate)</h3>
+    <p>
+      Returned unless <code>force: true</code> is sent, when a live (not archived, not deleted)
+      project either has <strong>the same <code>sourceUrl</code></strong> or a
+      <strong>name that resembles</strong> the new one.
+    </p>
     <pre><code>{
-  "error": "possible duplicate",
+  "error": "duplicate — a project with this sourceUrl already exists",
   "code": "conflict",
-  "duplicates": [ { "id": "p_120", "name": "123 Main Street", "score": 0.92 } ]
+  "certain": true,
+  "duplicates": [
+    { "id": "p_120", "name": "Maria Gonzales", "score": 0.41, "matchedOn": "sourceUrl",
+      "sourceUrl": "https://example.slack.com/archives/C01/p1765000000000100", "address": "12 Oak St, Austin TX" },
+    { "id": "p_077", "name": "Maria Gonzalez", "score": 0.93, "matchedOn": "name",
+      "sourceUrl": null, "address": null }
+  ]
 }</code></pre>
+    <table>
+      <tr><th>Field</th><th>Meaning</th></tr>
+      <tr><td><code>matchedOn</code></td><td><code>"sourceUrl"</code> = the same source link: a <strong>certain</strong> duplicate, whatever the names say &mdash; use that project's <code>id</code> instead of creating. <code>"name"</code> = a fuzzy name match: a <strong>possible</strong> duplicate, compare <code>sourceUrl</code> and <code>address</code> before deciding. A row matching both reports <code>"sourceUrl"</code></td></tr>
+      <tr><td><code>certain</code></td><td><code>true</code> when at least one entry matched on <code>sourceUrl</code>. Those entries are listed first</td></tr>
+      <tr><td><code>score</code></td><td>Name similarity, 0&ndash;1. On a <code>sourceUrl</code> match it can be low &mdash; that is the mis-parsed-name case this check exists for</td></tr>
+      <tr><td><code>sourceUrl</code>, <code>address</code></td><td>The existing project's own link and site address (<code>null</code> when it has none), so you can tell two households with similar names apart without a second call</td></tr>
+    </table>
+    <p class="muted">
+      Links are compared ignoring host case, a trailing slash and a <code>#fragment</code>; the query
+      string counts (on a Slack permalink it separates a thread reply from its parent). An
+      <strong>archived</strong> project with the same link does not block &mdash; re-creating after
+      you archived a mis-parse is expected. <code>PATCH</code> does not run this check: setting a
+      link another project already has is accepted.
+    </p>
     <p class="muted">
       This is the <strong>only</strong> <code>409</code> with <code>code: "conflict"</code>. A
       <code>409</code> with <code>code: "row_locked"</code> is a different thing entirely &mdash; see
@@ -675,6 +699,7 @@ const html = `<!DOCTYPE html>
       <tr><td><code>coordinator</code></td><td>Optional</td></tr>
       <tr><td><code>svtPartner</code></td><td>Optional. Pair the row with an SVT member, by <strong>roster display name</strong>; <code>null</code> or <code>""</code> unpairs it. An unknown or deactivated name is a <code>400</code> &mdash; see <a href="#svt">SVT &amp; flag reasons</a></td></tr>
       <tr><td><code>flagReasons</code></td><td>Optional. Array of flag-reason <strong>ids</strong>, replacing whatever the row has; <code>[]</code> or <code>null</code> clears them. An unknown id is a <code>400</code> &mdash; see <a href="#svt">SVT &amp; flag reasons</a></td></tr>
+      <tr><td><code>sourceUrl</code></td><td>Optional (new 2026-12-09). Set or replace the project's source link &mdash; <strong><code>https://</code> only</strong>, at most 500 characters, else <code>400</code>; <code>null</code> or <code>""</code> clears it. Logged in <code>changes</code> and undone by <a href="#post-revert">revert</a> like any other field. Use it to link a row that was created without one, so the create duplicate check can recognise it</td></tr>
       <tr><td><code>stars</code></td><td>Optional. <code>1</code>&ndash;<code>5</code> or <code>null</code> to clear</td></tr>
       <tr><td><code>designedDate</code></td><td>Optional. <code>YYYY-MM-DD</code>, or <code>null</code> to clear. Permission-checked against the <code>designedDate</code> column, same as the board checks a human</td></tr>
       <tr><td><code>sfNotes</code></td><td>Optional. <strong>Fills empty sections only</strong>, never overwrites, never clears &mdash; see <a href="#sfnotes">Salesforce notes</a></td></tr>

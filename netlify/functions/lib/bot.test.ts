@@ -2681,6 +2681,203 @@ describe('POST /projects — dryRun', () => {
   });
 });
 
+// ---- sourceUrl on PATCH + the duplicate check (2026-12-09) -----------------
+describe('sourceUrl', () => {
+  const SLACK = 'https://dynamicecohome.slack.com/archives/C0123/p1765000000000100';
+  const project = async (id: string) => (await readBoard()).projects.find((p) => p.id === id)!;
+
+  describe('PATCH /projects/:id', () => {
+    it('sets it, logs it in changes, and returns it on the row', async () => {
+      const res = await patch('/projects/p1', { sourceUrl: `  ${SLACK}  ` });
+      expect(res.status).toBe(200);
+      expect((await res.json()).project.sourceUrl).toBe(SLACK);
+      expect((await project('p1')).sourceUrl).toBe(SLACK);
+      const entry = (await readBoard()).activity.find((a) => a.action === 'update')!;
+      expect(entry.changes).toEqual({ sourceUrl: { old: '—', new: SLACK } });
+    });
+
+    it('null clears it by dropping the key; so does an empty string', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        await patch('/projects/p1', { sourceUrl: SLACK });
+        tick(2);
+        const res = await patch('/projects/p1', { sourceUrl: null });
+        expect(res.status).toBe(200);
+        expect((await res.json()).project.sourceUrl).toBeNull();
+        // `undefined`, so the key is gone once the blob is serialised (this
+        // in-memory fake keeps the object as-is) — how the browser clears it.
+        expect(JSON.parse(JSON.stringify(await project('p1')))).not.toHaveProperty('sourceUrl');
+        tick(3);
+        await patch('/projects/p1', { sourceUrl: SLACK });
+        tick(4);
+        expect((await patch('/projects/p1', { sourceUrl: '' })).status).toBe(200);
+        expect(JSON.parse(JSON.stringify(await project('p1')))).not.toHaveProperty('sourceUrl');
+      });
+    });
+
+    it('clearing a row that has no link is a noop, not a logged "— → —" change', async () => {
+      const res = await patch('/projects/p1', { sourceUrl: null });
+      expect(res.status).toBe(200);
+      expect((await res.json()).noop).toBe(true);
+      expect((await readBoard()).activity).toEqual([]);
+    });
+
+    it('re-sending the same link is a noop', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        await patch('/projects/p1', { sourceUrl: SLACK });
+        tick(2);
+        expect((await (await patch('/projects/p1', { sourceUrl: SLACK })).json()).noop).toBe(true);
+      });
+    });
+
+    it.each([
+      ['http://example.com/x', 'https://'],
+      ['javascript:alert(1)', 'https://'],
+      ['data:text/html,hi', 'https://'],
+      ['not a url', 'https://'],
+      [`https://example.com/${'a'.repeat(500)}`, 'cap'],
+    ])('400s %s and writes nothing', async (bad, hint) => {
+      const res = await patch('/projects/p1', { sourceUrl: bad });
+      expect(res.status).toBe(400);
+      expect((await res.json()).error).toContain(hint);
+      expect('sourceUrl' in (await project('p1'))).toBe(false);
+    });
+
+    it('400s a non-string', async () => {
+      expect((await patch('/projects/p1', { sourceUrl: 42 })).status).toBe(400);
+    });
+
+    it('dryRun shows the change and writes nothing', async () => {
+      const json = await (await patch('/projects/p1', { sourceUrl: SLACK, dryRun: true })).json();
+      expect(json.dryRun).toBe(true);
+      expect(json.wouldChange).toEqual({ sourceUrl: { old: '—', new: SLACK } });
+      expect('sourceUrl' in (await project('p1'))).toBe(false);
+    });
+
+    it('is revertable: set → revert drops it; change → revert restores the old link', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        const first = await (await patch('/projects/p1', { sourceUrl: SLACK })).json();
+        tick(2);
+        const second = await (await patch('/projects/p1', { sourceUrl: 'https://example.com/other' })).json();
+        tick(3);
+        expect((await (await post(`/changes/${second.batchId}/revert`, {})).json()).reverted).toEqual(['p1']);
+        expect((await project('p1')).sourceUrl).toBe(SLACK);
+        tick(4);
+        expect((await (await post(`/changes/${first.batchId}/revert`, {})).json()).reverted).toEqual(['p1']);
+        expect((await project('p1')).sourceUrl || '').toBe('');
+      });
+    });
+  });
+
+  describe('POST /projects', () => {
+    it('now validates: a non-https sourceUrl is a 400 and creates nothing', async () => {
+      const res = await post('/projects', { name: 'Bad Link Row', sourceUrl: 'javascript:alert(1)' });
+      expect(res.status).toBe(400);
+      expect((await readBoard()).projects.some((p) => p.name === 'Bad Link Row')).toBe(false);
+    });
+
+    it('an empty or null sourceUrl creates the row with no key', async () => {
+      const { project: made } = await (await post('/projects', { name: 'No Link Row', sourceUrl: '' })).json();
+      expect('sourceUrl' in (await project(made.id))).toBe(false);
+      expect((await post('/projects', { name: 'Zeta Quartz Household', sourceUrl: null })).status).toBe(201);
+    });
+
+    it('the same sourceUrl is a CERTAIN duplicate even under a completely different name', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        const first = await (await post('/projects', { name: 'Maria Gonzalez', sourceUrl: SLACK })).json();
+        tick(2);
+        const res = await post('/projects', { name: 'Totally Different Household', sourceUrl: SLACK });
+        expect(res.status).toBe(409);
+        const json = await res.json();
+        expect(json.code).toBe('conflict');
+        expect(json.certain).toBe(true);
+        expect(json.duplicates).toEqual([
+          { id: first.project.id, name: 'Maria Gonzalez', score: expect.any(Number), matchedOn: 'sourceUrl', sourceUrl: SLACK, address: null },
+        ]);
+        expect(json.duplicates[0].score).toBeLessThan(0.82);
+      });
+    });
+
+    it('matches through a trailing slash, host case and a #fragment — but not a different query', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        await post('/projects', { name: 'Maria Gonzalez', sourceUrl: 'https://Example.com/deal/42/' });
+        tick(2);
+        expect((await post('/projects', { name: 'Unrelated One', sourceUrl: 'https://example.com/deal/42#top' })).status).toBe(409);
+        tick(3);
+        expect((await post('/projects', { name: 'Unrelated Two', sourceUrl: 'https://example.com/deal/42?thread_ts=1' })).status).toBe(201);
+      });
+    });
+
+    it('a fuzzy NAME match says matchedOn name, certain false, and carries sourceUrl + address', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        const first = await (await post('/projects', { name: 'Anthony S Torres', sourceUrl: SLACK })).json();
+        store.data.set('records', [
+          { id: 'r1', boardProjectId: first.project.id, status: 'posted', updatedAt: NOW, sf: { siteAddress: '12 Oak St, Austin TX' } },
+        ]);
+        tick(2);
+        const res = await post('/projects', { name: 'Antony Torres' });
+        expect(res.status).toBe(409);
+        const json = await res.json();
+        expect(json.certain).toBe(false);
+        expect(json.error).toBe('possible duplicate');
+        expect(json.duplicates[0]).toMatchObject({ id: first.project.id, matchedOn: 'name', sourceUrl: SLACK });
+        expect(json.duplicates[0]).toHaveProperty('address');
+      });
+    });
+
+    it('sourceUrl matches sort first, ahead of a higher-scoring name match', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        await post('/projects', { name: 'Anthony S Torres' });
+        tick(2);
+        await post('/projects', { name: 'Completely Other Person', sourceUrl: SLACK });
+        tick(3);
+        const json = await (await post('/projects', { name: 'Antony Torres', sourceUrl: SLACK })).json();
+        expect(json.duplicates.map((d: { matchedOn: string }) => d.matchedOn)).toEqual(['sourceUrl', 'name']);
+      });
+    });
+
+    it('an ARCHIVED row with the same link does not block — re-creating after a mis-parse is the legitimate retry', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        const first = await (await post('/projects', { name: 'Mis Parsed Name', sourceUrl: SLACK })).json();
+        tick(2);
+        expect((await del(`/projects/${first.project.id}`)).status).toBe(200);
+        tick(3);
+        expect((await post('/projects', { name: 'Correct Household Name', sourceUrl: SLACK })).status).toBe(201);
+      });
+    });
+
+    it('force: true still creates, and dryRun reports the same 409', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        await post('/projects', { name: 'Maria Gonzalez', sourceUrl: SLACK });
+        tick(2);
+        const dry = await post('/projects', { name: 'Someone Else Entirely', sourceUrl: SLACK, dryRun: true });
+        expect(dry.status).toBe(409);
+        expect((await dry.json()).certain).toBe(true);
+        tick(3);
+        expect((await post('/projects', { name: 'Someone Else Entirely', sourceUrl: SLACK, force: true })).status).toBe(201);
+      });
+    });
+
+    it('a link set later by PATCH is seen by the duplicate check', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        await patch('/projects/p1', { sourceUrl: SLACK });
+        tick(2);
+        const json = await (await post('/projects', { name: 'Brand New Household', sourceUrl: SLACK })).json();
+        expect(json.duplicates).toEqual([expect.objectContaining({ id: 'p1', matchedOn: 'sourceUrl' })]);
+      });
+    });
+  });
+});
+
 // ---- Row-state lock (2026-12-09) -------------------------------------------
 // One rule, lib/botBoard.rowWriteGuard: deleted → 404 everywhere; archived →
 // 409 row_locked for everything; Done → 409 row_locked for fields, DELETE and
