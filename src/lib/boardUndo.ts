@@ -69,7 +69,14 @@ const UNDOABLE: readonly string[] = [
   'designedDate',
   'rating',
   'archivedAt',
+  // Written by the reason prompt in the SAME write as the status it explains
+  // (2026-12-09), so one Ctrl+Z has to take them back with it.
+  'waitingOn',
+  'waitingSince',
 ];
+
+/** Ride-along fields: put back with the status, never what the toast names. */
+const QUIET: readonly string[] = ['waitingOn', 'waitingSince'];
 
 function isUndoableKey(key: string): boolean {
   // Team-defined columns (`f_…`, 2026-12-01) are ordinary hand-edited cells.
@@ -100,6 +107,13 @@ export interface UndoEntry {
   fields: Record<string, UndoField>;
   /** The whole-entry toast line, for reference and for tests. */
   label: string;
+  /**
+   * The reason note a status prompt posted in the same write (2026-12-09).
+   * When the status itself is put back, the caller withdraws this note too —
+   * the status, the wait and its explanation went in together and come out
+   * together. Absent for every other kind of edit.
+   */
+  updateId?: string;
   at: string;
 }
 
@@ -158,7 +172,10 @@ function nameOf(key: string, fields: BoardField[]): string {
  * readable at a glance, and the count plus the project name is the fact that
  * matters (Aboud hates a toast that restates the obvious).
  */
-export function describeUndo(entry: UndoEntry, keys: string[]): string {
+export function describeUndo(entry: UndoEntry, allKeys: string[]): string {
+  // A status that came back with its wait fields is still "Status back to …".
+  const loud = allKeys.filter((k) => !QUIET.includes(k));
+  const keys = loud.length ? loud : allKeys;
   if (keys.length === 1) {
     const key = keys[0];
     if (key === 'archivedAt') return `Archive undone — ${entry.projectName}`;

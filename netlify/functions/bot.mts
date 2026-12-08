@@ -39,6 +39,7 @@ import {
   installFeedbackOf,
   isIsoDate,
   labelName,
+  labelRequiresReason,
   linkFromRecords,
   parseSfAddress,
   parseSourceUrl,
@@ -357,7 +358,10 @@ function changesFor(before: Project, patch: Record<string, unknown>, labels: Lab
     }
     // sourceUrl: absent and '' are the same "no link" (the browser clears it by
     // dropping the key), so clearing a row that has none is not a change.
-    if ((key === 'sourceUrl' || key === 'sfAddress') && (before[key] ?? '') === (patch[key] ?? '')) continue;
+    if ((key === 'sourceUrl' || key === 'sfAddress' || key === 'waitingOn') && (before[key] ?? '') === (patch[key] ?? '')) continue;
+    // Rides along with the status change that set or cleared it — not its own
+    // event, same as the browser's activityForPatch.
+    if (key === 'waitingSince') continue;
     // phaseId: absent and null are the same "not placed" — clearing a row that
     // has no phase is not a change.
     if (key === 'phaseId' && (before[key] ?? null) === (patch[key] ?? null)) continue;
@@ -1218,6 +1222,19 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
   // Entering Pre-Design seeds the sub-status default (mirror withPredesignDefault).
   if ('statusId' in patch && sectionOf(labels, patch.statusId as string) === 'predesign' && !before.preDesignStatusId) {
     patch.preDesignStatusId = defaultPredesignId(labels);
+  }
+
+  // Leaving the waiting statuses clears the wait (mirror of
+  // src/lib/updates.withWaitingCleared, 2026-12-09): a status that does not
+  // require a reason has nothing to be waiting on. Logged as `waitingOn` in
+  // the same `update` entry; `waitingSince` rides along unlogged.
+  if (
+    'statusId' in patch &&
+    (before.waitingOn || before.waitingSince) &&
+    !labelRequiresReason(labels.find((l) => l.id === patch.statusId))
+  ) {
+    patch.waitingOn = undefined;
+    patch.waitingSince = undefined;
   }
 
   const now = new Date().toISOString();

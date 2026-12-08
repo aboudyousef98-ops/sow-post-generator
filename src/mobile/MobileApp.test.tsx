@@ -177,6 +177,63 @@ describe('MobileApp shell', () => {
     expect(lastBoard!.updates[0].text).toBe('waiting on the AHJ to confirm');
   });
 
+  // The reason prompt on a phone (Aboud 2026-12-09): same rules as the desktop
+  // modal — a real reason is required, "waiting on" is optional, dismissing
+  // changes nothing, and confirming is one write.
+  it('board: the mobile reason sheet requires a real reason, takes an optional "waiting on", and writes it all at once', () => {
+    const board = emptyBoard();
+    board.labels = [
+      ...board.labels,
+      {
+        id: 's-pp',
+        columnKey: 'status',
+        name: 'Pending Permit',
+        color: '#FDAB3D',
+        sortOrder: 160,
+        isDefault: false,
+        isDone: false,
+        isSystem: false,
+        archived: false,
+        updatedAt: '2026-11-01T00:00:00.000Z',
+      },
+    ];
+    const p = { ...newProject('Patrick Lingwall', 'Aboud Yousef', board.labels, '2026-10-01T00:00:00.000Z'), id: 'p1' };
+    render(<Harness board={{ ...board, projects: [p] }} />);
+    const openGate = () => {
+      const row = screen.getByText('Patrick Lingwall').closest('tr')!;
+      fireEvent.click(within(row).getAllByRole('cell')[2]);
+      fireEvent.click(within(screen.getByRole('dialog', { name: 'Status' })).getByRole('button', { name: 'Pending Permit' }));
+    };
+
+    // Dismissing the sheet abandons the change.
+    openGate();
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'waiting on the city' } });
+    fireEvent.click(document.querySelector('.m-scrim')!);
+    expect(screen.queryByLabelText('Reason')).toBeNull();
+    expect(lastBoard).toBeUndefined();
+
+    // Reopened clean; weak answers keep the button disabled.
+    openGate();
+    const reason = screen.getByLabelText('Reason') as HTMLTextAreaElement;
+    expect(reason.value).toBe('');
+    const go = screen.getByRole('button', { name: /Set status and post/ }) as HTMLButtonElement;
+    expect(go.disabled).toBe(true);
+    for (const weak of ['....', 'ok', '?! ?!']) {
+      fireEvent.change(reason, { target: { value: weak } });
+      expect(go.disabled, weak).toBe(true);
+    }
+    expect(screen.getByText(/needs at least 5 letters or numbers/)).toBeTruthy();
+
+    fireEvent.change(reason, { target: { value: 'waiting on the city to issue it' } });
+    fireEvent.change(screen.getByLabelText('Waiting on'), { target: { value: ' the city ' } });
+    fireEvent.click(go);
+
+    const row = lastBoard!.projects.find((x) => x.id === 'p1')!;
+    expect(row).toMatchObject({ statusId: 's-pp', waitingOn: 'the city' });
+    expect(row.waitingSince).toBeTruthy();
+    expect(lastBoard!.updates).toMatchObject([{ projectId: 'p1', text: 'waiting on the city to issue it', kind: 'status' }]);
+  });
+
   it('board: add project creates an unassigned row with a create activity', () => {
     render(<Harness />);
     const input = screen.getByPlaceholderText('Add project');

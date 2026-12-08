@@ -20,6 +20,22 @@ export interface Label {
   outOfScope?: boolean;
   review?: boolean;
   predesign?: boolean;
+  /** Explicit "needs a reason" tick from Edit labels; absent = name default. */
+  requiresNote?: boolean;
+}
+
+/**
+ * Does moving a row INTO this status require a reason in the app? Server copy
+ * of src/lib/updates.labelRequiresNote (keep the two in step): an explicit
+ * tick wins; otherwise every status whose name starts with "Pending", plus
+ * "Check with design team"; never a Done status. The bot API is NOT held to
+ * the prompt — it reads this only to know when a wait is over.
+ */
+export function labelRequiresReason(label: Label | undefined): boolean {
+  if (!label || label.columnKey !== 'status' || label.isDone) return false;
+  if (typeof label.requiresNote === 'boolean') return label.requiresNote;
+  const n = label.name.trim().toLowerCase();
+  return n.startsWith('pending') || n === 'check with design team';
 }
 
 // ---- Redesign (Aboud 2026-11-29/30) -----------------------------------------
@@ -84,6 +100,13 @@ export interface Project {
    * `address` on a row, which humans own; the two are compared, never merged.
    */
   sfAddress?: string;
+  /**
+   * Who/what the project is waiting on and since when — written by the app's
+   * reason prompt (src/lib/updates), cleared when the status moves to one
+   * that does not require a reason. Read-only through the bot API.
+   */
+  waitingOn?: string;
+  waitingSince?: string;
   requestedBy?: string;
   /**
    * Likely/confirmed scope change surfaced after design was already underway
@@ -566,6 +589,14 @@ export interface BoardRow {
    */
   effectiveStatus: string | null;
   /**
+   * Who or what the project is waiting on, and since when (item 9,
+   * 2026-12-09) — set by a person in the app when they move a row into a
+   * status that requires a reason; both null otherwise. `waitingOn` is free
+   * text and may be null while `waitingSince` is set (they left it blank).
+   */
+  waitingOn: string | null;
+  waitingSince: string | null;
+  /**
    * Which half of the pipeline the row sits in — the label NAME, "Design" or
    * "Schedule", or null for a row nobody has placed yet (SOW Bot request,
    * 2026-12-04). Same story as `designedDate`: the board has had `phaseId` all
@@ -689,6 +720,8 @@ export function serializeRow(
     preDesignStatus: labelName(labels, p.preDesignStatusId),
     effectiveStatus:
       (section === 'predesign' ? labelName(labels, p.preDesignStatusId) : null) ?? labelName(labels, p.statusId),
+    waitingOn: p.waitingOn || null,
+    waitingSince: p.waitingSince || null,
     // labelName already answers null for a missing/absent/dangling id, so a
     // label a human deleted from the board never leaks its id onto a row.
     phase: labelName(labels, p.phaseId),
@@ -1170,7 +1203,8 @@ function resolveOld(key: string, display: string, labels: Label[]): { value: unk
     key === 'redesignDriver' ||
     key === 'redesignWaitingOn' ||
     key === 'redesignHcoSigned' ||
-    key === 'redesignConflict'
+    key === 'redesignConflict' ||
+    key === 'waitingOn'
   ) {
     return { value: display === DASH ? undefined : display };
   }

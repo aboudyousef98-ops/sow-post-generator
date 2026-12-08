@@ -37,6 +37,11 @@ import {
   newUpdate,
   putUpdate,
   statusGate,
+  MIN_REASON_CHARS,
+  isMeaningfulReason,
+  isStatusGateKind,
+  waitingPatch,
+  withWaitingCleared,
   updateCounts,
   updatesFor,
 } from '../lib/updates';
@@ -121,6 +126,12 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
     copy: NoteGate;
   } | null>(null);
   const [gateText, setGateText] = useState('');
+  const [gateWaitingOn, setGateWaitingOn] = useState('');
+  const closeGate = () => {
+    setGate(null);
+    setGateText('');
+    setGateWaitingOn('');
+  };
   const [updDraft, setUpdDraft] = useState('');
   const addRef = useRef<HTMLInputElement>(null);
 
@@ -170,7 +181,8 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
   const applyPatch = (project: BoardProject, rawPatch: ProjectPatch, withUpdate?: ProjectUpdate) => {
     if (refuseIfBlocked(project, rawPatch)) return;
     // Entering Pre-Design seeds the sub-status default here too (2026-11-15).
-    const patch = withPredesignDefault(project, rawPatch, board.labels);
+    // …and leaving the waiting statuses clears the wait, as on the desktop.
+    const patch = withWaitingCleared(project, withPredesignDefault(project, rawPatch, board.labels), board.labels);
     const patched = patchProject(project, patch, me);
     const act = activityForPatch(project, patch, me, board.labels);
     const extra = withUpdate ? [activityEntry(project.id, me, 'update-post')] : [];
@@ -767,23 +779,45 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
         <BottomSheet
           title={gate.copy.title}
           sub={gate.project.name}
-          onClose={() => {
-            setGate(null);
-            setGateText('');
-          }}
+          onClose={closeGate}
         >
           <div className="m-upd-composer">
             <textarea
               value={gateText}
               aria-label="Reason"
+              aria-required="true"
               rows={4}
               placeholder={gate.copy.placeholder}
               onChange={(e) => setGateText(e.target.value)}
             />
-            <p className="m-sheet-hint">Posted to this project's Updates, so it can be searched later.</p>
+            <p className="m-sheet-hint">
+              {gateText.trim() && !isMeaningfulReason(gateText)
+                ? `A few more words — the reason needs at least ${MIN_REASON_CHARS} letters or numbers.`
+                : "Required. Posted to this project's Updates, so it can be searched later."}
+            </p>
+            {/* Status gates also ask, optionally, who the project is waiting
+                on (2026-12-09) — same field, same write, as the desktop. */}
+            {isStatusGateKind(gate.kind) && (
+              <>
+                <input
+                  type="text"
+                  value={gateWaitingOn}
+                  list="m-gate-waiting-on"
+                  maxLength={80}
+                  aria-label="Waiting on"
+                  placeholder="Waiting on (optional)"
+                  onChange={(e) => setGateWaitingOn(e.target.value)}
+                />
+                <datalist id="m-gate-waiting-on">
+                  {authors.map((a) => (
+                    <option key={a} value={a} />
+                  ))}
+                </datalist>
+              </>
+            )}
             <button
               className="m-sheet-primary"
-              disabled={!gateText.trim()}
+              disabled={!isMeaningfulReason(gateText)}
               onClick={() => {
                 const u = newUpdate(
                   gate.project.id,
@@ -792,9 +826,10 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
                   gate.kind,
                   gate.rating ? { rating: gate.rating } : {},
                 );
-                applyPatch(gate.project, gate.patch, u);
-                setGate(null);
-                setGateText('');
+                // Status + reason note + wait fields, one write.
+                const patch = isStatusGateKind(gate.kind) ? { ...gate.patch, ...waitingPatch(gateWaitingOn) } : gate.patch;
+                applyPatch(gate.project, patch, u);
+                closeGate();
                 toast('Update posted.');
               }}
             >

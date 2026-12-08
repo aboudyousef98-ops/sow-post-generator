@@ -188,6 +188,16 @@ export interface BoardProject {
    */
   requestedBy?: string;
   /**
+   * Who or what the project is waiting on, and since when (Aboud 2026-12-09).
+   * Written together with the status and the reason note when someone moves a
+   * row into a status that requires a reason (lib/updates.labelRequiresNote);
+   * both are cleared when the row moves to a status that does not. `waitingOn`
+   * is free text (a roster name is offered, not required); `waitingSince` is
+   * an ISO timestamp. OPTIONAL, same no-migration contract as `sourceUrl`.
+   */
+  waitingOn?: string;
+  waitingSince?: string;
+  /**
    * Salesforce notes (Scheduling Alerts! + AHJ/utility requirements), mirrored
    * from the .xlsx export by Import from Salesforce and shown read-only on
    * Compose (Aboud 2026-10-21). OPTIONAL on purpose — rows written before this

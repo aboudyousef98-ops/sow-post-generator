@@ -16,7 +16,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { generateTokenValue, newTokenRecord, type TokenRecord } from './botAuth';
-import { addressMismatch, streetLineKey } from './botBoard';
+import { addressMismatch, labelRequiresReason, streetLineKey } from './botBoard';
 import { checkRosterNames } from './botRoster';
 import handler from '../bot.mts';
 
@@ -4303,5 +4303,98 @@ describe('sfAddress and addressMismatch', () => {
       expect(none.status).toBe(201);
       expect((await none.json()).project.sfAddress).toBeNull();
     });
+  });
+});
+
+// ---- item 9: waitingOn / waitingSince on rows ---------------------------------
+
+describe('waitingOn / waitingSince', () => {
+  const SINCE = '2026-02-01T10:00:00.000Z';
+  const rowOf = async (id: string) =>
+    ((await (await get('/board')).json()) as { projects: Record<string, unknown>[] }).projects.find((r) => r.id === id);
+
+  beforeEach(async () => {
+    const board = await readBoard();
+    board.labels.push(
+      { id: 'st-work', columnKey: 'status', name: 'Working on it', updatedAt: NOW },
+      { id: 'st-pp', columnKey: 'status', name: 'Pending Permit', updatedAt: NOW },
+      { id: 'st-pu', columnKey: 'status', name: 'Pending Update', updatedAt: NOW },
+      { id: 'st-cd', columnKey: 'status', name: 'Check with design team', updatedAt: NOW },
+      { id: 'st-off', columnKey: 'status', name: 'Pending Review', requiresNote: false, updatedAt: NOW },
+      { id: 'st-on', columnKey: 'status', name: 'Overtime', requiresNote: true, updatedAt: NOW },
+    );
+    Object.assign(board.projects.find((p) => p.id === 'p1')!, { statusId: 'st-pp', waitingOn: 'the city', waitingSince: SINCE });
+    await store.setJSON('board', board);
+  });
+
+  it('labelRequiresReason mirrors the app: Pending*, "Check with design team", the stored tick wins, never Done', () => {
+    const l = (name: string, over: Record<string, unknown> = {}) => ({ id: 'x', columnKey: 'status', name, ...over });
+    expect(['Pending Permit', ' pending hoa', 'Check with Design Team'].map((n) => labelRequiresReason(l(n)))).toEqual([true, true, true]);
+    expect(['Working on it', 'Hold', 'Design pending'].map((n) => labelRequiresReason(l(n)))).toEqual([false, false, false]);
+    expect(labelRequiresReason(l('Pending Permit', { requiresNote: false }))).toBe(false);
+    expect(labelRequiresReason(l('Overtime', { requiresNote: true }))).toBe(true);
+    expect(labelRequiresReason(l('Pending Permit', { isDone: true }))).toBe(false);
+    expect(labelRequiresReason(l('Pending Permit', { columnKey: 'predesign' }))).toBe(false);
+    expect(labelRequiresReason(undefined)).toBe(false);
+  });
+
+  it('rows and the project payload expose both fields, null when unset', async () => {
+    expect(await rowOf('p1')).toMatchObject({ waitingOn: 'the city', waitingSince: SINCE });
+    expect((await (await get('/projects/p1')).json()).project).toMatchObject({ waitingOn: 'the city', waitingSince: SINCE });
+    await seedBotProject('p-plain');
+    expect(await rowOf('p-plain')).toMatchObject({ waitingOn: null, waitingSince: null });
+  });
+
+  it('a status PATCH to one that needs no reason clears both, logged with the status change and revertable', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      const res = await patch('/projects/p1', { status: 'Working on it' });
+      expect(res.status).toBe(200);
+      const json = await res.json();
+      expect(json.project).toMatchObject({ status: 'Working on it', waitingOn: null, waitingSince: null });
+      const entry = (await readBoard()).activity.find((a) => a.batchId === json.batchId)!;
+      expect(entry.changes).toEqual({
+        statusId: { old: 'Pending Permit', new: 'Working on it' },
+        waitingOn: { old: 'the city', new: '—' },
+      });
+      const stored = JSON.parse(JSON.stringify((await readBoard()).projects.find((p) => p.id === 'p1')));
+      expect('waitingOn' in stored || 'waitingSince' in stored).toBe(false);
+
+      tick(2);
+      const reverted = await (await post(`/changes/${json.batchId}/revert`, {})).json();
+      expect(reverted.reverted).toEqual(['p1']);
+      expect(await rowOf('p1')).toMatchObject({ status: 'Pending Permit', waitingOn: 'the city' });
+    });
+  });
+
+  it('an explicitly un-ticked "Pending…" status clears too; a dry run shows the clear without writing', async () => {
+    const dry = await (await patch('/projects/p1', { status: 'Pending Review', dryRun: true })).json();
+    expect(dry.project).toMatchObject({ waitingOn: null, waitingSince: null });
+    expect(dry.wouldChange.waitingOn).toEqual({ old: 'the city', new: '—' });
+    expect(await rowOf('p1')).toMatchObject({ waitingOn: 'the city', waitingSince: SINCE });
+  });
+
+  it('moving between statuses that DO need a reason keeps the wait, as does a PATCH that is not a status change', async () => {
+    await onTicks(async (tick) => {
+      let n = 0;
+      for (const status of ['Pending Update', 'Check with design team', 'Overtime']) {
+        tick(++n);
+        const json = await (await patch('/projects/p1', { status })).json();
+        expect(json.project, status).toMatchObject({ status, waitingOn: 'the city', waitingSince: SINCE });
+      }
+      tick(++n);
+      const other = await (await patch('/projects/p1', { coordinator: 'Omar Rajab' })).json();
+      expect(other.project).toMatchObject({ waitingOn: 'the city', waitingSince: SINCE });
+    });
+  });
+
+  it('the bot cannot set either field — they are written by the app\'s reason prompt only', async () => {
+    // On their own they are not writable fields at all: nothing to change → 400.
+    const only = await patch('/projects/p1', { waitingOn: 'someone else', waitingSince: NOW });
+    expect(only.status).toBe(400);
+    // Alongside a real field they are ignored.
+    const res = await patch('/projects/p1', { coordinator: 'Omar Rajab', waitingOn: 'someone else', waitingSince: NOW });
+    expect(res.status).toBe(200);
+    expect(await rowOf('p1')).toMatchObject({ waitingOn: 'the city', waitingSince: SINCE });
   });
 });

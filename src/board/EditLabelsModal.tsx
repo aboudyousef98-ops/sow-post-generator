@@ -317,10 +317,12 @@ export default function EditLabelsModal({ columnKey, labels, projects, onUpdate,
                       </label>
                       {/* NOT mutually exclusive with the three above: a row can
                           be parked and still owe an explanation. Ticked by
-                          default for the two "Pending …" statuses by name. */}
+                          default for every status whose name starts with
+                          "Pending" and for "Check with design team"
+                          (2026-12-09); a tick or un-tick here overrides it. */}
                       <label
                         className="board-label-flag"
-                        title="Moving a project to this status is blocked until the person doing it writes an update saying why"
+                        title="Moving a project to this status asks for a required reason (posted to Updates) and an optional “waiting on”. On by default for “Pending…” statuses and “Check with design team”."
                       >
                         <input
                           type="checkbox"

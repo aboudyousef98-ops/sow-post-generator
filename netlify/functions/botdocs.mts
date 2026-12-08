@@ -259,6 +259,8 @@ const html = `<!DOCTYPE html>
       "statusSetBy": "jsmith",
       "statusSetAt": "2026-11-20T14:02:00.000Z",
       "statusSetSource": "activity",
+      "waitingOn": null,
+      "waitingSince": null,
       "lastHumanActivityAt": "2026-11-22T09:15:00.000Z",
       "lastHumanActivityBy": "jsmith",
       "lastHumanActivitySource": "note",
@@ -339,6 +341,30 @@ const html = `<!DOCTYPE html>
       5-digit ZIP, a different ZIP is a mismatch. City and state spelling are not compared. An
       address written without commas matches one whose street line it starts with. A mismatch is a
       flag for a person to look at; nothing is changed or blocked because of it.
+    </p>
+    <p class="muted" id="waiting-on">
+      <code>waitingOn</code> / <code>waitingSince</code> come from the app's <strong>reason
+      prompt</strong>. When a person sets a status that needs a reason, the app asks for a required
+      one-line reason (posted as a normal update note under their name, so it is in
+      <a href="#get-project">GET /projects/:id</a> with the other updates) and an optional
+      &ldquo;waiting on&rdquo; &mdash; free text or a roster name. <code>waitingSince</code> is when
+      that prompt was confirmed; <code>waitingOn</code> is what they typed, or <code>null</code> if
+      they left it blank. Both are <code>null</code> on a row that has never been through the prompt.
+      <strong>They are read-only here</strong>: sending them on a create or PATCH is ignored.
+    </p>
+    <p class="muted">
+      A status needs a reason when its label is ticked &ldquo;needs a note&rdquo; in the app's label
+      editor. Unless someone has ticked or un-ticked it, the default is <strong>on</strong> for every
+      main status whose name starts with <code>Pending</code> and for
+      <code>Check with design team</code>, and off for everything else; Done statuses and Pre-Design
+      sub-statuses never ask. Both fields are <strong>cleared</strong> when the status moves to one
+      that does not need a reason &mdash; by a person, by an automation, or by your own
+      <a href="#patch-project">PATCH</a> (the clear is logged in the same change as the status and
+      comes back if you revert it; a revert restores <code>waitingOn</code> but not the original
+      <code>waitingSince</code>). Moving between two statuses that both need a reason keeps them.
+      The prompt is for people only: <strong>your PATCHes, the app's automations and the Salesforce
+      import change status without a reason</strong> and never set these fields, so a row can sit in
+      a <code>Pending&hellip;</code> status with both <code>null</code>.
     </p>
     <p class="muted" id="human-activity">
       <code>statusSetBy</code> / <code>statusSetAt</code> are who put the row in its current status

@@ -8496,6 +8496,13 @@ span.board-date,
   font-size: 15px; /* ≥16px avoids iOS zoom-on-focus; 15 is the app's scale */
 }
 
+/* The optional "waiting on" box under a status gate's reason (2026-12-09). */
+.m-upd-composer input[type='text'] {
+  inline-size: 100%;
+  margin-block-start: 8px;
+  font-size: 15px;
+}
+
 .m-sheet-primary {
   width: 100%;
   margin-top: 8px;
