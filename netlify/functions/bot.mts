@@ -25,6 +25,7 @@ import {
   REDESIGN_HCO_SIGNED,
   REDESIGN_TYPES,
   REDESIGN_WAITING_ON,
+  type RowWriteVerdict,
   type UpdateLike,
   botRemovable,
   coordinatorLoads,
@@ -35,6 +36,7 @@ import {
   linkFromRecords,
   resolveLabelName,
   reverseFromActivity,
+  rowWriteGuard,
   sectionOf,
   serializeRow,
 } from './lib/botBoard';
@@ -85,6 +87,18 @@ const STATUS_CODE: Record<number, string> = {
 };
 const err = (status: number, error: string, code?: string) =>
   jsonResponse(status, { error, code: code ?? STATUS_CODE[status] ?? 'error' });
+
+/**
+ * The response for a refused rowWriteGuard verdict (lib/botBoard): 404 for a
+ * permanently-deleted row, 409 `row_locked` for an archived or Done one.
+ * `rowState` says WHICH lock, so a client need not parse the message. The same
+ * answer is given to a `dryRun` — a rehearsal that passed on a row the real
+ * call would refuse would be worse than no rehearsal.
+ */
+function rowRefusal(verdict: Exclude<RowWriteVerdict, { ok: true }>): Response {
+  if (verdict.status === 404) return err(404, verdict.error);
+  return jsonResponse(409, { error: verdict.error, code: verdict.code, rowState: verdict.rowState }, undefined);
+}
 
 // ---- board read / write (CAS merge, mirrors board.mts) ----------------------
 
@@ -817,8 +831,13 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
 
   const board = await readBoard(store);
   const labels = board.labels as unknown as Label[];
-  const before = (board.projects as unknown as Project[]).find((p) => p.id === id);
-  if (!before) return err(404, 'no such project');
+  const found = (board.projects as unknown as Project[]).find((p) => p.id === id);
+  // Row-state lock, on the row as it is NOW (so a PATCH that moves a card INTO
+  // Done is allowed; the next one is not). Before any body validation, and for
+  // a dryRun too: "this row is closed" is the answer whatever the body says.
+  const lock = rowWriteGuard(found, labels, 'field');
+  if (!lock.ok) return rowRefusal(lock);
+  const before = found as Project;
 
   const patch: Record<string, unknown> = {};
   if (typeof body.status === 'string') {
@@ -1139,11 +1158,20 @@ async function removeProject(store: Store, req: Request, id: string, who: BotIde
 
   const board = await readBoard(store);
   const labels = board.labels as unknown as Label[];
-  const before = (board.projects as unknown as Project[]).find((p) => p.id === id);
+  const found = (board.projects as unknown as Project[]).find((p) => p.id === id);
   // A `deletedAt` tombstone reads as gone everywhere else in this app (and in
   // editUpdate above, for a deleted update) — so it reads as gone here too,
   // rather than as "already archived, nothing to do".
-  if (!before || before.deletedAt) return err(404, 'no such project');
+  //
+  // Archived or Done → 409 `row_locked` (2026-12-09), checked BEFORE the
+  // ownership rule below. That replaces the old "already archived by this bot
+  // → 200 noop": a retry WITH the same Idempotency-Key is still answered from
+  // the key above; a bare retry now gets 409 with `rowState: "archived"`,
+  // which says the same thing ("it is already filed away") without making an
+  // archived row writable through any route.
+  const lock = rowWriteGuard(found, labels, 'field');
+  if (!lock.ok) return rowRefusal(lock);
+  const before = found as Project;
 
   const verdict = botRemovable(
     before,
@@ -1156,14 +1184,6 @@ async function removeProject(store: Store, req: Request, id: string, who: BotIde
     // working; `reason` is the extra, equally stable discriminator for a
     // client that wants to tell "not mine" from "someone else touched it".
     return jsonResponse(403, { error: `cannot remove this project: ${verdict.detail}`, code: 'forbidden', reason: verdict.reason }, undefined);
-  }
-
-  // Already archived by this same bot — retry-safe without an
-  // Idempotency-Key, same noop convention as PATCH /projects/:id. (A human
-  // RESTORING it in the meantime does not land here: that logs a `restore`
-  // by someone else, which botRemovable refuses above.)
-  if (before.archivedAt) {
-    return jsonResponse(200, { project: { id: before.id, name: before.name }, archived: true, archivedAt: before.archivedAt, noop: true }, undefined);
   }
 
   const now = new Date().toISOString();
@@ -1227,7 +1247,14 @@ async function addUpdate(store: Store, req: Request, id: string, who: BotIdentit
   }
 
   const board = await readBoard(store);
-  if (!(board.projects as unknown as Project[]).some((p) => p.id === id)) return err(404, 'no such project');
+  // Notes stay OPEN on a Done row and are refused on an archived one; a
+  // permanently-deleted row is a 404 (it used to accept notes nobody could see).
+  const lock = rowWriteGuard(
+    (board.projects as unknown as Project[]).find((p) => p.id === id),
+    board.labels as unknown as Label[],
+    'note',
+  );
+  if (!lock.ok) return rowRefusal(lock);
   const now = new Date().toISOString();
   const update = {
     id: uuid(),
@@ -1339,6 +1366,14 @@ async function editUpdate(store: Store, req: Request, projectId: string, updateI
   }
 
   const board = await readBoard(store);
+  // The PROJECT's state first — same rule as posting a note: fine on Done,
+  // 409 on archived, 404 once the project is permanently deleted (dryRun too).
+  const lock = rowWriteGuard(
+    (board.projects as unknown as Project[]).find((p) => p.id === projectId),
+    board.labels as unknown as Label[],
+    'note',
+  );
+  if (!lock.ok) return rowRefusal(lock);
   const updates = (board.updates ?? []) as unknown as ApiUpdate[];
   // A deleted update reads as gone, same as GET /projects/:id already treats
   // deleted/archived projects — there is nothing left here to edit.
@@ -1505,6 +1540,19 @@ async function revertBatch(store: Store, batchId: string, who: BotIdentity): Pro
         conflicts.push({ projectId: p.id, fields: ['archivedAt'] });
         continue;
       }
+      // Row lock (2026-12-09). Re-archiving (reverting a `create` or a
+      // `restore`) is the DELETE route by another name, so a Done row refuses
+      // it exactly as DELETE does. The one lifecycle move the lock does NOT
+      // stop is `restore` — undoing the bot's OWN archive. That is not a write
+      // to an archived row, it is the way back out of one, and without it a
+      // mistaken DELETE could never be reverted.
+      if (target === 'archive') {
+        const lock = rowWriteGuard(p, labels, 'field');
+        if (!lock.ok && lock.status === 409) {
+          blocked.push({ projectId: p.id, action: entry.action ?? '', reason: lock.code, detail: lock.error });
+          continue;
+        }
+      }
       const after: Project =
         target === 'archive'
           ? { ...p, archivedAt: now, updatedAt: now, updatedBy: who.displayName }
@@ -1521,7 +1569,16 @@ async function revertBatch(store: Store, batchId: string, who: BotIdentity): Pro
       continue;
     }
 
-    // --- field diffs (unchanged behaviour) ---
+    // --- field diffs ---
+    // Row lock: an archived or Done row's fields are closed to a revert exactly
+    // as they are to a PATCH — including the revert of the very change that
+    // moved the card INTO Done. Reported per row in `blocked`, so the rest of
+    // a multi-row batch still reverts.
+    const lock = rowWriteGuard(p, labels, 'field');
+    if (!lock.ok && lock.status === 409) {
+      blocked.push({ projectId: p.id, action: 'update', reason: lock.code, detail: lock.error });
+      continue;
+    }
     const { patch, conflicts: c, skipped: s } = reverseFromActivity(entry, p, labels);
     if (c.length) conflicts.push({ projectId: p.id, fields: c });
     if (s.length) skipped.push({ projectId: p.id, fields: s });

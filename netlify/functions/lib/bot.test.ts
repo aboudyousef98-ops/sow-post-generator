@@ -1484,15 +1484,24 @@ describe('DELETE /projects/:id', () => {
     });
   });
 
-  it('a second DELETE is a 200 noop, not a double write', async () => {
+  // Was "a 200 noop" until the row lock (2026-12-09): an archived row is closed
+  // on every route, so the bare retry is told so. Still never a double write.
+  it('a second DELETE is 409 row_locked (rowState archived), not a double write', async () => {
     await seedBotProject('pb9');
     await del('/projects/pb9');
     const res = await del('/projects/pb9');
-    expect(res.status).toBe(200);
-    const json = await res.json();
-    expect(json.noop).toBe(true);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ code: 'row_locked', rowState: 'archived' });
     const board = await readBoard();
     expect(board.activity.filter((a) => a.action === 'archive')).toHaveLength(1);
+  });
+
+  it('a retried DELETE with the SAME Idempotency-Key is still answered from the key', async () => {
+    await seedBotProject('pb9k');
+    const first = await (await del('/projects/pb9k', BOT_TOKEN, { 'Idempotency-Key': 'del-pb9k' })).json();
+    const again = await del('/projects/pb9k', BOT_TOKEN, { 'Idempotency-Key': 'del-pb9k' });
+    expect(again.status).toBe(200);
+    expect(await again.json()).toEqual({ idempotent: true, batchId: first.batchId });
   });
 
   it('once a HUMAN restores it, the bot can no longer re-archive it', async () => {
@@ -2669,5 +2678,265 @@ describe('POST /projects — dryRun', () => {
     const rows = (await (await get('/board')).json()).projects;
     expect(rows.some((r: { name: string }) => r.name === 'Ghost Row')).toBe(false);
     expect((await (await get('/changes')).json()).changes).toEqual([]);
+  });
+});
+
+// ---- Row-state lock (2026-12-09) -------------------------------------------
+// One rule, lib/botBoard.rowWriteGuard: deleted → 404 everywhere; archived →
+// 409 row_locked for everything; Done → 409 row_locked for fields, DELETE and
+// revert, notes still allowed. No override flag exists.
+describe('row-state lock', () => {
+  const DONE = { id: 'st-done', columnKey: 'status', name: 'Completed', isDone: true };
+  const DESIGN = { id: 'st-design', columnKey: 'status', name: 'In Design' };
+
+  /** p1 plus one row in each closed state, each with a bot note on it. */
+  async function seedStates() {
+    const board = await readBoard();
+    board.labels.push(DONE, DESIGN);
+    board.projects.push(
+      { id: 'p-done', name: 'Finished Job', coordinator: '', statusId: 'st-done', updatedAt: NOW },
+      { id: 'p-arch', name: 'Filed Away', coordinator: '', statusId: 'st-design', archivedAt: NOW, updatedAt: NOW },
+      { id: 'p-arch-done', name: 'Filed And Finished', coordinator: '', statusId: 'st-done', archivedAt: NOW, updatedAt: NOW },
+      { id: 'p-gone', name: 'Deleted Forever', coordinator: '', statusId: 'st-design', deletedAt: NOW, updatedAt: NOW },
+    );
+    for (const id of ['p-done', 'p-arch', 'p-arch-done', 'p-gone']) {
+      board.updates.push({ id: `u-${id}`, projectId: id, text: 'Bot note', by: 'SOW Bot - Aboud', at: NOW, kind: 'note', updatedAt: NOW });
+    }
+    await store.setJSON('board', board);
+  }
+
+  const project = async (id: string) => (await readBoard()).projects.find((p) => p.id === id)!;
+  const expectLocked = async (res: Response, rowState: 'archived' | 'done') => {
+    expect(res.status).toBe(409);
+    const json = await res.json();
+    expect(json).toMatchObject({ code: 'row_locked', rowState });
+    expect(typeof json.error).toBe('string');
+  };
+  const expectGone = async (res: Response) => {
+    expect(res.status).toBe(404);
+    expect((await res.json()).code).toBe('not_found');
+  };
+
+  beforeEach(seedStates);
+
+  describe('a permanently-deleted row is 404 on every write route', () => {
+    it('PATCH (and its dryRun)', async () => {
+      await expectGone(await patch('/projects/p-gone', { coordinator: 'Omar Rajab' }));
+      await expectGone(await patch('/projects/p-gone', { coordinator: 'Omar Rajab', dryRun: true }));
+      expect((await project('p-gone')).coordinator).toBe('');
+    });
+
+    it('DELETE', async () => {
+      await expectGone(await del('/projects/p-gone'));
+    });
+
+    it('POST /updates — it used to accept a note nobody could ever see', async () => {
+      const before = (await readBoard()).updates.length;
+      await expectGone(await post('/projects/p-gone/updates', { text: 'hello?' }));
+      expect((await readBoard()).updates).toHaveLength(before);
+    });
+
+    it('PATCH /updates/:id (and its dryRun)', async () => {
+      await expectGone(await patch('/projects/p-gone/updates/u-p-gone', { text: 'edited' }));
+      await expectGone(await patch('/projects/p-gone/updates/u-p-gone', { text: 'edited', dryRun: true }));
+      expect((await readBoard()).updates.find((u) => u.id === 'u-p-gone')!.text).toBe('Bot note');
+    });
+
+    it('revert skips it — nothing is written to a tombstone', async () => {
+      const board = await readBoard();
+      board.activity.push({
+        id: 'act-gone', projectId: 'p-gone', actor: 'SOW Bot - Aboud', action: 'update',
+        changes: { coordinator: { old: 'Omar Rajab', new: '—' } }, batchId: 'batch-gone', source: 'api', at: NOW,
+      });
+      await store.setJSON('board', board);
+      const json = await (await post('/changes/batch-gone/revert', {})).json();
+      expect(json.reverted).toEqual([]);
+      expect((await project('p-gone')).coordinator).toBe('');
+    });
+  });
+
+  describe('an archived row is locked for everything', () => {
+    it('PATCH → 409 row_locked, nothing written, no activity', async () => {
+      await expectLocked(await patch('/projects/p-arch', { coordinator: 'Omar Rajab' }), 'archived');
+      expect((await project('p-arch')).coordinator).toBe('');
+      expect((await readBoard()).activity).toEqual([]);
+    });
+
+    it('PATCH dryRun reports the lock instead of a rehearsal that would then fail for real', async () => {
+      await expectLocked(await patch('/projects/p-arch', { coordinator: 'Omar Rajab', dryRun: true }), 'archived');
+    });
+
+    it('the lock is reported before body validation — a bad body on a closed row is still 409', async () => {
+      await expectLocked(await patch('/projects/p-arch', { status: 'No Such Status' }), 'archived');
+    });
+
+    it('there is no override: force / override keys change nothing', async () => {
+      await expectLocked(await patch('/projects/p-arch', { coordinator: 'Omar Rajab', force: true, override: true }), 'archived');
+    });
+
+    it('DELETE → 409 row_locked', async () => {
+      await expectLocked(await del('/projects/p-arch'), 'archived');
+    });
+
+    it('POST /updates → 409 row_locked, no note stored', async () => {
+      const before = (await readBoard()).updates.length;
+      await expectLocked(await post('/projects/p-arch/updates', { text: 'still writing' }), 'archived');
+      expect((await readBoard()).updates).toHaveLength(before);
+    });
+
+    it('PATCH /updates/:id → 409 row_locked (and for a dryRun)', async () => {
+      await expectLocked(await patch('/projects/p-arch/updates/u-p-arch', { text: 'edited' }), 'archived');
+      await expectLocked(await patch('/projects/p-arch/updates/u-p-arch', { text: 'edited', dryRun: true }), 'archived');
+      expect((await readBoard()).updates.find((u) => u.id === 'u-p-arch')!.text).toBe('Bot note');
+    });
+
+    it('archived wins over Done: an archived Done row refuses notes too', async () => {
+      await expectLocked(await post('/projects/p-arch-done/updates', { text: 'note' }), 'archived');
+      await expectLocked(await patch('/projects/p-arch-done', { coordinator: 'Omar Rajab' }), 'archived');
+    });
+
+    it('revert of a field change lists the row in `blocked` with reason row_locked', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        const { batchId } = await (await patch('/projects/p1', { coordinator: 'Omar Rajab' })).json();
+        tick(2);
+        const board = await readBoard();
+        board.projects.find((p) => p.id === 'p1')!.archivedAt = new Date().toISOString();
+        await store.setJSON('board', board);
+        tick(3);
+        const res = await post(`/changes/${batchId}/revert`, {});
+        expect(res.status).toBe(200);
+        const json = await res.json();
+        expect(json.reverted).toEqual([]);
+        expect(json.blocked).toEqual([{ projectId: 'p1', action: 'update', reason: 'row_locked', detail: expect.stringContaining('archived') }]);
+        expect(json.note).toContain('blocked');
+        expect((await project('p1')).coordinator).toBe('Omar Rajab');
+      });
+    });
+
+    it('the ONE way out stays open: reverting the bot\'s own archive still restores the row', async () => {
+      await onTicks(async (tick) => {
+        await seedBotProject('pl-restore');
+        tick(1);
+        const { batchId } = await (await del('/projects/pl-restore')).json();
+        tick(2);
+        const json = await (await post(`/changes/${batchId}/revert`, {})).json();
+        expect(json.reverted).toEqual(['pl-restore']);
+        expect(json.blocked).toEqual([]);
+        expect((await project('pl-restore')).archivedAt).toBeUndefined();
+      });
+    });
+  });
+
+  describe('a Done row is locked for fields, DELETE and revert — notes stay open', () => {
+    it('PATCH → 409 row_locked (rowState done), nothing written', async () => {
+      await expectLocked(await patch('/projects/p-done', { coordinator: 'Omar Rajab' }), 'done');
+      expect((await project('p-done')).coordinator).toBe('');
+    });
+
+    it('PATCH dryRun reports the lock', async () => {
+      await expectLocked(await patch('/projects/p-done', { coordinator: 'Omar Rajab', dryRun: true }), 'done');
+    });
+
+    it('a bot cannot reopen it either: a status PATCH on a Done row is refused', async () => {
+      await expectLocked(await patch('/projects/p-done', { status: 'In Design' }), 'done');
+      expect((await project('p-done')).statusId).toBe('st-done');
+    });
+
+    it('DELETE → 409 row_locked, even for a row the bot created itself', async () => {
+      await seedBotProject('pl-own-done', { project: { statusId: 'st-done' } });
+      await expectLocked(await del('/projects/pl-own-done'), 'done');
+      expect((await project('pl-own-done')).archivedAt).toBeUndefined();
+    });
+
+    it('POST /updates is ALLOWED on Done', async () => {
+      const res = await post('/projects/p-done/updates', { text: 'Install photos received.' });
+      expect(res.status).toBe(201);
+      expect((await readBoard()).updates.some((u) => u.projectId === 'p-done' && u.text === 'Install photos received.')).toBe(true);
+    });
+
+    it('PATCH /updates/:id is ALLOWED on Done', async () => {
+      const res = await patch('/projects/p-done/updates/u-p-done', { text: 'Corrected note' });
+      expect(res.status).toBe(200);
+      expect((await readBoard()).updates.find((u) => u.id === 'u-p-done')!.text).toBe('Corrected note');
+    });
+
+    it('moving a card INTO Done is allowed — the check is on the pre-write state; the NEXT write is refused', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        const into = await patch('/projects/p1', { status: 'Completed' });
+        expect(into.status).toBe(200);
+        expect((await project('p1')).statusId).toBe('st-done');
+        tick(2);
+        await expectLocked(await patch('/projects/p1', { coordinator: 'Omar Rajab' }), 'done');
+      });
+    });
+
+    it('a dryRun of the move into Done succeeds too — it rehearses the same rule', async () => {
+      const res = await patch('/projects/p1', { status: 'Completed', dryRun: true });
+      expect(res.status).toBe(200);
+      expect((await res.json()).dryRun).toBe(true);
+      expect((await project('p1')).statusId).toBeNull();
+    });
+
+    it('revert of a field change on a row that is now Done is `blocked` row_locked — including the move into Done itself', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        const { batchId } = await (await patch('/projects/p1', { status: 'Completed' })).json();
+        tick(2);
+        const json = await (await post(`/changes/${batchId}/revert`, {})).json();
+        expect(json.reverted).toEqual([]);
+        expect(json.blocked).toEqual([{ projectId: 'p1', action: 'update', reason: 'row_locked', detail: expect.stringContaining('Done') }]);
+        expect((await project('p1')).statusId).toBe('st-done');
+      });
+    });
+
+    it('revert of a bot `create` on a row that is now Done is blocked — it is DELETE by another name', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        const { project: made, batchId } = await (await post('/projects', { name: 'Created Then Finished', status: 'Completed' })).json();
+        tick(2);
+        const json = await (await post(`/changes/${batchId}/revert`, {})).json();
+        expect(json.reverted).toEqual([]);
+        expect(json.blocked).toEqual([{ projectId: made.id, action: 'create', reason: 'row_locked', detail: expect.stringContaining('Done') }]);
+        expect((await project(made.id)).archivedAt).toBeUndefined();
+      });
+    });
+
+    it('a mixed batch reverts the open rows and blocks only the locked one', async () => {
+      await onTicks(async (tick) => {
+        const board = await readBoard();
+        board.projects.push({ id: 'p-open', name: 'Open Job', coordinator: 'Omar Rajab', statusId: 'st-design', updatedAt: NOW });
+        board.projects.find((p) => p.id === 'p-done')!.coordinator = 'Omar Rajab';
+        for (const id of ['p-open', 'p-done']) {
+          board.activity.push({
+            id: `act-mix-${id}`, projectId: id, actor: 'SOW Bot - Aboud', action: 'update',
+            changes: { coordinator: { old: '—', new: 'Omar Rajab' } }, batchId: 'batch-mix', source: 'api', at: NOW,
+          });
+        }
+        await store.setJSON('board', board);
+        tick(5);
+        const json = await (await post('/changes/batch-mix/revert', {})).json();
+        expect(json.reverted).toEqual(['p-open']);
+        expect(json.blocked).toEqual([{ projectId: 'p-done', action: 'update', reason: 'row_locked', detail: expect.any(String) }]);
+        expect((await project('p-open')).coordinator).toBe('');
+        expect((await project('p-done')).coordinator).toBe('Omar Rajab');
+      });
+    });
+  });
+
+  it('an open row is untouched by any of this', async () => {
+    expect((await patch('/projects/p1', { coordinator: 'Omar Rajab' })).status).toBe(200);
+    expect((await post('/projects/p1/updates', { text: 'note' })).status).toBe(201);
+  });
+
+  it('409 has two codes now: a duplicate create is still `conflict`, a closed row is `row_locked`', async () => {
+    const dup = await post('/projects', { name: 'Finished Job' });
+    expect(dup.status).toBe(409);
+    const dupJson = await dup.json();
+    expect(dupJson.code).toBe('conflict');
+    expect(Array.isArray(dupJson.duplicates)).toBe(true);
+    const locked = await patch('/projects/p-done', { coordinator: 'Omar Rajab' });
+    expect((await locked.json()).code).toBe('row_locked');
   });
 });

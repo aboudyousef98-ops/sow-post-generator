@@ -619,6 +619,66 @@ export function findSimilar(projects: Project[], name: string, threshold = DUPLI
 // default. For a destructive operation that is the right direction to fail,
 // and a human can always archive the row in the browser.
 
+// ---- row-state guard: what a bot may still write to (2026-12-09) -----------
+//
+// ONE rule for every write route in bot.mts, decided on the row as it is
+// BEFORE the write:
+//
+//   permanently deleted (`deletedAt`)  → gone. 404 on every route.
+//   archived (`archivedAt`)            → locked for everything: fields, DELETE,
+//                                        revert, and notes.
+//   Done (status label has isDone)     → locked for fields, DELETE and revert.
+//                                        Notes are still allowed — the thread
+//                                        on a finished job stays open.
+//
+// There is NO override flag (Aboud, 2026-12-09): a bot that needs to write to
+// a closed row asks a human to reopen it. Because the check is on the
+// pre-write state, moving a card INTO Done is an ordinary allowed write; it is
+// the NEXT field write that is refused.
+//
+// Why it exists: the bot patches by project id from its own cache, so a row a
+// human archived or completed in the meantime kept being silently rewritten —
+// statuses flipped on finished jobs, archived rows quietly collecting edits
+// nobody could see.
+
+/** `field` = PATCH /projects/:id, DELETE, revert. `note` = POST/PATCH updates. */
+export type RowWriteKind = 'field' | 'note';
+
+/** Which lock applies — returned to the client as `rowState`. */
+export type RowLockState = 'archived' | 'done';
+
+export type RowWriteVerdict =
+  | { ok: true }
+  | { ok: false; status: 404; error: string }
+  | { ok: false; status: 409; code: 'row_locked'; rowState: RowLockState; error: string };
+
+/** The stable `code` on the 409 — clients branch on this, never on the text. */
+export const ROW_LOCKED = 'row_locked';
+
+export function rowWriteGuard(project: Project | undefined, labels: Label[], kind: RowWriteKind): RowWriteVerdict {
+  if (!project || project.deletedAt) return { ok: false, status: 404, error: 'no such project' };
+  // Archived is checked first: an archived Done row is locked for notes too.
+  if (project.archivedAt) {
+    return {
+      ok: false,
+      status: 409,
+      code: ROW_LOCKED,
+      rowState: 'archived',
+      error: 'this project is archived — it is read-only through the API until someone restores it on the board',
+    };
+  }
+  if (kind === 'field' && isDone(labelById(labels, project.statusId))) {
+    return {
+      ok: false,
+      status: 409,
+      code: ROW_LOCKED,
+      rowState: 'done',
+      error: 'this project is Done — its fields are read-only through the API (notes can still be posted); ask a coordinator to reopen it on the board',
+    };
+  }
+  return { ok: true };
+}
+
 /** The `updates` thread rows this check reads — only the fields it needs. */
 export interface UpdateLike {
   projectId?: string;

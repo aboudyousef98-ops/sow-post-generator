@@ -120,11 +120,44 @@ const html = `<!DOCTYPE html>
     <tr><td>401</td><td><code>unauthorized</code></td><td>Token missing, unknown, or revoked &mdash; stop the run and report it, don't retry</td></tr>
     <tr><td>403</td><td><code>forbidden</code></td><td>Not your update, a column you don't have edit rights on, or a project that isn't yours to remove &mdash; that last case also carries a <code>reason</code> (see <a href="#delete-project">DELETE /projects/:id</a>)</td></tr>
     <tr><td>404</td><td><code>not_found</code></td><td>No such project/update/endpoint, or it's soft-deleted &mdash; skip that item and report it</td></tr>
-    <tr><td>409</td><td><code>conflict</code></td><td>Possible duplicate project name</td></tr>
+    <tr><td>409</td><td><code>conflict</code></td><td>Possible duplicate project name on <a href="#post-projects">create</a> &mdash; the body also carries <code>duplicates[]</code></td></tr>
+    <tr><td>409</td><td><code>row_locked</code></td><td>The project is archived or Done and closed to this write &mdash; the body also carries <code>rowState</code>. See <a href="#row-lock">Closed rows</a></td></tr>
     <tr><td>413</td><td><code>payload_too_large</code></td><td>Request body over the size cap</td></tr>
     <tr><td>500</td><td><code>internal_error</code></td><td>Unexpected server error</td></tr>
     <tr><td>503</td><td><code>unavailable</code></td><td>Write conflict on the underlying store &mdash; safe to retry</td></tr>
   </table>
+  <p>
+    <strong><code>409</code> now has two codes &mdash; branch on <code>code</code>, never on the status alone.</strong>
+    <code>conflict</code> means "this name looks like an existing project" and can be answered with
+    <code>force: true</code>. <code>row_locked</code> means "this row is closed" and has
+    <strong>no override</strong>: do not retry it, skip the row and report it.
+  </p>
+
+  <h3 id="row-lock">Closed rows &mdash; <code>409 row_locked</code></h3>
+  <p>
+    Every write route checks the state of the project <strong>as it is before your write</strong>:
+  </p>
+  <table>
+    <tr><th>Row state</th><th><a href="#patch-project">PATCH</a> fields</th><th><a href="#delete-project">DELETE</a></th><th><a href="#post-revert">Revert</a></th><th>Notes (<a href="#post-update">post</a> / <a href="#patch-update">edit</a>)</th></tr>
+    <tr><td>Open</td><td>allowed</td><td>allowed</td><td>allowed</td><td>allowed</td></tr>
+    <tr><td><strong>Done</strong> (its status is a Done status, e.g. Completed)</td><td><code>409 row_locked</code></td><td><code>409 row_locked</code></td><td>listed in <code>blocked</code></td><td><strong>allowed</strong></td></tr>
+    <tr><td><strong>Archived</strong></td><td><code>409 row_locked</code></td><td><code>409 row_locked</code></td><td>listed in <code>blocked</code></td><td><code>409 row_locked</code></td></tr>
+    <tr><td>Permanently deleted</td><td><code>404</code></td><td><code>404</code></td><td>skipped</td><td><code>404</code></td></tr>
+  </table>
+  <pre><code>{
+  "error": "this project is Done — its fields are read-only through the API (notes can still be posted); ask a coordinator to reopen it on the board",
+  "code": "row_locked",
+  "rowState": "done"
+}</code></pre>
+  <ul>
+    <li><code>rowState</code> is <code>"done"</code> or <code>"archived"</code>. An archived row that is also Done reports <code>"archived"</code>.</li>
+    <li><strong>There is no override.</strong> No <code>force</code>, no flag, no admin token gets past it. If a closed row really needs a change, a person reopens or restores it on the board first.</li>
+    <li><strong>Moving a project INTO Done is an ordinary write</strong> &mdash; the check is on the state before the write. The <em>next</em> field write to that row is refused, and so is reverting the move: a bot cannot reopen a Done row, in either direction.</li>
+    <li><strong><code>dryRun: true</code> reports the lock</strong> with the same <code>409</code>, so a rehearsal never passes on a row the real call would refuse.</li>
+    <li>The lock is checked <strong>before body validation</strong>: on a closed row you get <code>409 row_locked</code> even if the body is also invalid.</li>
+    <li>One exception on revert: reverting <strong>your own archive</strong> (a <code>DELETE</code> you made) still restores the row &mdash; that is the way back out of the archive, not a write to an archived row.</li>
+  </ul>
+
   <p>
     <strong>Rate limits:</strong> none today. If limits are ever added, a throttled request gets
     <code>429</code> with a <code>Retry-After</code> header &mdash; back off and retry after that many
@@ -441,9 +474,15 @@ const html = `<!DOCTYPE html>
     <h3>Response — 409 (fuzzy duplicate)</h3>
     <p>Returned when the name resembles an existing project, unless <code>force: true</code> is sent.</p>
     <pre><code>{
-  "error": "duplicate",
+  "error": "possible duplicate",
+  "code": "conflict",
   "duplicates": [ { "id": "p_120", "name": "123 Main Street", "score": 0.92 } ]
 }</code></pre>
+    <p class="muted">
+      This is the <strong>only</strong> <code>409</code> with <code>code: "conflict"</code>. A
+      <code>409</code> with <code>code: "row_locked"</code> is a different thing entirely &mdash; see
+      <a href="#row-lock">Closed rows</a>.
+    </p>
     <h3><code>dryRun: true</code> &mdash; rehearse a create without writing</h3>
     <p>
       The same rehearsal <a href="#patch-project">PATCH /projects/:id</a> has, on the route where a
@@ -621,6 +660,12 @@ const html = `<!DOCTYPE html>
   <div class="ep">
     <p><span class="method m-patch">PATCH</span><span class="path">/api/bot/v1/projects/:id</span></p>
     <p>Updates fields on a project. <code>status</code>, <code>phase</code> and <code>preDesignStatus</code> are given <strong>by name</strong>. Permission-checked for members (admins always pass).</p>
+    <p>
+      <strong>An archived or Done project answers <code>409 row_locked</code></strong>, for a
+      <code>dryRun</code> too, and a permanently-deleted one answers <code>404</code> &mdash; see
+      <a href="#row-lock">Closed rows</a>. Setting <code>status</code> to a Done status on an open
+      row is allowed; after that the row is closed to further field writes.
+    </p>
     <h3>Body</h3>
     <table>
       <tr><th>Field</th><th>Notes</th></tr>
@@ -795,16 +840,20 @@ const html = `<!DOCTYPE html>
       Keep that <code>batchId</code> if you might need to put the row back &mdash; it is the handle
       <a href="#post-revert">revert</a> takes, and the archive also shows up in
       <a href="#get-changes">GET /changes</a> as an <code>archive</code> entry under it.
-      Calling <code>DELETE</code> again on an already-archived row answers
-      <code>200</code> with <code>"noop": true</code>, so a retry is safe even without an
-      <code>Idempotency-Key</code>.
+      <strong>Changed 2026-12-09:</strong> calling <code>DELETE</code> again on an already-archived
+      row now answers <code>409 row_locked</code> with <code>"rowState": "archived"</code> (it used
+      to be <code>200</code> with <code>"noop": true</code>). Treat that as "already filed away".
+      A retry that re-sends the same <code>Idempotency-Key</code> is still answered
+      <code>200 {"idempotent": true, "batchId": ...}</code>, so send the key if you retry.
+      A <strong>Done</strong> project cannot be removed either &mdash; same <code>409</code>, with
+      <code>"rowState": "done"</code>. See <a href="#row-lock">Closed rows</a>.
     </p>
     <p class="muted">
       A successful archive also emits the outgoing <code>project.archived</code> webhook
       &mdash; <code>{ project: { id, name, status }, archivedAt, actor }</code> &mdash; if that
       event is enabled in <strong>Admin &rarr; Settings</strong>. Reverting a <code>create</code>
       emits the same event, because the row disappears the same way. Nothing is emitted for a
-      <code>403</code>, a <code>404</code>, or a <code>noop</code> retry. There is no
+      <code>403</code>, a <code>404</code>, or a <code>409</code>. There is no
       <code>project.restored</code>: a restored row simply reappears in
       <a href="#get-board">GET /board</a>.
     </p>
@@ -832,6 +881,11 @@ const html = `<!DOCTYPE html>
   <div class="ep">
     <p><span class="method m-post">POST</span><span class="path">/api/bot/v1/projects/:id/updates</span></p>
     <p>Appends a free-text update to a project. The author is the token's user, set server-side.</p>
+    <p>
+      Notes are <strong>allowed on a Done project</strong>. An <strong>archived</strong> project
+      answers <code>409 row_locked</code> and a permanently-deleted one <code>404</code> &mdash; see
+      <a href="#row-lock">Closed rows</a>.
+    </p>
     <h3>Body</h3>
     <table>
       <tr><th>Field</th><th>Notes</th></tr>
@@ -865,6 +919,11 @@ const html = `<!DOCTYPE html>
   <h2 id="patch-update">Edit an update</h2>
   <div class="ep">
     <p><span class="method m-patch">PATCH</span><span class="path">/api/bot/v1/projects/:id/updates/:updateId</span></p>
+    <p>
+      Same row rule as posting: fine on a <strong>Done</strong> project, <code>409 row_locked</code>
+      on an <strong>archived</strong> one, <code>404</code> once the project is permanently deleted
+      (for a <code>dryRun</code> too) &mdash; see <a href="#row-lock">Closed rows</a>.
+    </p>
     <p>
       Edits an update <strong>you posted</strong>. Only the update's own
       author (the token's user) may edit it &mdash; anyone else's update returns
@@ -1128,7 +1187,7 @@ const html = `<!DOCTYPE html>
       <tr><td><code>reverted</code></td><td>Project ids actually changed</td></tr>
       <tr><td><code>conflicts</code></td><td>Skipped because the value moved on since. For a lifecycle revert the field is <code>archivedAt</code> &mdash; e.g. the row is already archived, so there is nothing to do</td></tr>
       <tr><td><code>skipped</code></td><td>Fields whose logged change <strong>cannot be turned back into a value</strong>, because the log stores a human-readable summary rather than the stored value. Today that is <code>sfNotes</code> (the section NAMES, not the note bodies &mdash; re-run the Salesforce <code>.xlsx</code> import to undo a notes mistake) and <code>flagReasons</code> (the LABELS, not the ids &mdash; set the reasons back explicitly, see <a href="#svt">SVT &amp; flag reasons</a>). Either way the field is left exactly as it is, and every other field in the same batch still reverts normally</td></tr>
-      <tr><td><code>blocked</code></td><td>Refused outright, with the same <code>reason</code> vocabulary as <a href="#delete-project">DELETE</a>, plus <code>not_own_action</code> for a lifecycle entry that was not yours</td></tr>
+      <tr><td><code>blocked</code></td><td>Refused outright, with the same <code>reason</code> vocabulary as <a href="#delete-project">DELETE</a>, plus <code>not_own_action</code> for a lifecycle entry that was not yours, and <code>row_locked</code> for a project that is now archived or Done (see <a href="#row-lock">Closed rows</a>) &mdash; the other rows in the same batch still revert</td></tr>
     </table>
     <p class="muted">
       When nothing could be reverted the call still answers <code>200</code>, with an empty
