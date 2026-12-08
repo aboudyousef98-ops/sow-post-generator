@@ -39,7 +39,7 @@ import MobileApp from './mobile/MobileApp';
 import { useIsMobile } from './mobile/useIsMobile';
 import { titleCaseName } from './lib/nameCase';
 import { blankRecord, hasContent } from './lib/record';
-import { canSeeExtraWork } from './lib/teamPerms';
+import { canSeeExtraWork, teamOf } from './lib/teamPerms';
 import {
   clearLiveDraft,
   loadAhjs,
@@ -856,7 +856,10 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
               // SOW-team only (Aboud 2026-12-07/08 — lib/teamPerms.canSeeExtraWork):
               // SVT/designer/lead don't see it, even as admin.
               ...(canSeeExtraWork(session) ? [['extrawork', 'Extra Work'] as [MainTab, string]] : []),
-              ['guide', 'SVT Guide'],
+              // SVT onboarding only (Aboud 2026-12-08: "i dont want this" on
+              // seeing the tab as SOW/admin) — the guide exists for the people
+              // being onboarded, nobody else gets a nav slot for it.
+              ...(session && teamOf(session) === 'svt' ? [['guide', 'SVT Guide'] as [MainTab, string]] : []),
               // Admin is visible to admins (and to the gateless test render).
               ...(!session || session.role === 'admin' ? [['admin', 'Admin'] as [MainTab, string]] : []),
             ] as [MainTab, string][]
@@ -1055,9 +1058,10 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
             lockedAuthor={session?.displayName}
           />
         )}
-        {/* SVT Guide — static reference, no store, visible to every signed-in
-            session (Aboud 2026-12-08, Stage D). */}
-        {tab === 'guide' && <SvtGuideTab />}
+        {/* SVT Guide — static reference, no store. SVT-team sessions only
+            (Aboud 2026-12-08: not a tab for SOW/admin) — double guard like
+            Insights/Extra Work so it can't render for anyone else. */}
+        {tab === 'guide' && session && teamOf(session) === 'svt' && <SvtGuideTab />}
         {(['ahj', 'utility', 'funding'] as const).includes(tab as 'ahj' | 'utility' | 'funding') && (
           <AhjTab
             // Keyed so switching kind remounts with clean local state rather

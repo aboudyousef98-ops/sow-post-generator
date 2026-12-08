@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-// Stage D of the SVT/Pre-Design collab: SVT Guide is a static onboarding page,
-// visible to every signed-in session (SVT reads it to learn the workflow, SOW
-// reads it to know what SVT can and can't do) — not gated to admin or team.
+// SVT Guide is a static onboarding page for SVT TEAM SESSIONS ONLY.
+// It shipped visible-to-everyone in Stage D; Aboud rejected the tab on sight
+// as SOW/admin (2026-12-08: "i dont want this") — the guide exists for the
+// people being onboarded, nobody else gets a nav slot for it.
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -16,6 +17,7 @@ const SVT_MEMBER: Session = {
   role: 'member',
   team: 'svt',
 };
+const SVT_ADMIN: Session = { ...SVT_MEMBER, username: 'svtadmin', role: 'admin' };
 
 describe('SVT Guide tab', () => {
   beforeEach(() => {
@@ -36,30 +38,35 @@ describe('SVT Guide tab', () => {
     vi.unstubAllGlobals();
   });
 
-  it('shows the SVT Guide main tab to an admin session', () => {
+  it('hides the SVT Guide tab from an admin session (team sow)', () => {
     render(<App session={ADMIN} />);
-    expect(screen.getByRole('button', { name: 'SVT Guide' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'SVT Guide' })).toBeNull();
   });
 
-  it('shows the SVT Guide main tab to a plain SOW member (not admin, not SVT)', () => {
+  it('hides the SVT Guide tab from a plain SOW member', () => {
     render(<App session={SOW_MEMBER} />);
-    expect(screen.getByRole('button', { name: 'SVT Guide' })).toBeTruthy();
-    // Members never see Admin, confirming this tab is not riding that gate.
-    expect(screen.queryByRole('button', { name: 'Admin' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'SVT Guide' })).toBeNull();
   });
 
-  it('shows the SVT Guide main tab to an SVT team member', () => {
+  it('shows the SVT Guide tab to an SVT team member', () => {
     render(<App session={SVT_MEMBER} />);
     expect(screen.getByRole('button', { name: 'SVT Guide' })).toBeTruthy();
   });
 
-  it('shows the SVT Guide main tab in the gateless test render (no session)', () => {
-    render(<App />);
+  it('shows the SVT Guide tab to an SVT admin (team gates, role does not)', () => {
+    render(<App session={SVT_ADMIN} />);
     expect(screen.getByRole('button', { name: 'SVT Guide' })).toBeTruthy();
+    // Role still grants Admin — only the guide rides the team gate.
+    expect(screen.getByRole('button', { name: 'Admin' })).toBeTruthy();
   });
 
-  it('opens on click and renders the guide content, with no sub strip', () => {
-    render(<App session={SOW_MEMBER} />);
+  it('hides the SVT Guide tab in the gateless test render (no session)', () => {
+    render(<App />);
+    expect(screen.queryByRole('button', { name: 'SVT Guide' })).toBeNull();
+  });
+
+  it('opens on click for an SVT session and renders the guide, with no sub strip', () => {
+    render(<App session={SVT_MEMBER} />);
     fireEvent.click(screen.getByRole('button', { name: 'SVT Guide' }));
 
     expect(screen.getByRole('button', { name: 'SVT Guide' }).className).toContain('active');
