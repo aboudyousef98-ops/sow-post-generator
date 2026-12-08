@@ -108,7 +108,27 @@ const html = `<!DOCTYPE html>
     On write requests (<code>POST</code> / <code>PATCH</code> / <code>DELETE</code>) you may send an optional
     <code>Idempotency-Key</code> header. Retrying a write with the same key will not create
     a duplicate — handlers are idempotent, which matters because clients and webhooks retry.
+    See <a href="#idempotency">Idempotency keys</a> for the exact rules.
   </p>
+
+  <h3 id="idempotency">Idempotency keys</h3>
+  <p>
+    Honoured on <strong>five</strong> routes: <a href="#post-projects">POST /projects</a>,
+    <a href="#patch-project">PATCH /projects/:id</a>, <a href="#delete-project">DELETE /projects/:id</a>,
+    and &mdash; new 2026-12-09 &mdash; <a href="#post-update">POST /projects/:id/updates</a> and
+    <a href="#patch-update">PATCH /projects/:id/updates/:updateId</a>. (Revert takes no key: a second
+    revert of the same batch already reports <code>conflicts</code> instead of writing twice.)
+  </p>
+  <ul>
+    <li><strong>A key is remembered for 24 hours, together with what it was used for:</strong> the method, the path and a hash of the JSON body (key order and whitespace do not matter).</li>
+    <li><strong>Same key, same request</strong> &rarr; <code>200</code> with <code>"idempotent": true</code> and the original result, and nothing is written again. Project routes return the original <code>batchId</code>; note routes return the <code>update</code> (on <code>POST</code>, the note the first call created; on <code>PATCH</code>, the note as it is now).</li>
+    <li><strong>Same key, different request</strong> (another route, another project or update, or a different body) &rarr; <code>422</code> with <code>code: "idempotency_key_reused"</code>, and nothing is written. <strong>Changed 2026-12-09:</strong> this used to answer <code>200 {"idempotent": true}</code> and silently skip the new write. Use a new key for every new request &mdash; e.g. include the project id, the date and what you are doing.</li>
+    <li>A replay is answered <strong>before</strong> any other check, so a retry of a write that did land says so even if the project has been archived since.</li>
+    <li>A request that failed (<code>4xx</code>/<code>503</code>), a <code>noop</code>, and a <code>dryRun</code> do <strong>not</strong> consume the key.</li>
+    <li>Two copies of the same keyed <code>POST</code> arriving at the same moment still create <strong>one</strong> project or note, not two.</li>
+    <li>Keys recorded before 2026-12-09 have no request attached; for the 24 hours they have left they behave as before (project routes replay by key alone).</li>
+  </ul>
+  <pre><code>{ "error": "this Idempotency-Key was already used for a different request ...", "code": "idempotency_key_reused" }</code></pre>
 
   <h2 id="errors">Errors, rate limits &amp; versioning</h2>
   <p>Every 4xx/5xx response has the same shape:</p>
@@ -123,6 +143,7 @@ const html = `<!DOCTYPE html>
     <tr><td>409</td><td><code>conflict</code></td><td>Possible duplicate project name on <a href="#post-projects">create</a> &mdash; the body also carries <code>duplicates[]</code></td></tr>
     <tr><td>409</td><td><code>row_locked</code></td><td>The project is archived or Done and closed to this write &mdash; the body also carries <code>rowState</code>. See <a href="#row-lock">Closed rows</a></td></tr>
     <tr><td>413</td><td><code>payload_too_large</code></td><td>Request body over the size cap</td></tr>
+    <tr><td>422</td><td><code>idempotency_key_reused</code></td><td>The <code>Idempotency-Key</code> was already used for a different request in the last 24 hours &mdash; nothing was written; send a new key. See <a href="#idempotency">Idempotency keys</a></td></tr>
     <tr><td>500</td><td><code>internal_error</code></td><td>Unexpected server error</td></tr>
     <tr><td>503</td><td><code>unavailable</code></td><td>Write conflict on the underlying store &mdash; safe to retry</td></tr>
   </table>
@@ -911,6 +932,12 @@ const html = `<!DOCTYPE html>
       answers <code>409 row_locked</code> and a permanently-deleted one <code>404</code> &mdash; see
       <a href="#row-lock">Closed rows</a>.
     </p>
+    <p>
+      <strong>Send an <code>Idempotency-Key</code></strong> (honoured from 2026-12-09). Without one,
+      a retry after a timeout posts the note twice. With one, the retry answers
+      <code>200 {"idempotent": true, "update": {...}}</code> &mdash; the note the first call
+      created &mdash; instead of <code>201</code>. See <a href="#idempotency">Idempotency keys</a>.
+    </p>
     <h3>Body</h3>
     <table>
       <tr><th>Field</th><th>Notes</th></tr>
@@ -948,6 +975,11 @@ const html = `<!DOCTYPE html>
       Same row rule as posting: fine on a <strong>Done</strong> project, <code>409 row_locked</code>
       on an <strong>archived</strong> one, <code>404</code> once the project is permanently deleted
       (for a <code>dryRun</code> too) &mdash; see <a href="#row-lock">Closed rows</a>.
+    </p>
+    <p>
+      An <code>Idempotency-Key</code> is honoured (from 2026-12-09): a replay answers
+      <code>200 {"idempotent": true, "update": {...}}</code> with the note as it is now, and logs no
+      second edit. See <a href="#idempotency">Idempotency keys</a>.
     </p>
     <p>
       Edits an update <strong>you posted</strong>. Only the update's own

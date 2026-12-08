@@ -11,6 +11,7 @@
 // (lib/boardMerge) — no storage rewrite. Bulk/write calls return a `batchId`;
 // POST /changes/:batchId/revert reverses it, conflict-safe.
 
+import { createHash } from 'node:crypto';
 import { jsonResponse, readJsonBody } from './lib/guard';
 import { type BoardBlob, mergeBoard } from './lib/boardMerge';
 import { getSowpostStore, getSowpostStoreStrong } from './lib/store';
@@ -83,6 +84,7 @@ const STATUS_CODE: Record<number, string> = {
   404: 'not_found',
   409: 'conflict',
   413: 'payload_too_large',
+  422: 'unprocessable',
   500: 'internal_error',
   503: 'unavailable',
 };
@@ -190,28 +192,115 @@ const FIELD_COLUMN: Record<string, string> = {
 
 // ---- idempotency (retry-safe writes) ----------------------------------------
 
+//
+// An `Idempotency-Key` is remembered for 24 hours together with WHAT it was
+// used for (2026-12-09): the method + path, and a hash of the body. Replaying
+// the same key on the same request returns the original result. The same key
+// on a DIFFERENT route or with a DIFFERENT body is a caller bug — until now it
+// was answered `200 {idempotent:true}` and the new write was silently skipped;
+// it is now `422 idempotency_key_reused`.
+//
+// Entries written before that date carry no scope. They are LEGACY and keep
+// the old behaviour for the 24 hours they have left: on the three project
+// routes a legacy hit still replays by key alone; on the two note routes,
+// which ignored keys entirely until now, a legacy hit is ignored.
+
 interface IdemEntry {
   key: string;
-  batchId: string;
+  /** Project routes — the batch the original write was logged under. */
+  batchId?: string;
+  /** Note routes — the update the original call created or edited. */
+  updateId?: string;
   at: string;
+  /** `METHOD /path`. Absent on a legacy entry. */
+  scope?: string;
+  /** sha256 of the canonical JSON body. Absent on a legacy entry. */
+  bodyHash?: string;
 }
 const IDEM_TTL_MS = 24 * 60 * 60 * 1000;
+export const IDEMPOTENCY_KEY_REUSED = 'idempotency_key_reused';
 
-async function idempotentBatch(store: Store, key: string | null): Promise<string | null> {
-  if (!key) return null;
-  const list = ((await store.get('idempotency', { type: 'json' })) as IdemEntry[] | null) ?? [];
-  const hit = list.find((e) => e.key === key);
-  return hit?.batchId ?? null;
+/** One keyed request: the key plus everything it is scoped to. */
+interface IdemRequest {
+  key: string;
+  scope: string;
+  bodyHash: string;
 }
 
-async function recordIdempotency(store: Store, key: string | null, batchId: string, nowMs: number): Promise<void> {
-  if (!key) return;
+/** JSON with object keys sorted, so `{a,b}` and `{b,a}` hash the same. */
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const o = value as Record<string, unknown>;
+    return `{${Object.keys(o)
+      .filter((k) => o[k] !== undefined)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canonicalJson(o[k])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value ?? null);
+}
+
+const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
+
+/** The keyed-request descriptor, or null when no `Idempotency-Key` was sent. */
+function idemRequest(req: Request, body: unknown): IdemRequest | null {
+  const key = req.headers.get('idempotency-key')?.trim();
+  if (!key) return null;
+  const path = new URL(req.url).pathname.replace(/\/$/, '');
+  return { key, scope: `${req.method.toUpperCase()} ${path}`, bodyHash: sha256(canonicalJson(body)) };
+}
+
+/**
+ * A stable id derived from a keyed request, so two COPIES of it racing each
+ * other (both pass the lookup below before either records) write the SAME row
+ * and merge into one instead of creating two. Used for the two routes that
+ * create something. The UTC date is mixed in so this never stretches the
+ * 24-hour contract: the same key + body tomorrow, after the entry has expired,
+ * is a new request with new ids.
+ */
+function idemId(r: IdemRequest, part: string, day: string): string {
+  const h = sha256(`${r.key}\n${r.scope}\n${r.bodyHash}\n${day}\n${part}`);
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
+}
+
+type IdemLookup = { kind: 'new' } | { kind: 'replay'; entry: IdemEntry } | { kind: 'reused' };
+
+/**
+ * `notes: true` = the two note routes, where a LEGACY (unscoped) entry is
+ * ignored because those routes never honoured keys before.
+ */
+async function idempotencyLookup(store: Store, r: IdemRequest | null, opts: { notes?: boolean } = {}): Promise<IdemLookup> {
+  if (!r) return { kind: 'new' };
+  const list = ((await store.get('idempotency', { type: 'json' })) as IdemEntry[] | null) ?? [];
+  const nowMs = Date.now();
+  const hit = list.find((e) => e.key === r.key && nowMs - Date.parse(e.at) < IDEM_TTL_MS);
+  if (!hit) return { kind: 'new' };
+  if (!hit.scope || !hit.bodyHash) return opts.notes ? { kind: 'new' } : { kind: 'replay', entry: hit };
+  return hit.scope === r.scope && hit.bodyHash === r.bodyHash ? { kind: 'replay', entry: hit } : { kind: 'reused' };
+}
+
+function idempotencyKeyReused(): Response {
+  return err(
+    422,
+    'this Idempotency-Key was already used for a different request (another route, or a different body) in the last 24 hours — use a new key for a new request',
+    IDEMPOTENCY_KEY_REUSED,
+  );
+}
+
+async function recordIdempotency(
+  store: Store,
+  r: IdemRequest | null,
+  result: { batchId?: string; updateId?: string },
+  nowMs: number,
+): Promise<void> {
+  if (!r) return;
   for (let attempt = 0; attempt < 5; attempt++) {
     const existing = (await store.getWithMetadata('idempotency', { type: 'json' })) as
       | { data: IdemEntry[] | null; etag?: string }
       | null;
-    const kept = (existing?.data ?? []).filter((e) => nowMs - Date.parse(e.at) < IDEM_TTL_MS && e.key !== key);
-    const next = [...kept, { key, batchId, at: new Date(nowMs).toISOString() }];
+    const kept = (existing?.data ?? []).filter((e) => nowMs - Date.parse(e.at) < IDEM_TTL_MS && e.key !== r.key);
+    const next: IdemEntry[] = [...kept, { key: r.key, ...result, at: new Date(nowMs).toISOString(), scope: r.scope, bodyHash: r.bodyHash }];
     const cond = existing ? (existing.etag ? { onlyIfMatch: existing.etag } : {}) : { onlyIfNew: true };
     const res = await store.setJSON('idempotency', next, cond);
     if (res.modified || (existing && !existing.etag)) return;
@@ -624,16 +713,29 @@ async function createProject(store: Store, req: Request, who: BotIdentity, roste
   }
   const dryRun = body.dryRun === true;
 
-  const idemKey = req.headers.get('idempotency-key');
   // A dry run neither consumes nor records an Idempotency-Key — it did not
   // write, so the key must still be spendable on the real call afterwards.
-  const prior = dryRun ? null : await idempotentBatch(store, idemKey);
-  if (prior) return jsonResponse(200, { idempotent: true, batchId: prior }, undefined);
+  const idem = dryRun ? null : idemRequest(req, body);
+  const prior = await idempotencyLookup(store, idem);
+  if (prior.kind === 'reused') return idempotencyKeyReused();
+  if (prior.kind === 'replay') return jsonResponse(200, { idempotent: true, batchId: prior.entry.batchId }, undefined);
 
   const board = await readBoard(store);
   const labels = board.labels as unknown as Label[];
   const projects = board.projects as unknown as Project[];
   const name = body.name.trim().replace(/\s+/g, ' ');
+
+  // Keyed create: the row's id is derived from the key (see idemId), so a
+  // racing copy of this same request lands on the same row. If that row is
+  // already on the board, the key WAS spent — its entry just has not been
+  // recorded yet (the race), or recording it failed — so this is a replay.
+  const idemDay = new Date().toISOString().slice(0, 10);
+  if (idem) {
+    const madeId = idemId(idem, 'project', idemDay);
+    if (projects.some((p) => p.id === madeId)) {
+      return jsonResponse(200, { idempotent: true, batchId: idemId(idem, 'batch', idemDay) }, undefined);
+    }
+  }
 
   // sourceUrl (validated 2026-12-09) — https:// only, the same rule a timeline
   // event's url follows, because the board renders it as a link. Until now
@@ -744,9 +846,9 @@ async function createProject(store: Store, req: Request, who: BotIdentity, roste
   }
 
   const now = new Date().toISOString();
-  const batchId = uuid();
+  const batchId = idem ? idemId(idem, 'batch', idemDay) : uuid();
   const project: Project = {
-    id: uuid(),
+    id: idem ? idemId(idem, 'project', idemDay) : uuid(),
     name,
     coordinator,
     statusId,
@@ -778,7 +880,7 @@ async function createProject(store: Store, req: Request, who: BotIdentity, roste
   // creation is one event ("the bot added this row"), not a diff of every
   // field it was born with, and `botRemovable` reads this entry's shape.
   const activity: Activity = {
-    id: uuid(),
+    id: idem ? idemId(idem, 'activity', idemDay) : uuid(),
     projectId: project.id,
     actor: who.displayName,
     action: 'create',
@@ -817,7 +919,7 @@ async function createProject(store: Store, req: Request, who: BotIdentity, roste
 
   const merged = await applyToBoard(store, { projects: [project as never], activity: [activity as never] });
   if (!merged) return err(503, 'conflict, retry');
-  await recordIdempotency(store, idemKey, batchId, Date.parse(now));
+  await recordIdempotency(store, idem, { batchId }, Date.parse(now));
   const loads = coordinatorLoads(merged.projects as unknown as Project[], labels);
   const row = serializeRow(project, labels, [activity], { installDate: null, address: null }, now, loads.get((project.coordinator ?? '').trim()));
   await sendWebhook(store, 'project.created', row);
@@ -852,11 +954,12 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
   }
   const dryRun = body.dryRun === true;
 
-  const idemKey = req.headers.get('idempotency-key');
   // A dry run neither consumes nor records an Idempotency-Key — it did not
   // write, so the key must still be spendable on the real call afterwards.
-  const prior = dryRun ? null : await idempotentBatch(store, idemKey);
-  if (prior) return jsonResponse(200, { idempotent: true, batchId: prior }, undefined);
+  const idem = dryRun ? null : idemRequest(req, body);
+  const prior = await idempotencyLookup(store, idem);
+  if (prior.kind === 'reused') return idempotencyKeyReused();
+  if (prior.kind === 'replay') return jsonResponse(200, { idempotent: true, batchId: prior.entry.batchId }, undefined);
 
   const board = await readBoard(store);
   const labels = board.labels as unknown as Label[];
@@ -1151,7 +1254,7 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
 
   const merged = await applyToBoard(store, { projects: [after as never], activity: [activity as never] });
   if (!merged) return err(503, 'conflict, retry');
-  await recordIdempotency(store, idemKey, batchId, Date.parse(now));
+  await recordIdempotency(store, idem, { batchId }, Date.parse(now));
   // Recomputed from the MERGED board — this row's own write can change a
   // coordinator's load, which the pre-write `loads` above (used by the dryRun
   // and noop paths, where nothing was written) cannot see.
@@ -1194,9 +1297,11 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
 // may not retract a row the team has started working on, so anything it did
 // not create through this API, or that anyone else has touched since, is 403.
 async function removeProject(store: Store, req: Request, id: string, who: BotIdentity): Promise<Response> {
-  const idemKey = req.headers.get('idempotency-key');
-  const prior = await idempotentBatch(store, idemKey);
-  if (prior) return jsonResponse(200, { idempotent: true, batchId: prior }, undefined);
+  // DELETE carries no body, so the key is scoped to the method + path alone.
+  const idem = idemRequest(req, null);
+  const prior = await idempotencyLookup(store, idem);
+  if (prior.kind === 'reused') return idempotencyKeyReused();
+  if (prior.kind === 'replay') return jsonResponse(200, { idempotent: true, batchId: prior.entry.batchId }, undefined);
 
   const board = await readBoard(store);
   const labels = board.labels as unknown as Label[];
@@ -1240,7 +1345,7 @@ async function removeProject(store: Store, req: Request, id: string, who: BotIde
 
   const merged = await applyToBoard(store, { projects: [after as never], activity: [activity as never] });
   if (!merged) return err(503, 'conflict, retry');
-  await recordIdempotency(store, idemKey, batchId, Date.parse(now));
+  await recordIdempotency(store, idem, { batchId }, Date.parse(now));
   // Only ever after the write landed — a 403, a 404 or the noop path above
   // must not tell SOW Bot a row went away when it did not.
   await sendWebhook(store, 'project.archived', archivedPayload(after, labels, who.displayName, now));
@@ -1288,7 +1393,27 @@ async function addUpdate(store: Store, req: Request, id: string, who: BotIdentit
     return err(400, 'appendEvents is for PATCH only — on create, send the events list as "events"');
   }
 
+  // Idempotency-Key (honoured here from 2026-12-09 — it used to be ignored, so
+  // a retried post after a timeout left two copies of the same note). A replay
+  // answers `200 {idempotent: true, update}` with the note the FIRST call
+  // created, and is checked before the row lock: a retry of a post that did
+  // land must say so even if the project was archived in between.
+  const idem = idemRequest(req, body);
+  const prior = await idempotencyLookup(store, idem, { notes: true });
+  if (prior.kind === 'reused') return idempotencyKeyReused();
+
   const board = await readBoard(store);
+  const idemDay = new Date().toISOString().slice(0, 10);
+  // The note's id is derived from the key (see idemId): finding it on the
+  // board means a racing copy of this request already wrote it.
+  const replayId = prior.kind === 'replay' ? prior.entry.updateId : idem ? idemId(idem, 'update', idemDay) : undefined;
+  if (replayId) {
+    const original = ((board.updates ?? []) as unknown as ApiUpdate[]).find((u) => u.id === replayId);
+    if (original || prior.kind === 'replay') {
+      return jsonResponse(200, { idempotent: true, update: original ?? null }, undefined);
+    }
+  }
+
   // Notes stay OPEN on a Done row and are refused on an archived one; a
   // permanently-deleted row is a 404 (it used to accept notes nobody could see).
   const lock = rowWriteGuard(
@@ -1299,7 +1424,7 @@ async function addUpdate(store: Store, req: Request, id: string, who: BotIdentit
   if (!lock.ok) return rowRefusal(lock);
   const now = new Date().toISOString();
   const update = {
-    id: uuid(),
+    id: idem ? idemId(idem, 'update', idemDay) : uuid(),
     projectId: id,
     text: body.text.trim(),
     by: who.displayName,
@@ -1311,9 +1436,18 @@ async function addUpdate(store: Store, req: Request, id: string, who: BotIdentit
     ...(headline ? { headline } : {}),
     ...(events.length ? { events } : {}),
   };
-  const activity: Activity = { id: uuid(), projectId: id, actor: who.displayName, action: 'update-post', batchId: uuid(), source: 'api', at: now };
+  const activity: Activity = {
+    id: idem ? idemId(idem, 'activity', idemDay) : uuid(),
+    projectId: id,
+    actor: who.displayName,
+    action: 'update-post',
+    batchId: idem ? idemId(idem, 'batch', idemDay) : uuid(),
+    source: 'api',
+    at: now,
+  };
   const merged = await applyToBoard(store, { updates: [update as never], activity: [activity as never] });
   if (!merged) return err(503, 'conflict, retry');
+  await recordIdempotency(store, idem, { updateId: update.id }, Date.parse(now));
   console.log(JSON.stringify({ at: now, endpoint: 'bot', op: 'update', id: id.slice(0, 8), by: who.username }));
   return jsonResponse(201, { update }, undefined);
 }
@@ -1407,7 +1541,18 @@ async function editUpdate(store: Store, req: Request, projectId: string, updateI
     incoming = parsed.events;
   }
 
+  // Idempotency-Key (honoured here from 2026-12-09). Never consumed or recorded
+  // by a dry run. A replay answers `200 {idempotent: true, update}` with the
+  // note AS IT IS NOW, and — like every other route — comes before the row lock.
+  const idem = dryRun ? null : idemRequest(req, body);
+  const prior = await idempotencyLookup(store, idem, { notes: true });
+  if (prior.kind === 'reused') return idempotencyKeyReused();
+
   const board = await readBoard(store);
+  if (prior.kind === 'replay') {
+    const original = ((board.updates ?? []) as unknown as ApiUpdate[]).find((u) => u.id === prior.entry.updateId);
+    return jsonResponse(200, { idempotent: true, update: original ?? null }, undefined);
+  }
   // The PROJECT's state first — same rule as posting a note: fine on Done,
   // 409 on archived, 404 once the project is permanently deleted (dryRun too).
   const lock = rowWriteGuard(
@@ -1483,6 +1628,7 @@ async function editUpdate(store: Store, req: Request, projectId: string, updateI
 
   const merged = await applyToBoard(store, { updates: [after as never], activity: [activity as never] });
   if (!merged) return err(503, 'conflict, retry');
+  await recordIdempotency(store, idem, { updateId }, Date.parse(now));
   console.log(JSON.stringify({ at: now, endpoint: 'bot', op: 'update-edit', id: updateId.slice(0, 8), by: who.username }));
   return jsonResponse(200, { update: after, ...appendReport }, undefined);
 }

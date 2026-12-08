@@ -2878,6 +2878,206 @@ describe('sourceUrl', () => {
   });
 });
 
+// ---- Idempotency-Key: note routes + scoping (2026-12-09) -------------------
+describe('Idempotency-Key', () => {
+  const key = (k: string) => ({ 'Idempotency-Key': k });
+  const notesOn = async (projectId: string) => (await readBoard()).updates.filter((u) => u.projectId === projectId);
+  const idemEntries = () => (store.data.get('idempotency') as Record<string, unknown>[] | undefined) ?? [];
+  const expectReused = async (res: Response) => {
+    expect(res.status).toBe(422);
+    expect((await res.json()).code).toBe('idempotency_key_reused');
+  };
+
+  describe('POST /projects/:id/updates', () => {
+    it('a replay returns the ORIGINAL update with idempotent: true and posts nothing new', async () => {
+      const before = (await notesOn('p1')).length;
+      const first = await post('/projects/p1/updates', { text: 'Called the homeowner.' }, BOT_TOKEN, key('note-1'));
+      expect(first.status).toBe(201);
+      const made = (await first.json()).update;
+
+      const again = await post('/projects/p1/updates', { text: 'Called the homeowner.' }, BOT_TOKEN, key('note-1'));
+      expect(again.status).toBe(200);
+      expect(await again.json()).toEqual({ idempotent: true, update: made });
+      expect(await notesOn('p1')).toHaveLength(before + 1);
+      expect((await readBoard()).activity.filter((a) => a.action === 'update-post')).toHaveLength(1);
+    });
+
+    it('body key order and whitespace do not matter — it is the same request', async () => {
+      await post('/projects/p1/updates', { text: 'T', headline: 'H' }, BOT_TOKEN, key('note-order'));
+      const again = await post('/projects/p1/updates', { headline: 'H', text: 'T' }, BOT_TOKEN, key('note-order'));
+      expect((await again.json()).idempotent).toBe(true);
+    });
+
+    it('the same key with a DIFFERENT body is 422 idempotency_key_reused, and nothing is posted', async () => {
+      await post('/projects/p1/updates', { text: 'First note' }, BOT_TOKEN, key('note-2'));
+      const n = (await notesOn('p1')).length;
+      await expectReused(await post('/projects/p1/updates', { text: 'A different note' }, BOT_TOKEN, key('note-2')));
+      expect(await notesOn('p1')).toHaveLength(n);
+    });
+
+    it('the same key on a DIFFERENT project is 422, not a silent skip', async () => {
+      await seedBotProject('pi-other');
+      await post('/projects/p1/updates', { text: 'Same text' }, BOT_TOKEN, key('note-3'));
+      await expectReused(await post('/projects/pi-other/updates', { text: 'Same text' }, BOT_TOKEN, key('note-3')));
+      expect(await notesOn('pi-other')).toHaveLength(0);
+    });
+
+    it('without a key nothing changes: the same text twice is two notes', async () => {
+      const before = (await notesOn('p1')).length;
+      await post('/projects/p1/updates', { text: 'Twice' });
+      await post('/projects/p1/updates', { text: 'Twice' });
+      expect(await notesOn('p1')).toHaveLength(before + 2);
+      expect(idemEntries()).toEqual([]);
+    });
+
+    it('a replay is answered even if the project was archived in between', async () => {
+      const made = (await (await post('/projects/p1/updates', { text: 'Before archive' }, BOT_TOKEN, key('note-arch'))).json()).update;
+      const board = await readBoard();
+      board.projects.find((p) => p.id === 'p1')!.archivedAt = NOW;
+      await store.setJSON('board', board);
+      const again = await post('/projects/p1/updates', { text: 'Before archive' }, BOT_TOKEN, key('note-arch'));
+      expect(again.status).toBe(200);
+      expect((await again.json()).update.id).toBe(made.id);
+    });
+
+    it('race: a copy that arrives before the key was recorded still creates only ONE note', async () => {
+      const before = (await notesOn('p1')).length;
+      const made = (await (await post('/projects/p1/updates', { text: 'Racing' }, BOT_TOKEN, key('note-race'))).json()).update;
+      // The other copy read the idempotency store before this one recorded.
+      store.data.delete('idempotency');
+      const again = await post('/projects/p1/updates', { text: 'Racing' }, BOT_TOKEN, key('note-race'));
+      expect(again.status).toBe(200);
+      expect(await again.json()).toEqual({ idempotent: true, update: made });
+      expect(await notesOn('p1')).toHaveLength(before + 1);
+    });
+
+    it('a failed post (400 / 404) does not consume the key', async () => {
+      expect((await post('/projects/nope/updates', { text: 'x' }, BOT_TOKEN, key('note-404'))).status).toBe(404);
+      expect(idemEntries()).toEqual([]);
+      expect((await post('/projects/p1/updates', { text: 'x' }, BOT_TOKEN, key('note-404'))).status).toBe(201);
+    });
+  });
+
+  describe('PATCH /projects/:id/updates/:updateId', () => {
+    it('a replay returns the update with idempotent: true and logs no second edit', async () => {
+      const first = await patch('/projects/p1/updates/u-bot', { text: 'Edited once' }, BOT_TOKEN, key('edit-1'));
+      expect(first.status).toBe(200);
+      const again = await patch('/projects/p1/updates/u-bot', { text: 'Edited once' }, BOT_TOKEN, key('edit-1'));
+      expect(again.status).toBe(200);
+      const json = await again.json();
+      expect(json.idempotent).toBe(true);
+      expect(json.update).toMatchObject({ id: 'u-bot', text: 'Edited once' });
+      expect((await readBoard()).activity.filter((a) => a.action === 'update-edit')).toHaveLength(1);
+    });
+
+    it('the same key with a different body, or on a different update, is 422', async () => {
+      await patch('/projects/p1/updates/u-bot', { text: 'Edited once' }, BOT_TOKEN, key('edit-2'));
+      await expectReused(await patch('/projects/p1/updates/u-bot', { text: 'Something else' }, BOT_TOKEN, key('edit-2')));
+      await expectReused(await patch('/projects/p1/updates/u-human', { text: 'Edited once' }, BOT_TOKEN, key('edit-2')));
+      expect((await readBoard()).updates.find((u) => u.id === 'u-bot')!.text).toBe('Edited once');
+    });
+
+    it('a dryRun neither consumes nor records the key', async () => {
+      await patch('/projects/p1/updates/u-bot', { text: 'Rehearsed', dryRun: true }, BOT_TOKEN, key('edit-dry'));
+      expect(idemEntries()).toEqual([]);
+      const real = await patch('/projects/p1/updates/u-bot', { text: 'Rehearsed' }, BOT_TOKEN, key('edit-dry'));
+      expect((await real.json()).idempotent).toBeUndefined();
+    });
+  });
+
+  describe('scope on the project routes — the silent skip is gone', () => {
+    it('PATCH: same key + same body replays; same key + different body is 422 and writes nothing', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        const first = await (await patch('/projects/p1', { stars: 4 }, BOT_TOKEN, key('patch-1'))).json();
+        tick(2);
+        expect(await (await patch('/projects/p1', { stars: 4 }, BOT_TOKEN, key('patch-1'))).json()).toEqual({ idempotent: true, batchId: first.batchId });
+        tick(3);
+        // Before 2026-12-09 this answered 200 {idempotent:true} and the bot
+        // believed stars had been set to 2.
+        await expectReused(await patch('/projects/p1', { stars: 2 }, BOT_TOKEN, key('patch-1')));
+        expect((await readBoard()).projects.find((p) => p.id === 'p1')!.rating).toBe(4);
+      });
+    });
+
+    it('PATCH: the same key on a different project is 422', async () => {
+      await seedBotProject('pi-two');
+      await patch('/projects/p1', { stars: 4 }, BOT_TOKEN, key('patch-2'));
+      await expectReused(await patch('/projects/pi-two', { stars: 4 }, BOT_TOKEN, key('patch-2')));
+      expect((await readBoard()).projects.find((p) => p.id === 'pi-two')!.rating).toBeUndefined();
+    });
+
+    it('POST /projects: replay by same key + body; a different body under the same key is 422', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        const first = await (await post('/projects', { name: 'Keyed Household' }, BOT_TOKEN, key('create-1'))).json();
+        tick(2);
+        expect(await (await post('/projects', { name: 'Keyed Household' }, BOT_TOKEN, key('create-1'))).json()).toEqual({ idempotent: true, batchId: first.batchId });
+        tick(3);
+        await expectReused(await post('/projects', { name: 'Another Household Entirely' }, BOT_TOKEN, key('create-1')));
+        expect((await readBoard()).projects.some((p) => p.name === 'Another Household Entirely')).toBe(false);
+      });
+    });
+
+    it('POST /projects race: a copy that beats the key record still creates only ONE row, same batchId', async () => {
+      const first = await (await post('/projects', { name: 'Raced Household' }, BOT_TOKEN, key('create-race'))).json();
+      store.data.delete('idempotency');
+      const again = await post('/projects', { name: 'Raced Household' }, BOT_TOKEN, key('create-race'));
+      expect(again.status).toBe(200);
+      expect(await again.json()).toEqual({ idempotent: true, batchId: first.batchId });
+      expect((await readBoard()).projects.filter((p) => p.name === 'Raced Household')).toHaveLength(1);
+    });
+
+    it('DELETE: the same key on another project, or reused on a PATCH, is 422', async () => {
+      await seedBotProject('pi-d1');
+      await seedBotProject('pi-d2');
+      await del('/projects/pi-d1', BOT_TOKEN, key('del-1'));
+      await expectReused(await del('/projects/pi-d2', BOT_TOKEN, key('del-1')));
+      expect((await readBoard()).projects.find((p) => p.id === 'pi-d2')!.archivedAt).toBeUndefined();
+      await expectReused(await patch('/projects/p1', { stars: 3 }, BOT_TOKEN, key('del-1')));
+    });
+
+    it('a key used on a note route cannot be replayed on a project route', async () => {
+      await post('/projects/p1/updates', { text: 'note' }, BOT_TOKEN, key('cross-1'));
+      await expectReused(await patch('/projects/p1', { stars: 3 }, BOT_TOKEN, key('cross-1')));
+    });
+
+    it('the entry records scope + body hash, never the body itself', async () => {
+      await patch('/projects/p1', { coordinator: 'Omar Rajab' }, BOT_TOKEN, key('patch-shape'));
+      const [entry] = idemEntries();
+      expect(entry).toMatchObject({ key: 'patch-shape', scope: 'PATCH /api/bot/v1/projects/p1', batchId: expect.any(String) });
+      expect(entry.bodyHash).toMatch(/^[0-9a-f]{64}$/);
+      expect(JSON.stringify(entry)).not.toContain('Omar Rajab');
+    });
+  });
+
+  describe('legacy entries (written before scoping) keep the old behaviour until they age out', () => {
+    const legacy = (k: string, at = new Date().toISOString()) => store.data.set('idempotency', [{ key: k, batchId: 'legacy-batch', at }]);
+
+    it('project routes: a legacy hit still replays by key alone, whatever the body', async () => {
+      legacy('old-key');
+      const res = await patch('/projects/p1', { stars: 5 }, BOT_TOKEN, key('old-key'));
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ idempotent: true, batchId: 'legacy-batch' });
+    });
+
+    it('note routes: a legacy hit is ignored — those routes never honoured keys', async () => {
+      legacy('old-key');
+      const res = await post('/projects/p1/updates', { text: 'Posted as before' }, BOT_TOKEN, key('old-key'));
+      expect(res.status).toBe(201);
+      // …and the key is now a scoped entry for this note.
+      expect(idemEntries()).toEqual([expect.objectContaining({ key: 'old-key', scope: 'POST /api/bot/v1/projects/p1/updates' })]);
+    });
+
+    it('an entry older than 24 hours is not replayed (it used to linger until the next write pruned it)', async () => {
+      legacy('stale-key', new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString());
+      const res = await patch('/projects/p1', { stars: 5 }, BOT_TOKEN, key('stale-key'));
+      expect((await res.json()).idempotent).toBeUndefined();
+      expect((await readBoard()).projects.find((p) => p.id === 'p1')!.rating).toBe(5);
+    });
+  });
+});
+
 // ---- Row-state lock (2026-12-09) -------------------------------------------
 // One rule, lib/botBoard.rowWriteGuard: deleted → 404 everywhere; archived →
 // 409 row_locked for everything; Done → 409 row_locked for fields, DELETE and
