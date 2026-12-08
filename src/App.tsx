@@ -11,6 +11,7 @@ import HistoryTab from './components/HistoryTab';
 import InsightsTab from './components/InsightsTab';
 import SettingsTab from './components/SettingsTab';
 import SowNotesTab from './components/SowNotesTab';
+import SvtGuideTab from './components/SvtGuideTab';
 import UsersTab from './components/UsersTab';
 import { Toasts, type Toast } from './components/Toast';
 import { activeUsers, extraWorkRoster, loadCachedUsers, reconcileSession, saveCachedUsers } from './lib/auth';
@@ -38,7 +39,7 @@ import MobileApp from './mobile/MobileApp';
 import { useIsMobile } from './mobile/useIsMobile';
 import { titleCaseName } from './lib/nameCase';
 import { blankRecord, hasContent } from './lib/record';
-import { canSeeExtraWork } from './lib/teamPerms';
+import { canSeeExtraWork, teamOf } from './lib/teamPerms';
 import {
   clearLiveDraft,
   loadAhjs,
@@ -73,11 +74,12 @@ type Tab =
   | 'funding'
   | 'sownotes'
   | 'extrawork'
+  | 'guide'
   | 'settings'
   | 'users'
   | 'progress'
   | 'insights';
-type MainTab = 'board' | 'compose' | 'ahj' | 'sownotes' | 'extrawork' | 'admin';
+type MainTab = 'board' | 'compose' | 'ahj' | 'sownotes' | 'extrawork' | 'guide' | 'admin';
 
 const MAIN_OF: Record<Tab, MainTab> = {
   board: 'board',
@@ -89,6 +91,9 @@ const MAIN_OF: Record<Tab, MainTab> = {
   funding: 'ahj',
   sownotes: 'sownotes',
   extrawork: 'extrawork',
+  // Visible to every signed-in session, SOW and SVT alike — not admin-gated,
+  // same as sownotes/extrawork (Aboud 2026-12-08, Stage D).
+  guide: 'guide',
   settings: 'admin',
   users: 'admin',
   progress: 'admin',
@@ -143,6 +148,7 @@ const MAIN_HOME: Record<MainTab, Tab> = {
   ahj: 'ahj',
   sownotes: 'sownotes',
   extrawork: 'extrawork',
+  guide: 'guide',
   admin: 'settings',
 };
 
@@ -850,6 +856,10 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
               // SOW-team only (Aboud 2026-12-07/08 — lib/teamPerms.canSeeExtraWork):
               // SVT/designer/lead don't see it, even as admin.
               ...(canSeeExtraWork(session) ? [['extrawork', 'Extra Work'] as [MainTab, string]] : []),
+              // SVT onboarding only (Aboud 2026-12-08: "i dont want this" on
+              // seeing the tab as SOW/admin) — the guide exists for the people
+              // being onboarded, nobody else gets a nav slot for it.
+              ...(session && teamOf(session) === 'svt' ? [['guide', 'SVT Guide'] as [MainTab, string]] : []),
               // Admin is visible to admins (and to the gateless test render).
               ...(!session || session.role === 'admin' ? [['admin', 'Admin'] as [MainTab, string]] : []),
             ] as [MainTab, string][]
@@ -1048,6 +1058,10 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
             lockedAuthor={session?.displayName}
           />
         )}
+        {/* SVT Guide — static reference, no store. SVT-team sessions only
+            (Aboud 2026-12-08: not a tab for SOW/admin) — double guard like
+            Insights/Extra Work so it can't render for anyone else. */}
+        {tab === 'guide' && session && teamOf(session) === 'svt' && <SvtGuideTab />}
         {(['ahj', 'utility', 'funding'] as const).includes(tab as 'ahj' | 'utility' | 'funding') && (
           <AhjTab
             // Keyed so switching kind remounts with clean local state rather
