@@ -238,6 +238,8 @@ const html = `<!DOCTYPE html>
       "id": "p_123",
       "name": "123 Main St",
       "address": "123 Main St, Tampa, FL",
+      "sfAddress": "123 Main Street, Tampa, FL 33601",
+      "addressMismatch": false,
       "section": "active",
       "status": "Working on it",
       "preDesignStatus": null,
@@ -319,6 +321,24 @@ const html = `<!DOCTYPE html>
       <code>section: "scope"</code> row) — an old install date on a finished or parked job isn't a
       signal. "Touched" means the project row itself changing (status, coordinator, rating) — your
       own update posts/edits never count, so a note refresh can't artificially keep a row fresh.
+    </p>
+    <p class="muted" id="sf-address">
+      <code>sfAddress</code> is the site address <strong>as Salesforce has it</strong> &mdash; a field
+      you own, set with <a href="#post-projects">POST /projects</a> or
+      <a href="#patch-project">PATCH /projects/:id</a>, <code>null</code> until you do. It is separate
+      from <code>address</code>, which stays the human-owned Compose address and is never written by
+      this API. <code>addressMismatch</code> is <code>true</code> when <strong>both</strong> exist and
+      disagree, <code>false</code> otherwise (including when either is missing). The comparison is on
+      the <strong>street line</strong> (everything before the first comma), ignoring case,
+      punctuation, extra spaces and common spellings &mdash; <code>Street</code>/<code>St</code>,
+      <code>Avenue</code>/<code>Ave</code>, <code>Drive</code>/<code>Dr</code>,
+      <code>Road</code>/<code>Rd</code>, <code>Lane</code>/<code>Ln</code>,
+      <code>Boulevard</code>/<code>Blvd</code>, <code>Court</code>/<code>Ct</code>,
+      <code>Parkway</code>/<code>Pkwy</code>, <code>North</code>/<code>N</code>,
+      <code>Apartment</code>/<code>Unit</code>/<code>#</code> and the like. If both also carry a
+      5-digit ZIP, a different ZIP is a mismatch. City and state spelling are not compared. An
+      address written without commas matches one whose street line it starts with. A mismatch is a
+      flag for a person to look at; nothing is changed or blocked because of it.
     </p>
     <p class="muted" id="human-activity">
       <code>statusSetBy</code> / <code>statusSetAt</code> are who put the row in its current status
@@ -509,6 +529,7 @@ const html = `<!DOCTYPE html>
       <tr><td><code>flagReasons</code></td><td>Optional. Array of flag-reason <strong>ids</strong>. <code>null</code> / <code>[]</code> / omitting it all mean "no reasons". An unknown id is a <code>400</code> &mdash; see <a href="#svt">SVT &amp; flag reasons</a></td></tr>
       <tr><td><code>designedDate</code></td><td>Optional. Design completion date, <strong><code>YYYY-MM-DD</code> only</strong>. Must be a real calendar date &mdash; <code>2026-02-31</code> is a <code>400</code></td></tr>
       <tr><td><code>sourceUrl</code></td><td>Optional. Link back to where the project came from (the Slack message, the Salesforce opportunity). <strong><code>https://</code> only</strong>, at most 500 characters &mdash; anything else is a <code>400</code> (validated from 2026-12-09; it used to be stored as sent). <code>""</code> / <code>null</code> = no link. <strong>Send it whenever you have one:</strong> it is what makes the duplicate check certain instead of a guess &mdash; see the <code>409</code> below</td></tr>
+      <tr><td><code>sfAddress</code></td><td>Optional. The site address as Salesforce has it &mdash; one line, at most 300 characters (line breaks and repeated spaces are collapsed). <code>""</code> / <code>null</code> = none. See <a href="#sf-address">sfAddress &amp; addressMismatch</a></td></tr>
       <tr><td><code>requestedBy</code></td><td>Optional. Who/what asked for the project</td></tr>
       <tr><td><code>sfNotes</code></td><td>Optional. The five Salesforce note fields the team reads on Compose &mdash; see <a href="#sfnotes">Salesforce notes</a> below</td></tr>
       <tr><td><code>force</code></td><td>Optional. <code>true</code> to create despite the duplicate check &mdash; a fuzzy name match <em>or</em> a <code>sourceUrl</code> match</td></tr>
@@ -548,9 +569,9 @@ const html = `<!DOCTYPE html>
   "certain": true,
   "duplicates": [
     { "id": "p_120", "name": "Maria Gonzales", "score": 0.41, "matchedOn": "sourceUrl",
-      "sourceUrl": "https://example.slack.com/archives/C01/p1765000000000100", "address": "12 Oak St, Austin TX" },
+      "sourceUrl": "https://example.slack.com/archives/C01/p1765000000000100", "address": "12 Oak St, Austin TX", "sfAddress": "12 Oak Street, Austin, TX 78701" },
     { "id": "p_077", "name": "Maria Gonzalez", "score": 0.93, "matchedOn": "name",
-      "sourceUrl": null, "address": null }
+      "sourceUrl": null, "address": null, "sfAddress": null }
   ]
 }</code></pre>
     <table>
@@ -558,7 +579,7 @@ const html = `<!DOCTYPE html>
       <tr><td><code>matchedOn</code></td><td><code>"sourceUrl"</code> = the same source link: a <strong>certain</strong> duplicate, whatever the names say &mdash; use that project's <code>id</code> instead of creating. <code>"name"</code> = a fuzzy name match: a <strong>possible</strong> duplicate, compare <code>sourceUrl</code> and <code>address</code> before deciding. A row matching both reports <code>"sourceUrl"</code></td></tr>
       <tr><td><code>certain</code></td><td><code>true</code> when at least one entry matched on <code>sourceUrl</code>. Those entries are listed first</td></tr>
       <tr><td><code>score</code></td><td>Name similarity, 0&ndash;1. On a <code>sourceUrl</code> match it can be low &mdash; that is the mis-parsed-name case this check exists for</td></tr>
-      <tr><td><code>sourceUrl</code>, <code>address</code></td><td>The existing project's own link and site address (<code>null</code> when it has none), so you can tell two households with similar names apart without a second call</td></tr>
+      <tr><td><code>sourceUrl</code>, <code>address</code>, <code>sfAddress</code></td><td>The existing project's own link, its Compose site address and its Salesforce address (each <code>null</code> when it has none), so you can tell two households with similar names apart without a second call</td></tr>
     </table>
     <p class="muted">
       Links are compared ignoring host case, a trailing slash and a <code>#fragment</code>; the query
@@ -781,6 +802,7 @@ const html = `<!DOCTYPE html>
       <tr><td><code>svtPartner</code></td><td>Optional. Pair the row with an SVT member, by <strong>roster display name</strong>; <code>null</code> or <code>""</code> unpairs it. An unknown or deactivated name is a <code>400</code> &mdash; see <a href="#svt">SVT &amp; flag reasons</a></td></tr>
       <tr><td><code>flagReasons</code></td><td>Optional. Array of flag-reason <strong>ids</strong>, replacing whatever the row has; <code>[]</code> or <code>null</code> clears them. An unknown id is a <code>400</code> &mdash; see <a href="#svt">SVT &amp; flag reasons</a></td></tr>
       <tr><td><code>sourceUrl</code></td><td>Optional (new 2026-12-09). Set or replace the project's source link &mdash; <strong><code>https://</code> only</strong>, at most 500 characters, else <code>400</code>; <code>null</code> or <code>""</code> clears it. Logged in <code>changes</code> and undone by <a href="#post-revert">revert</a> like any other field. Use it to link a row that was created without one, so the create duplicate check can recognise it</td></tr>
+      <tr><td><code>sfAddress</code></td><td>Optional. Set or replace the Salesforce address &mdash; one line, at most 300 characters, else <code>400</code>; <code>null</code> or <code>""</code> clears it. Logged in <code>changes</code>, undone by <a href="#post-revert">revert</a>, and refused with <code>409 row_locked</code> on a <a href="#row-lock">closed row</a>, like any other field. It never changes the Compose <code>address</code>. See <a href="#sf-address">sfAddress &amp; addressMismatch</a></td></tr>
       <tr><td><code>stars</code></td><td>Optional. <code>1</code>&ndash;<code>5</code> or <code>null</code> to clear</td></tr>
       <tr><td><code>designedDate</code></td><td>Optional. <code>YYYY-MM-DD</code>, or <code>null</code> to clear. Permission-checked against the <code>designedDate</code> column, same as the board checks a human</td></tr>
       <tr><td><code>sfNotes</code></td><td>Optional. <strong>Fills empty sections only</strong>, never overwrites, never clears &mdash; see <a href="#sfnotes">Salesforce notes</a></td></tr>

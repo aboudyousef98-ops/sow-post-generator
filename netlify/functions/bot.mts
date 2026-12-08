@@ -40,6 +40,7 @@ import {
   isIsoDate,
   labelName,
   linkFromRecords,
+  parseSfAddress,
   parseSourceUrl,
   resolveLabelName,
   reverseFromActivity,
@@ -356,7 +357,7 @@ function changesFor(before: Project, patch: Record<string, unknown>, labels: Lab
     }
     // sourceUrl: absent and '' are the same "no link" (the browser clears it by
     // dropping the key), so clearing a row that has none is not a change.
-    if (key === 'sourceUrl' && (before[key] ?? '') === (patch[key] ?? '')) continue;
+    if ((key === 'sourceUrl' || key === 'sfAddress') && (before[key] ?? '') === (patch[key] ?? '')) continue;
     // phaseId: absent and null are the same "not placed" — clearing a row that
     // has no phase is not a change.
     if (key === 'phaseId' && (before[key] ?? null) === (patch[key] ?? null)) continue;
@@ -769,6 +770,15 @@ async function createProject(store: Store, req: Request, who: BotIdentity, roste
     sourceUrl = parsed.url;
   }
 
+  // sfAddress (item 8) — the address as Salesforce has it. Bot-owned; never
+  // touches the Compose record's own address.
+  let sfAddress = '';
+  if (body.sfAddress !== undefined) {
+    const parsed = parseSfAddress(body.sfAddress);
+    if (!parsed.ok) return err(400, parsed.error);
+    sfAddress = parsed.address;
+  }
+
   if (body.force !== true) {
     // The site address is on the Compose record, not the board row — read only
     // if there is something to report, so a clean create costs no extra read.
@@ -895,6 +905,7 @@ async function createProject(store: Store, req: Request, who: BotIdentity, roste
     ...(svtPartner ? { svtPartner } : {}),
     ...(flagReasons.length ? { flagReasons } : {}),
     ...(sourceUrl ? { sourceUrl } : {}),
+    ...(sfAddress ? { sfAddress } : {}),
     ...(typeof body.requestedBy === 'string' ? { requestedBy: body.requestedBy } : {}),
     // Only when at least one section survived the trim — an all-blank
     // `sfNotes` must not leave an `sfNotesAt` stamp claiming notes were
@@ -1109,6 +1120,14 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
     const parsed = parseSourceUrl(body.sourceUrl);
     if (!parsed.ok) return err(400, parsed.error);
     patch.sourceUrl = parsed.url || undefined;
+  }
+  // sfAddress (item 8) — same clearing convention as sourceUrl: `null`/`''`
+  // drops the key. Logged, reversible, and (like sourceUrl) not a board
+  // column, so no columnPerms rule can name it.
+  if (body.sfAddress !== undefined) {
+    const parsed = parseSfAddress(body.sfAddress);
+    if (!parsed.ok) return err(400, parsed.error);
+    patch.sfAddress = parsed.address || undefined;
   }
   if (typeof body.stars === 'number') {
     if (body.stars < 1 || body.stars > 5) return err(400, 'stars must be 1–5');

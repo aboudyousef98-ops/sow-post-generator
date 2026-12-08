@@ -16,6 +16,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { generateTokenValue, newTokenRecord, type TokenRecord } from './botAuth';
+import { addressMismatch, streetLineKey } from './botBoard';
 import { checkRosterNames } from './botRoster';
 import handler from '../bot.mts';
 
@@ -2858,7 +2859,7 @@ describe('sourceUrl', () => {
         expect(json.code).toBe('conflict');
         expect(json.certain).toBe(true);
         expect(json.duplicates).toEqual([
-          { id: first.project.id, name: 'Maria Gonzalez', score: expect.any(Number), matchedOn: 'sourceUrl', sourceUrl: SLACK, address: null },
+          { id: first.project.id, name: 'Maria Gonzalez', score: expect.any(Number), matchedOn: 'sourceUrl', sourceUrl: SLACK, address: null, sfAddress: null },
         ]);
         expect(json.duplicates[0].score).toBeLessThan(0.82);
       });
@@ -2880,7 +2881,7 @@ describe('sourceUrl', () => {
         tick(1);
         const first = await (await post('/projects', { name: 'Anthony S Torres', sourceUrl: SLACK })).json();
         store.data.set('records', [
-          { id: 'r1', boardProjectId: first.project.id, status: 'posted', updatedAt: NOW, sf: { siteAddress: '12 Oak St, Austin TX' } },
+          { id: 'r1', projectId: first.project.id, status: 'posted', updatedAt: NOW, sf: { siteAddress: '12 Oak St, Austin TX' } },
         ]);
         tick(2);
         const res = await post('/projects', { name: 'Antony Torres' });
@@ -2888,8 +2889,13 @@ describe('sourceUrl', () => {
         const json = await res.json();
         expect(json.certain).toBe(false);
         expect(json.error).toBe('possible duplicate');
-        expect(json.duplicates[0]).toMatchObject({ id: first.project.id, matchedOn: 'name', sourceUrl: SLACK });
-        expect(json.duplicates[0]).toHaveProperty('address');
+        expect(json.duplicates[0]).toMatchObject({
+          id: first.project.id,
+          matchedOn: 'name',
+          sourceUrl: SLACK,
+          address: '12 Oak St, Austin TX',
+          sfAddress: null,
+        });
       });
     });
 
@@ -4171,6 +4177,131 @@ describe('X-Bot-Run-Id and POST /changes/runs/:runId/revert', () => {
       expect(again.reverted).toEqual([]);
       expect(again.conflicts).toEqual([{ projectId: 'p1', fields: ['coordinator'] }]);
       expect(again.note).toContain('nothing reverted');
+    });
+  });
+});
+
+// ---- item 8: sfAddress + addressMismatch -------------------------------------
+
+describe('sfAddress and addressMismatch', () => {
+  const composeAddress = (projectId: string, siteAddress: string) =>
+    store.data.set('records', [{ id: 'r1', projectId, status: 'posted', postedAt: NOW, updatedAt: NOW, sf: { siteAddress } }]);
+  const rowOf = async (id: string) =>
+    ((await (await get('/board')).json()) as { projects: Record<string, unknown>[] }).projects.find((r) => r.id === id);
+
+  it('addressMismatch ignores case, punctuation, spacing and suffix/direction spellings', () => {
+    const same: [string, string][] = [
+      ['123 Main Street, Tampa, FL 33601', '123 main st., Tampa FL'],
+      ['45 North Oak Avenue', '45 N. Oak Ave'],
+      ['9 Elm Drive', '9  ELM   DR'],
+      ['77 Sunset Boulevard, Austin, TX', '77 Sunset Blvd, Austin, Texas'],
+      ['12 Mill Road', '12 Mill Rd'],
+      ['3 Cedar Lane', '3 Cedar Ln'],
+      ['8 Kings Court', '8 Kings Ct'],
+      ['500 Lake Parkway, Apartment 4', '500 Lake Pkwy'],
+      ['21 Pine St Unit 5', '21 Pine Street #5'],
+      // Written without commas: matches the street line it starts with.
+      ['123 Main St Tampa FL 33601', '123 Main Street, Tampa, FL 33601'],
+    ];
+    for (const [a, b] of same) {
+      expect(addressMismatch(a, b), `${a} vs ${b}`).toBe(false);
+      expect(addressMismatch(b, a), `${b} vs ${a}`).toBe(false);
+    }
+    const different: [string, string][] = [
+      ['123 Main St, Tampa, FL', '125 Main St, Tampa, FL'],
+      ['123 Main St, Tampa, FL', '123 Maple St, Tampa, FL'],
+      ['123 Main St, Tampa, FL', '123 Main Ave, Tampa, FL'],
+      ['21 Pine St Unit 5', '21 Pine St Unit 6'],
+      // Same street line, different ZIP.
+      ['123 Main St, Tampa, FL 33601', '123 Main St, Tampa, FL 33719'],
+    ];
+    for (const [a, b] of different) expect(addressMismatch(a, b), `${a} vs ${b}`).toBe(true);
+    // Never a mismatch unless BOTH exist.
+    expect(addressMismatch('123 Main St', null)).toBe(false);
+    expect(addressMismatch('', '123 Main St')).toBe(false);
+    expect(addressMismatch(undefined, undefined)).toBe(false);
+    expect(streetLineKey(' 45 North Oak Avenue., Suite 2 ')).toBe('45 n oak ave');
+  });
+
+  it('PATCH sets sfAddress (logged), the row returns address, sfAddress and addressMismatch', async () => {
+    composeAddress('p1', '123 Main Street, Tampa, FL 33601');
+    expect(await rowOf('p1')).toMatchObject({ address: '123 Main Street, Tampa, FL 33601', sfAddress: null, addressMismatch: false });
+
+    await onTicks(async (tick) => {
+      tick(1);
+      const res = await patch('/projects/p1', { sfAddress: '  123 main st,\n Tampa FL ' });
+      expect(res.status).toBe(200);
+      const json = await res.json();
+      expect(json.project).toMatchObject({ sfAddress: '123 main st, Tampa FL', addressMismatch: false });
+      const entry = (await readBoard()).activity.find((a) => a.batchId === json.batchId)!;
+      expect(entry.changes).toEqual({ sfAddress: { old: '—', new: '123 main st, Tampa FL' } });
+
+      tick(2);
+      const moved = await (await patch('/projects/p1', { sfAddress: '99 Other Rd, Tampa, FL' })).json();
+      expect(moved.project.addressMismatch).toBe(true);
+      expect(await rowOf('p1')).toMatchObject({ sfAddress: '99 Other Rd, Tampa, FL', addressMismatch: true });
+      const one = await (await get('/projects/p1')).json();
+      expect(one.project).toMatchObject({ address: '123 Main Street, Tampa, FL 33601', sfAddress: '99 Other Rd, Tampa, FL', addressMismatch: true });
+
+      // Re-asserting the same value is a noop; the revert puts the old one back.
+      tick(3);
+      expect((await (await patch('/projects/p1', { sfAddress: '99 Other Rd, Tampa, FL' })).json()).noop).toBe(true);
+      tick(4);
+      const reverted = await (await post(`/changes/${moved.batchId}/revert`, {})).json();
+      expect(reverted.reverted).toEqual(['p1']);
+      expect((await rowOf('p1'))!.sfAddress).toBe('123 main st, Tampa FL');
+
+      // null clears it (the key is dropped), and clearing an empty one is a noop.
+      tick(5);
+      expect((await (await patch('/projects/p1', { sfAddress: null })).json()).project.sfAddress).toBeNull();
+      const stored = JSON.parse(JSON.stringify((await readBoard()).projects.find((p) => p.id === 'p1')));
+      expect('sfAddress' in stored).toBe(false);
+      tick(6);
+      expect((await (await patch('/projects/p1', { sfAddress: '' })).json()).noop).toBe(true);
+    });
+    // The Compose record's own address was never written.
+    expect(await store.get('records')).toEqual([
+      { id: 'r1', projectId: 'p1', status: 'posted', postedAt: NOW, updatedAt: NOW, sf: { siteAddress: '123 Main Street, Tampa, FL 33601' } },
+    ]);
+  });
+
+  it('validation and row lock: a non-string or over-long value is a 400, a closed row is 409 row_locked', async () => {
+    const snapshot = JSON.stringify(await readBoard());
+    const notString = await patch('/projects/p1', { sfAddress: 12 });
+    expect(notString.status).toBe(400);
+    expect((await notString.json()).error).toBe('sfAddress must be a string, or null to clear it');
+    const long = await patch('/projects/p1', { sfAddress: 'x'.repeat(301) });
+    expect(long.status).toBe(400);
+    expect((await long.json()).error).toBe('sfAddress is 301 characters — the cap is 300');
+    expect((await post('/projects', { name: 'Bad Address Job', sfAddress: ['a'] })).status).toBe(400);
+    expect(JSON.stringify(await readBoard())).toBe(snapshot);
+
+    const board = await readBoard();
+    Object.assign(board.projects.find((p) => p.id === 'p1')!, { archivedAt: NOW });
+    await store.setJSON('board', board);
+    const locked = await patch('/projects/p1', { sfAddress: '1 Any St' });
+    expect(locked.status).toBe(409);
+    expect((await locked.json()).code).toBe('row_locked');
+  });
+
+  it('POST /projects stores sfAddress, dryRun shows it, and a 409 duplicate entry carries it', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      const dry = await (await post('/projects', { name: 'Address Carrying Job', sfAddress: '5 Palm Ct, Miami, FL', dryRun: true })).json();
+      expect(dry.project.sfAddress).toBe('5 Palm Ct, Miami, FL');
+      tick(2);
+      const res = await post('/projects', { name: 'Address Carrying Job', sfAddress: '5 Palm Ct, Miami, FL' });
+      expect(res.status).toBe(201);
+      const made = await res.json();
+      expect(made.project).toMatchObject({ sfAddress: '5 Palm Ct, Miami, FL', address: null, addressMismatch: false });
+      tick(3);
+      const dup = await post('/projects', { name: 'Address Carrying Job' });
+      expect(dup.status).toBe(409);
+      expect((await dup.json()).duplicates[0]).toMatchObject({ id: made.project.id, sfAddress: '5 Palm Ct, Miami, FL', address: null });
+      tick(4);
+      const none = await post('/projects', { name: 'No Address Job', sfAddress: null });
+      expect(none.status).toBe(201);
+      expect((await none.json()).project.sfAddress).toBeNull();
     });
   });
 });

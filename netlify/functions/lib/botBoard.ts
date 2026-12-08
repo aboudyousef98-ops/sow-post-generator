@@ -78,6 +78,12 @@ export interface Project {
   rating?: number | null;
   position?: number;
   sourceUrl?: string;
+  /**
+   * The site address as SALESFORCE has it (item 8, 2026-12-09) — bot-owned,
+   * written only through the bot API. Distinct from the Compose-joined
+   * `address` on a row, which humans own; the two are compared, never merged.
+   */
+  sfAddress?: string;
   requestedBy?: string;
   /**
    * Likely/confirmed scope change surfaced after design was already underway
@@ -542,7 +548,12 @@ export function coordinatorLoads(projects: Project[], labels: Label[], cap: numb
 export interface BoardRow {
   id: string;
   name: string;
+  /** Joined read-only from the Compose record (human-owned). */
   address: string | null;
+  /** The address as Salesforce has it — bot-owned, set through this API. */
+  sfAddress: string | null;
+  /** True when both addresses exist and disagree — see `addressMismatch`. */
+  addressMismatch: boolean;
   section: Section;
   status: string | null;
   preDesignStatus: string | null;
@@ -671,6 +682,8 @@ export function serializeRow(
     id: p.id,
     name: p.name,
     address: link.address,
+    sfAddress: p.sfAddress || null,
+    addressMismatch: addressMismatch(link.address, p.sfAddress),
     section,
     status: labelName(labels, p.statusId),
     preDesignStatus: labelName(labels, p.preDesignStatusId),
@@ -808,6 +821,103 @@ export function sourceUrlKey(raw: string | null | undefined): string {
   }
 }
 
+// ---- sfAddress + addressMismatch (item 8, 2026-12-09) ------------------------
+
+export const SF_ADDRESS_MAX = 300;
+
+/**
+ * Validate an `sfAddress` body value. `null` and `''` both mean CLEAR and come
+ * back as `address: ''`; anything else is one line of text within the cap
+ * (line breaks and runs of spaces are collapsed to single spaces).
+ */
+export function parseSfAddress(raw: unknown): { ok: true; address: string } | { ok: false; error: string } {
+  if (raw === null) return { ok: true, address: '' };
+  if (typeof raw !== 'string') return { ok: false, error: 'sfAddress must be a string, or null to clear it' };
+  const address = raw.replace(/\s+/g, ' ').trim();
+  if (address.length > SF_ADDRESS_MAX) {
+    return { ok: false, error: `sfAddress is ${address.length} characters — the cap is ${SF_ADDRESS_MAX}` };
+  }
+  return { ok: true, address };
+}
+
+/** Street-suffix, direction and unit words → one spelling each. */
+const ADDRESS_WORDS: Record<string, string> = {
+  street: 'st', str: 'st',
+  avenue: 'ave', av: 'ave',
+  drive: 'dr', drv: 'dr',
+  road: 'rd',
+  lane: 'ln',
+  boulevard: 'blvd', boul: 'blvd',
+  court: 'ct',
+  circle: 'cir', circ: 'cir',
+  place: 'pl',
+  terrace: 'ter', terr: 'ter',
+  trail: 'trl', tr: 'trl',
+  parkway: 'pkwy', pky: 'pkwy', pkway: 'pkwy',
+  highway: 'hwy', hiway: 'hwy',
+  way: 'wy',
+  square: 'sq',
+  cove: 'cv',
+  crossing: 'xing',
+  point: 'pt',
+  north: 'n', south: 's', east: 'e', west: 'w',
+  northeast: 'ne', northwest: 'nw', southeast: 'se', southwest: 'sw',
+  apartment: 'apt', suite: 'ste', unit: 'apt',
+};
+
+function addressTokens(s: string): string[] {
+  return s
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/#/g, ' apt ')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((t) => ADDRESS_WORDS[t] ?? t);
+}
+
+/**
+ * The comparable form of an address's STREET LINE (everything before the
+ * first comma): lower-cased, punctuation dropped, whitespace collapsed, and
+ * suffix/direction words reduced to one spelling — "123 North Main Street."
+ * and "123 n main st" are the same key.
+ */
+export function streetLineKey(raw: string | null | undefined): string {
+  return addressTokens((raw ?? '').split(',')[0]).join(' ');
+}
+
+/** The last 5-digit ZIP after the street line (after the house number when
+ *  the address has no commas), or null. */
+function zipOf(s: string): string | null {
+  const comma = s.indexOf(',');
+  const tail = comma >= 0 ? s.slice(comma + 1) : s.replace(/^\s*\S+/, '');
+  const all = tail.match(/\b\d{5}(?:-\d{4})?\b/g);
+  return all ? all[all.length - 1].slice(0, 5) : null;
+}
+
+/**
+ * Do two addresses for the same project DISAGREE? False unless both exist.
+ * Compared on the street line; when both also carry a 5-digit ZIP after the
+ * street line, a different ZIP is a mismatch too. City/state spelling is
+ * deliberately not compared — it varies too much to be a signal. An address
+ * written without commas matches one whose street line it starts with.
+ */
+export function addressMismatch(a: string | null | undefined, b: string | null | undefined): boolean {
+  const sa = (a ?? '').trim();
+  const sb = (b ?? '').trim();
+  if (!sa || !sb) return false;
+  const ka = streetLineKey(sa);
+  const kb = streetLineKey(sb);
+  if (!ka || !kb) return false;
+  const startsWith = (long: string, short: string) => long === short || long.startsWith(`${short} `);
+  const sameStreet =
+    ka === kb || (!sa.includes(',') && startsWith(ka, kb)) || (!sb.includes(',') && startsWith(kb, ka));
+  if (!sameStreet) return true;
+  const za = zipOf(sa);
+  const zb = zipOf(sb);
+  return !!za && !!zb && za !== zb;
+}
+
 /** One entry of the 409 `duplicates` list on `POST /projects`. */
 export interface DuplicateMatch {
   id: string;
@@ -822,6 +932,8 @@ export interface DuplicateMatch {
   sourceUrl: string | null;
   /** From the Compose record, when the caller supplies `addressOf`; else null. */
   address: string | null;
+  /** The bot-owned Salesforce address stored on the row, or null. */
+  sfAddress: string | null;
 }
 
 export interface FindSimilarOptions {
@@ -859,6 +971,7 @@ export function findSimilar(
       matchedOn: sameUrl ? 'sourceUrl' : 'name',
       sourceUrl: p.sourceUrl || null,
       address: opts.addressOf?.(p.id) ?? null,
+      sfAddress: p.sfAddress || null,
     });
   }
   return out.sort((a, b) => Number(b.matchedOn === 'sourceUrl') - Number(a.matchedOn === 'sourceUrl') || b.score - a.score);
@@ -1045,7 +1158,7 @@ function resolveOld(key: string, display: string, labels: Label[]): { value: unk
   if (key === 'coordinator' || key === 'reviewer' || key === 'svtPartner') {
     return { value: display === DASH ? '' : display };
   }
-  if (key === 'name' || key === 'requestedBy' || key === 'sourceUrl') return { value: display === DASH ? '' : display };
+  if (key === 'name' || key === 'requestedBy' || key === 'sourceUrl' || key === 'sfAddress') return { value: display === DASH ? '' : display };
   if (key === 'redesignTypes') {
     if (display === DASH) return { value: undefined };
     return { value: display.split(',').map((s) => s.trim()).filter(Boolean) };
