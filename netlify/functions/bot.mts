@@ -14,7 +14,7 @@
 import { jsonResponse, readJsonBody } from './lib/guard';
 import { type BoardBlob, mergeBoard } from './lib/boardMerge';
 import { getSowpostStore, getSowpostStoreStrong } from './lib/store';
-import { authenticate, parseBearer, type BotIdentity, type TokenRecord } from './lib/botAuth';
+import { authenticate, parseBearer, touchTokenUsed, type BotIdentity, type TokenRecord } from './lib/botAuth';
 import { sendWebhook } from './lib/webhook';
 import {
   type Activity,
@@ -392,10 +392,14 @@ export default async (req: Request): Promise<Response> => {
 async function touchLastUsed(store: Store, token: TokenRecord): Promise<void> {
   const now = new Date().toISOString();
   const existing = (await store.getWithMetadata('tokens', { type: 'json' })) as { data: TokenRecord[] | null; etag?: string } | null;
-  const list = existing?.data ?? [];
-  const next = list.map((t) => (t.id === token.id ? { ...t, lastUsedAt: now, updatedAt: now } : t));
-  const cond = existing?.etag ? { onlyIfMatch: existing.etag } : {};
-  await store.setJSON('tokens', next, cond);
+  // Compare-and-swap or nothing. This used to fall back to an UNCONDITIONAL
+  // write when the read carried no etag, which could put back a token list
+  // read before a concurrent revoke — un-revoking the token. A missed
+  // last-used stamp costs nothing; an undone revoke is a live credential.
+  if (!existing?.etag) return;
+  const next = touchTokenUsed(existing.data ?? [], token.id, now);
+  if (!next) return; // revoked (or gone) since this request authenticated
+  await store.setJSON('tokens', next, { onlyIfMatch: existing.etag });
 }
 
 // ---- GET /board -------------------------------------------------------------

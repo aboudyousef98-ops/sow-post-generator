@@ -105,6 +105,21 @@ export function mergeTokens(current: TokenRecord[], incoming: TokenRecord[]): To
   return [...byId.values()];
 }
 
+/**
+ * The token list with `id` stamped as used `now`, or null when there is
+ * nothing to write: the token is not in `list`, or it is REVOKED there.
+ *
+ * `list` must be a fresh read, and the stamp is built from the record IN that
+ * read — never from the copy the request authenticated with a moment earlier —
+ * then passed through mergeTokens, so a revoke that landed in between is kept
+ * and a last-used write can never bring a revoked token back to life.
+ */
+export function touchTokenUsed(list: TokenRecord[], id: string, now: string): TokenRecord[] | null {
+  const fresh = list.find((t) => t.id === id);
+  if (!fresh || fresh.revokedAt) return null;
+  return mergeTokens(list, [{ ...fresh, lastUsedAt: now, updatedAt: now }]);
+}
+
 /** The `Bearer <token>` value, or null when the header is absent/malformed. */
 export function parseBearer(header: string | null): string | null {
   if (!header) return null;

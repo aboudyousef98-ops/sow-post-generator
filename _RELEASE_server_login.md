@@ -13,7 +13,7 @@
 > (2026-12-09): the client reads `team` from the server's login/`me` answer and sends it on create and
 > edit. Gates after the merge: typecheck clean, lint clean, full tests pass except the 4 known failures
 > that also fail on `main`. §0's numbers below are from 2026-12-07; `npm run build` and
-> `check:nosecrets` have NOT been re-run since the merge — do that before §2.
+> `check:nosecrets` were re-run after the merge and pass (local build only — never deploy a local `dist/`).
 
 Site: `sow-post-generator` · id `33229d76-e599-4aab-88b9-f63c9897cb4e` · prod store `sowpost` · test store `sowpost-test`.
 Run everything from `Project submission notes\sow-post-generator` (the main repo, already linked to the site).

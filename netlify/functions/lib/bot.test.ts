@@ -2671,3 +2671,61 @@ describe('POST /projects — dryRun', () => {
     expect((await (await get('/changes')).json()).changes).toEqual([]);
   });
 });
+
+// ---- lastUsedAt touch vs. a concurrent revoke (2026-12-09) -----------------
+// The touch is fire-and-forget; give it a turn of the event loop to finish.
+const settle = () => new Promise((r) => setTimeout(r, 0));
+const tokenRows = () => store.data.get('tokens') as TokenRecord[];
+const botRow = () => tokenRows().find((t) => t.username === 'sow_bot')!;
+
+describe('the last-used touch can never undo a revoke', () => {
+  it('stamps lastUsedAt on an ordinary call, as a compare-and-swap write', async () => {
+    const setSpy = vi.spyOn(store, 'setJSON');
+    try {
+      expect((await get('/board')).status).toBe(200);
+      await settle();
+      expect(typeof botRow().lastUsedAt).toBe('string');
+      const call = setSpy.mock.calls.find((c) => c[0] === 'tokens') as unknown[] | undefined;
+      expect(call?.[2]).toEqual({ onlyIfMatch: expect.any(String) });
+    } finally {
+      setSpy.mockRestore();
+    }
+  });
+
+  it('a revoke that lands between authentication and the touch stays revoked', async () => {
+    const revokedAt = '2026-12-09T10:00:00.000Z';
+    const getSpy = vi.spyOn(store, 'getWithMetadata').mockImplementation(async (key: string) => {
+      if (key === 'tokens') {
+        // The admin's revoke commits just before the touch re-reads the list.
+        store.data.set('tokens', tokenRows().map((t) => (t.username === 'sow_bot' ? { ...t, revokedAt, updatedAt: revokedAt } : t)));
+      }
+      return store.data.has(key) ? { data: store.data.get(key), etag: `etag-${key}` } : null;
+    });
+    try {
+      // Authenticated against the pre-revoke list, so this call itself succeeds…
+      expect((await get('/board')).status).toBe(200);
+      await settle();
+    } finally {
+      getSpy.mockRestore();
+    }
+    // …but the touch must not write the live record back.
+    expect(botRow().revokedAt).toBe(revokedAt);
+    expect(botRow().lastUsedAt).toBeUndefined();
+    expect((await get('/board')).status).toBe(401);
+  });
+
+  it('never writes the token list unconditionally — no etag, no write', async () => {
+    const getSpy = vi.spyOn(store, 'getWithMetadata').mockImplementation(async (key: string) =>
+      store.data.has(key) ? ({ data: store.data.get(key) } as never) : null,
+    );
+    const setSpy = vi.spyOn(store, 'setJSON');
+    try {
+      expect((await get('/requirements')).status).toBe(200);
+      await settle();
+      expect(setSpy.mock.calls.some((c) => c[0] === 'tokens')).toBe(false);
+    } finally {
+      getSpy.mockRestore();
+      setSpy.mockRestore();
+    }
+  });
+});
