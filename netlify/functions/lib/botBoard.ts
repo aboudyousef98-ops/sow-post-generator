@@ -231,6 +231,141 @@ export function daysInStatus(activity: Activity[], project: Project, nowIso: str
   return { days: null, source: null };
 }
 
+// ---- activity index (who set the status, when a HUMAN last touched the row) --
+
+/** A note on the Updates thread, as far as the index needs to read one. */
+export interface NoteLike {
+  projectId?: string;
+  by?: string;
+  at?: string;
+  editedAt?: string;
+  editedBy?: string;
+  deleted?: unknown;
+}
+
+export interface StatusSet {
+  at: string | null;
+  by: string | null;
+  /** 'activity' = a logged status change, 'created' = the creation fallback. */
+  source: 'activity' | 'created' | null;
+}
+
+export interface HumanActivity {
+  at: string | null;
+  by: string | null;
+  /** Where the newest human touch was read from. */
+  source: 'activity' | 'note' | 'row' | 'created' | null;
+}
+
+/**
+ * Everything `serializeRow` needs from the activity log and the Updates
+ * thread, gathered in ONE pass over each (item 5, 2026-12-09). `GET /board`
+ * used to scan the whole 5,000-entry log once PER ROW for `daysInStatus`;
+ * this is built once per request and each row is then a map lookup.
+ */
+export interface ActivityIndex {
+  /** Newest logged status change per project. */
+  statusSet: Map<string, { at: string; by: string | null }>;
+  /** Newest human activity entry or human note per project. */
+  human: Map<string, { at: string; by: string; source: 'activity' | 'note' }>;
+  /** Lower-cased names that are a bot, not a person — see `botNameSet`. */
+  botNames: ReadonlySet<string>;
+}
+
+const nameKey = (s: string | null | undefined) => (s ?? '').trim().toLowerCase();
+
+/**
+ * Who counts as "the bot": every user that owns a LIVE (non-revoked) API
+ * token, under both their display name and their username — rows and log
+ * entries are stamped with the display name, but nothing here should break
+ * if an older writer stamped the username instead.
+ */
+export function botNameSet(
+  tokens: { username: string; revokedAt?: string }[],
+  users: { username: string; displayName?: string }[],
+): Set<string> {
+  const owners = new Set(tokens.filter((t) => !t.revokedAt).map((t) => nameKey(t.username)));
+  const out = new Set<string>();
+  for (const u of users) {
+    if (!owners.has(nameKey(u.username))) continue;
+    out.add(nameKey(u.username));
+    if (nameKey(u.displayName)) out.add(nameKey(u.displayName));
+  }
+  // A token whose user row is gone still names a bot.
+  for (const o of owners) if (o) out.add(o);
+  return out;
+}
+
+/**
+ * Is this log entry something a PERSON did? No when the actor is a bot name,
+ * and no for anything stamped `source: 'api'` — every bearer-lane write
+ * carries it (so a since-revoked token's old entries stay "bot"), and so does
+ * the "Run SOW Bot" button's `sow-bot-run` entry, which names the human who
+ * clicked but is a request for the bot to work, not work on the row (Aboud).
+ */
+export function isHumanEntry(a: Activity, botNames: ReadonlySet<string>): boolean {
+  if (a.source === 'api' || a.action === 'sow-bot-run') return false;
+  const actor = nameKey(a.actor);
+  return !!actor && !botNames.has(actor);
+}
+
+export function buildActivityIndex(
+  activity: Activity[],
+  updates: NoteLike[] = [],
+  botNames: ReadonlySet<string> = new Set(),
+): ActivityIndex {
+  const statusSet: ActivityIndex['statusSet'] = new Map();
+  const human: ActivityIndex['human'] = new Map();
+  const seeHuman = (projectId: string, at: string, by: string, source: 'activity' | 'note') => {
+    const cur = human.get(projectId);
+    if (!cur || at > cur.at) human.set(projectId, { at, by, source });
+  };
+  for (const a of activity) {
+    if (!a.projectId || !a.at) continue;
+    if (a.action === 'update' && a.changes && 'statusId' in a.changes) {
+      const cur = statusSet.get(a.projectId);
+      if (!cur || a.at > cur.at) statusSet.set(a.projectId, { at: a.at, by: a.actor?.trim() || null });
+    }
+    if (isHumanEntry(a, botNames)) seeHuman(a.projectId, a.at, (a.actor ?? '').trim(), 'activity');
+  }
+  for (const u of updates) {
+    // A deleted note is not counted here; the delete itself is in the log.
+    if (!u.projectId || u.deleted) continue;
+    if (u.at && nameKey(u.by) && !botNames.has(nameKey(u.by))) seeHuman(u.projectId, u.at, (u.by ?? '').trim(), 'note');
+    if (u.editedAt && nameKey(u.editedBy) && !botNames.has(nameKey(u.editedBy))) {
+      seeHuman(u.projectId, u.editedAt, (u.editedBy ?? '').trim(), 'note');
+    }
+  }
+  return { statusSet, human, botNames };
+}
+
+/** Who put the row in its current status, and when — creation as fallback. */
+export function statusSetOf(index: ActivityIndex, project: Project): StatusSet {
+  const hit = index.statusSet.get(project.id);
+  if (hit) return { at: hit.at, by: hit.by, source: 'activity' };
+  if (project.createdAt) return { at: project.createdAt, by: project.createdBy?.trim() || null, source: 'created' };
+  return { at: null, by: null, source: null };
+}
+
+/**
+ * The newest thing a person did to the row: a human log entry, a human note,
+ * the row's own `updatedAt` when a human wrote it last, and — only when none
+ * of those exist (the log is capped) — its creation by a human.
+ */
+export function lastHumanActivityOf(index: ActivityIndex, project: Project): HumanActivity {
+  let best: HumanActivity = { at: null, by: null, source: null };
+  const hit = index.human.get(project.id);
+  if (hit) best = { ...hit };
+  const isHuman = (name: string | undefined) => !!nameKey(name) && !index.botNames.has(nameKey(name));
+  if (project.updatedAt && isHuman(project.updatedBy) && (!best.at || project.updatedAt > best.at)) {
+    best = { at: project.updatedAt, by: (project.updatedBy ?? '').trim(), source: 'row' };
+  }
+  if (!best.at && project.createdAt && isHuman(project.createdBy)) {
+    best = { at: project.createdAt, by: (project.createdBy ?? '').trim(), source: 'created' };
+  }
+  return best;
+}
+
 // ---- Compose records join (install date + address are NOT on board rows) ----
 
 interface RecordInstallFeedback {
@@ -451,6 +586,22 @@ export interface BoardRow {
   installFeedbackOutcome: string | null;
   daysInStatus: number | null;
   daysInStatusSource: 'activity' | 'created' | null;
+  /**
+   * Who put the row in its current status and when (item 5, 2026-12-09) —
+   * the newest logged status change, creation as the fallback, and
+   * `statusSetSource` says which, exactly like `daysInStatusSource`.
+   */
+  statusSetBy: string | null;
+  statusSetAt: string | null;
+  statusSetSource: 'activity' | 'created' | null;
+  /**
+   * The newest thing a PERSON did to the row — never the bot, never a "Run
+   * SOW Bot" click. `null` when no human touch is on record. See
+   * `lastHumanActivityOf` for the four sources.
+   */
+  lastHumanActivityAt: string | null;
+  lastHumanActivityBy: string | null;
+  lastHumanActivitySource: 'activity' | 'note' | 'row' | 'created' | null;
   stale: AgingState;
   coordinatorLoad: number | null;
   coordinatorCap: number | null;
@@ -487,12 +638,17 @@ export interface BoardRow {
 export function serializeRow(
   p: Project,
   labels: Label[],
-  activity: Activity[],
+  /** A prebuilt index (every route that serializes more than one row should
+   *  pass one), or a raw log, indexed here with no bot names known. */
+  activity: Activity[] | ActivityIndex,
   link: Partial<RecordLink> & { installDate: string | null; address: string | null },
   nowIso: string,
   load?: CoordinatorLoad,
 ): BoardRow {
-  const dis = daysInStatus(activity, p, nowIso);
+  const index = Array.isArray(activity) ? buildActivityIndex(activity) : activity;
+  const set = statusSetOf(index, p);
+  const dis: DaysInStatus = { days: set.at ? daysSince(set.at, nowIso) : null, source: set.source };
+  const human = lastHumanActivityOf(index, p);
   const section = sectionOf(labels, p.statusId);
   // SOW Bot asked (Slack 2026-11-27) that stale/overdue read 'none' once a
   // row is Done or out-of-scope (Hold/Sonnen/ENPHASE/Cancelled all land in
@@ -525,6 +681,12 @@ export function serializeRow(
     installFeedbackOutcome: link.installFeedbackOutcome ?? null,
     daysInStatus: dis.days,
     daysInStatusSource: dis.source,
+    statusSetBy: set.by,
+    statusSetAt: set.at,
+    statusSetSource: set.source,
+    lastHumanActivityAt: human.at,
+    lastHumanActivityBy: human.by,
+    lastHumanActivitySource: human.source,
     stale: staleEligible ? agingState(p, link.installDate, nowIso) : 'none',
     coordinatorLoad: load?.load ?? null,
     coordinatorCap: load?.cap ?? null,

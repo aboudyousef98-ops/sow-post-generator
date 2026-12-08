@@ -3531,3 +3531,194 @@ describe('row-state lock', () => {
     expect((await locked.json()).code).toBe('row_locked');
   });
 });
+
+// ---- item 5: statusSetBy/At + lastHumanActivity* ----------------------------
+
+describe('statusSet* and lastHumanActivity* on rows', () => {
+  type Row = Record<string, unknown>;
+  const rowOf = async (id: string, query = ''): Promise<Row | undefined> => {
+    const json = (await (await get(`/board${query}`)).json()) as { projects: Row[] };
+    return json.projects.find((r) => r.id === id);
+  };
+  const addActivity = async (...entries: Record<string, unknown>[]) => {
+    const board = await readBoard();
+    board.activity.push(...entries);
+    await store.setJSON('board', board);
+  };
+  const T1 = '2026-02-01T10:00:00.000Z';
+  const T2 = '2026-02-05T10:00:00.000Z';
+  const T3 = '2026-02-09T10:00:00.000Z';
+  const statusChange = (id: string, actor: string, at: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    projectId: 'p1',
+    actor,
+    action: 'update',
+    changes: { statusId: { old: 'A', new: 'B' } },
+    at,
+    ...extra,
+  });
+
+  it('statusSet*: the newest logged status change wins, whoever made it', async () => {
+    await addActivity(
+      statusChange('s1', 'Dana Field', T1),
+      statusChange('s2', 'SOW Bot - Aboud', T2, { source: 'api' }),
+      // Newer, but not a status change — must not move statusSet*.
+      { id: 's3', projectId: 'p1', actor: 'Dana Field', action: 'update', changes: { coordinator: { old: '', new: 'X' } }, at: T3 },
+      // Another project's entry must never leak across.
+      { ...statusChange('s4', 'Someone Else', T3), projectId: 'p-other' },
+    );
+    const row = await rowOf('p1');
+    expect(row).toMatchObject({
+      statusSetBy: 'SOW Bot - Aboud',
+      statusSetAt: T2,
+      statusSetSource: 'activity',
+      daysInStatusSource: 'activity',
+    });
+    expect(typeof row?.daysInStatus).toBe('number');
+  });
+
+  it('statusSet*: falls back to createdBy/createdAt, and to nulls when neither is known', async () => {
+    await seedBotProject('p-new');
+    expect(await rowOf('p-new')).toMatchObject({
+      statusSetBy: 'SOW Bot - Aboud',
+      statusSetAt: NOW,
+      statusSetSource: 'created',
+      daysInStatusSource: 'created',
+    });
+    // p1 has no createdAt and no status entry.
+    expect(await rowOf('p1')).toMatchObject({ statusSetBy: null, statusSetAt: null, statusSetSource: null, daysInStatus: null });
+  });
+
+  it('lastHumanActivity*: null when only token owners have touched the row', async () => {
+    // p1's "human" note is by Omar Rajab, who owns a LIVE token in this seed —
+    // so by the rule (bot = owner of a live token) nobody human is on record.
+    expect(await rowOf('p1')).toMatchObject({
+      lastHumanActivityAt: null,
+      lastHumanActivityBy: null,
+      lastHumanActivitySource: null,
+    });
+  });
+
+  it('lastHumanActivity*: bot entries, api-lane entries and "Run SOW Bot" clicks are not human', async () => {
+    await addActivity(
+      { id: 'h1', projectId: 'p1', actor: 'Dana Field', action: 'update', changes: { rating: { old: '', new: '3' } }, at: T1 },
+      // All newer than the hand edit, none of them a person working the row:
+      statusChange('b1', 'SOW Bot - Aboud', T2, { source: 'api' }),
+      { id: 'b2', projectId: 'p1', actor: 'Dana Field', action: 'sow-bot-run', source: 'api', batchId: 'req-1', at: T3 },
+      { id: 'b3', projectId: 'p1', actor: 'Dana Field', action: 'update', source: 'api', changes: { name: { old: 'a', new: 'b' } }, at: T3 },
+      { id: 'b4', projectId: 'p1', actor: 'sow_bot', action: 'update', changes: { name: { old: 'b', new: 'c' } }, at: T3 },
+    );
+    expect(await rowOf('p1')).toMatchObject({
+      lastHumanActivityAt: T1,
+      lastHumanActivityBy: 'Dana Field',
+      lastHumanActivitySource: 'activity',
+    });
+  });
+
+  it('lastHumanActivity*: a newer human note wins, a deleted or bot note never counts', async () => {
+    await addActivity({ id: 'h1', projectId: 'p1', actor: 'Dana Field', action: 'update', changes: {}, at: T1 });
+    const board = await readBoard();
+    board.updates.push(
+      { id: 'n1', projectId: 'p1', text: 'called the customer', by: 'Lena Site', at: T2, kind: 'note', updatedAt: T2 },
+      { id: 'n2', projectId: 'p1', text: 'gone', by: 'Lena Site', at: T3, kind: 'note', updatedAt: T3, deleted: { at: T3, by: 'Lena Site' } },
+      { id: 'n3', projectId: 'p1', text: 'bot', by: 'SOW Bot - Aboud', at: T3, kind: 'note', updatedAt: T3 },
+    );
+    await store.setJSON('board', board);
+    expect(await rowOf('p1')).toMatchObject({
+      lastHumanActivityAt: T2,
+      lastHumanActivityBy: 'Lena Site',
+      lastHumanActivitySource: 'note',
+    });
+
+    // A human EDIT of a note counts at its editedAt.
+    const again = await readBoard();
+    Object.assign(again.updates.find((u) => u.id === 'n1')!, { editedAt: T3, editedBy: 'Lena Site' });
+    await store.setJSON('board', again);
+    expect(await rowOf('p1')).toMatchObject({ lastHumanActivityAt: T3, lastHumanActivitySource: 'note' });
+  });
+
+  it('lastHumanActivity*: the row\'s own updatedAt counts only when a human wrote it last', async () => {
+    const board = await readBoard();
+    board.projects.push(
+      { id: 'p-h', name: 'Human Row', coordinator: '', statusId: null, updatedAt: T2, updatedBy: 'Dana Field' },
+      { id: 'p-b', name: 'Bot Row', coordinator: '', statusId: null, updatedAt: T2, updatedBy: 'SOW Bot - Aboud' },
+      { id: 'p-c', name: 'Old Row', coordinator: '', statusId: null, createdAt: T1, createdBy: 'Dana Field', updatedAt: T2, updatedBy: 'SOW Bot - Aboud' },
+    );
+    await store.setJSON('board', board);
+    expect(await rowOf('p-h')).toMatchObject({ lastHumanActivityAt: T2, lastHumanActivityBy: 'Dana Field', lastHumanActivitySource: 'row' });
+    expect(await rowOf('p-b')).toMatchObject({ lastHumanActivityAt: null, lastHumanActivitySource: null });
+    // Nothing else on record: creation by a human is the last resort.
+    expect(await rowOf('p-c')).toMatchObject({ lastHumanActivityAt: T1, lastHumanActivityBy: 'Dana Field', lastHumanActivitySource: 'created' });
+  });
+
+  it('"bot" follows the LIVE tokens: revoking a token makes its owner a person again', async () => {
+    const tokens = (await store.get('tokens')) as TokenRecord[];
+    await store.setJSON(
+      'tokens',
+      tokens.map((t) => (t.username === 'orajab' ? { ...t, revokedAt: T1, updatedAt: T1 } : t)),
+    );
+    // u-human (by Omar Rajab, at NOW) now reads as a human note.
+    expect(await rowOf('p1')).toMatchObject({
+      lastHumanActivityAt: NOW,
+      lastHumanActivityBy: 'Omar Rajab',
+      lastHumanActivitySource: 'note',
+    });
+  });
+
+  it('a bot PATCH moves statusSet* but never lastHumanActivity*, on the response row and on the board', async () => {
+    const board = await readBoard();
+    board.labels.push(
+      { id: 'st-a', columnKey: 'status', name: 'Working on it', updatedAt: NOW },
+      { id: 'st-b', columnKey: 'status', name: 'Stuck', updatedAt: NOW },
+    );
+    Object.assign(board.projects.find((p) => p.id === 'p1')!, { statusId: 'st-a' });
+    board.activity.push({ id: 'h1', projectId: 'p1', actor: 'Dana Field', action: 'update', changes: { rating: { old: '', new: '3' } }, at: T1 });
+    await store.setJSON('board', board);
+
+    const res = await patch('/projects/p1', { status: 'Stuck' });
+    expect(res.status).toBe(200);
+    const { project } = (await res.json()) as { project: Row };
+    expect(project).toMatchObject({
+      status: 'Stuck',
+      statusSetBy: 'SOW Bot - Aboud',
+      statusSetSource: 'activity',
+      lastHumanActivityAt: T1,
+      lastHumanActivityBy: 'Dana Field',
+      lastHumanActivitySource: 'activity',
+    });
+    expect(project.statusSetAt).toBe(project.lastUpdatedAt);
+    expect(await rowOf('p1')).toMatchObject({ statusSetBy: 'SOW Bot - Aboud', lastHumanActivityAt: T1 });
+  });
+
+  it('GET /projects/:id and GET /projects?ids= carry the same fields as the board row', async () => {
+    await addActivity(statusChange('s1', 'Dana Field', T1));
+    const boardRow = await rowOf('p1');
+    const one = (await (await get('/projects/p1')).json()) as { project: Row };
+    const many = (await (await get('/projects?ids=p1')).json()) as { projects: { project: Row }[] };
+    for (const key of ['statusSetBy', 'statusSetAt', 'statusSetSource', 'lastHumanActivityAt', 'lastHumanActivityBy', 'lastHumanActivitySource']) {
+      expect(one.project[key]).toEqual(boardRow?.[key]);
+      expect(many.projects[0].project[key]).toEqual(boardRow?.[key]);
+    }
+    expect(one.project).toMatchObject({ statusSetBy: 'Dana Field', lastHumanActivityBy: 'Dana Field' });
+  });
+
+  it('?humanIdleDays= keeps rows idle that long plus rows with no human touch on record', async () => {
+    const fresh = new Date().toISOString();
+    const board = await readBoard();
+    board.projects.push(
+      { id: 'p-fresh', name: 'Fresh', coordinator: '', statusId: null, updatedAt: fresh, updatedBy: 'Dana Field' },
+      { id: 'p-old', name: 'Old', coordinator: '', statusId: null, updatedAt: T1, updatedBy: 'Dana Field' },
+    );
+    await store.setJSON('board', board);
+    const ids = async (q: string) =>
+      ((await (await get(`/board${q}`)).json()) as { projects: Row[] }).projects.map((r) => r.id).sort();
+    expect(await ids('')).toEqual(['p-fresh', 'p-old', 'p1']);
+    expect(await ids('?humanIdleDays=0')).toEqual(['p-fresh', 'p-old', 'p1']);
+    expect(await ids('?humanIdleDays=7')).toEqual(['p-old', 'p1']);
+    for (const bad of ['-1', '1.5', 'soon', '']) {
+      const res = await get(`/board?humanIdleDays=${bad}`);
+      expect(res.status).toBe(400);
+      expect((await res.json()).error).toContain('humanIdleDays');
+    }
+  });
+});

@@ -28,8 +28,13 @@ import {
   REDESIGN_WAITING_ON,
   type RowWriteVerdict,
   type UpdateLike,
+  type ActivityIndex,
+  type NoteLike,
+  botNameSet,
   botRemovable,
+  buildActivityIndex,
   coordinatorLoads,
+  daysSince,
   findSimilar,
   installFeedbackOf,
   isIsoDate,
@@ -432,6 +437,9 @@ export default async (req: Request): Promise<Response> => {
   // Best-effort lastUsedAt touch — never blocks or fails the request.
   void touchLastUsed(store, who.token).catch(() => {});
 
+  // Who is "the bot" for lastHumanActivity* — owners of a live token.
+  const bots = botNameSet(tokens ?? [], roster);
+
   const url = new URL(req.url);
   const rest = url.pathname.replace(/^\/api\/bot\/v1\/?/, '').replace(/\/$/, '');
   const seg = rest ? rest.split('/') : [];
@@ -440,7 +448,7 @@ export default async (req: Request): Promise<Response> => {
   try {
     // GET /board
     if ((seg.length === 0 || (seg.length === 1 && seg[0] === 'board')) && method === 'GET') {
-      return await getBoard(store, url);
+      return await getBoard(store, url, bots);
     }
     // GET /requirements
     if (seg.length === 1 && seg[0] === 'requirements' && method === 'GET') {
@@ -461,20 +469,20 @@ export default async (req: Request): Promise<Response> => {
     }
     // POST /projects
     if (seg.length === 1 && seg[0] === 'projects' && method === 'POST') {
-      return await createProject(store, req, who, roster);
+      return await createProject(store, req, who, roster, bots);
     }
     // GET /projects?ids=a,b,c — the batch read. Distinct from GET /board,
     // which returns light rows for everything.
     if (seg.length === 1 && seg[0] === 'projects' && method === 'GET') {
-      return await getProjects(store, url);
+      return await getProjects(store, url, bots);
     }
     // PATCH /projects/:id
     if (seg.length === 2 && seg[0] === 'projects' && method === 'PATCH') {
-      return await patchProject(store, req, seg[1], who, roster);
+      return await patchProject(store, req, seg[1], who, roster, bots);
     }
     // GET /projects/:id
     if (seg.length === 2 && seg[0] === 'projects' && method === 'GET') {
-      return await getProject(store, seg[1]);
+      return await getProject(store, seg[1], bots);
     }
     // DELETE /projects/:id
     if (seg.length === 2 && seg[0] === 'projects' && method === 'DELETE') {
@@ -507,17 +515,31 @@ async function touchLastUsed(store: Store, token: TokenRecord): Promise<void> {
 
 // ---- GET /board -------------------------------------------------------------
 
-async function getBoard(store: Store, url: URL): Promise<Response> {
-  const board = await readBoard(store);
-  const records = ((await store.get('records', { type: 'json' })) as Parameters<typeof linkFromRecords>[0] | null) ?? [];
-  const labels = board.labels as unknown as Label[];
-  const activity = board.activity as unknown as Activity[];
-  const now = new Date().toISOString();
+type BotNames = ReadonlySet<string>;
 
+/** The activity log + Updates thread, indexed ONCE for a whole response. */
+function indexBoard(board: BoardBlob, bots: BotNames): ActivityIndex {
+  return buildActivityIndex(board.activity as unknown as Activity[], (board.updates ?? []) as unknown as NoteLike[], bots);
+}
+
+async function getBoard(store: Store, url: URL, bots: BotNames): Promise<Response> {
   const section = url.searchParams.get('section');
   const status = url.searchParams.get('status');
   const coordinator = url.searchParams.get('coordinator');
   const redesign = url.searchParams.get('redesign');
+  // `?humanIdleDays=N` — rows no person has touched for N+ whole days, plus
+  // rows with no human touch on record at all (they are the idlest there are).
+  const idleRaw = url.searchParams.get('humanIdleDays');
+  const idleDays = idleRaw === null ? null : Number(idleRaw);
+  if (idleDays !== null && (!/^\d+$/.test(idleRaw!.trim()) || !Number.isSafeInteger(idleDays))) {
+    return err(400, 'humanIdleDays must be a whole number of days, 0 or more');
+  }
+
+  const board = await readBoard(store);
+  const records = ((await store.get('records', { type: 'json' })) as Parameters<typeof linkFromRecords>[0] | null) ?? [];
+  const labels = board.labels as unknown as Label[];
+  const activity = indexBoard(board, bots);
+  const now = new Date().toISOString();
 
   // Always computed from the WHOLE board (never the filtered rows below), so
   // a `?status=`/`?coordinator=` query never skews someone else's load number.
@@ -529,7 +551,10 @@ async function getBoard(store: Store, url: URL): Promise<Response> {
     .filter((r) => (section ? r.section === section : true))
     .filter((r) => (status ? (r.status ?? '').toLowerCase() === status.toLowerCase() : true))
     .filter((r) => (coordinator ? r.coordinator.toLowerCase() === coordinator.toLowerCase() : true))
-    .filter((r) => (redesign ? r.redesign === redesign.toLowerCase() : true));
+    .filter((r) => (redesign ? r.redesign === redesign.toLowerCase() : true))
+    .filter((r) =>
+      idleDays === null ? true : r.lastHumanActivityAt === null || daysSince(r.lastHumanActivityAt, now) >= idleDays,
+    );
 
   return jsonResponse(200, { projects: rows }, undefined);
 }
@@ -550,11 +575,12 @@ function projectPayload(
   records: Records,
   labels: Label[],
   activity: Activity[],
+  index: ActivityIndex,
   loads: ReturnType<typeof coordinatorLoads>,
   now: string,
 ) {
   return {
-    project: serializeRow(p, labels, activity, linkFromRecords(records, p.id), now, loads.get((p.coordinator ?? '').trim())),
+    project: serializeRow(p, labels, index, linkFromRecords(records, p.id), now, loads.get((p.coordinator ?? '').trim())),
     // Full object, the per-project routes only — read-only, never part of any
     // PATCH surface (SOW Bot's own request; humans write this exclusively
     // through Compose).
@@ -575,7 +601,7 @@ function projectPayload(
   };
 }
 
-async function getProject(store: Store, id: string): Promise<Response> {
+async function getProject(store: Store, id: string, bots: BotNames): Promise<Response> {
   const board = await readBoard(store);
   const p = (board.projects as unknown as Project[]).find((x) => x.id === id);
   // A `deletedAt` tombstone reads as GONE on every read route, not just the
@@ -591,7 +617,7 @@ async function getProject(store: Store, id: string): Promise<Response> {
   const activity = board.activity as unknown as Activity[];
   const now = new Date().toISOString();
   const loads = coordinatorLoads(board.projects as unknown as Project[], labels);
-  return jsonResponse(200, projectPayload(p, board, records, labels, activity, loads, now), undefined);
+  return jsonResponse(200, projectPayload(p, board, records, labels, activity, indexBoard(board, bots), loads, now), undefined);
 }
 
 // How many projects one batch read may ask for (SOW Bot's real figure is 61).
@@ -609,7 +635,7 @@ const MAX_BATCH_IDS = 100;
  * one call. Reach for this only when the per-project extras (updates,
  * activity, install feedback, redesign history) are actually needed.
  */
-async function getProjects(store: Store, url: URL): Promise<Response> {
+async function getProjects(store: Store, url: URL, bots: BotNames): Promise<Response> {
   const raw = url.searchParams.get('ids');
   if (!raw || !raw.trim()) return err(400, 'ids required — a comma-separated list of project ids');
   // De-duped, because asking for the same id twice should not bill twice or
@@ -627,6 +653,7 @@ async function getProjects(store: Store, url: URL): Promise<Response> {
   const projects = board.projects as unknown as Project[];
   const now = new Date().toISOString();
   const loads = coordinatorLoads(projects, labels);
+  const index = indexBoard(board, bots);
 
   const byId = new Map(projects.map((p) => [p.id, p]));
   const found: ReturnType<typeof projectPayload>[] = [];
@@ -641,7 +668,7 @@ async function getProjects(store: Store, url: URL): Promise<Response> {
       notFound.push(id);
       continue;
     }
-    found.push(projectPayload(p, board, records, labels, activity, loads, now));
+    found.push(projectPayload(p, board, records, labels, activity, index, loads, now));
   }
   // An unknown id is reported, never a 404 for the whole call — one dead id
   // out of 61 must not cost the other 60.
@@ -689,7 +716,7 @@ async function getChanges(store: Store, url: URL): Promise<Response> {
 
 // ---- POST /projects ---------------------------------------------------------
 
-async function createProject(store: Store, req: Request, who: BotIdentity, roster: RosterUser[]): Promise<Response> {
+async function createProject(store: Store, req: Request, who: BotIdentity, roster: RosterUser[], bots: BotNames): Promise<Response> {
   const body = (await readJsonBody(req)) as Record<string, unknown> | null | 'too-large';
   if (body === 'too-large') return err(413, 'payload too large');
   if (!body || typeof body.name !== 'string' || !body.name.trim()) return err(400, 'name required');
@@ -905,7 +932,7 @@ async function createProject(store: Store, req: Request, who: BotIdentity, roste
     const dryRow = serializeRow(
       project,
       labels,
-      [activity],
+      buildActivityIndex([activity], [], bots),
       { installDate: null, address: null },
       now,
       dryLoads.get((project.coordinator ?? '').trim()),
@@ -921,7 +948,7 @@ async function createProject(store: Store, req: Request, who: BotIdentity, roste
   if (!merged) return err(503, 'conflict, retry');
   await recordIdempotency(store, idem, { batchId }, Date.parse(now));
   const loads = coordinatorLoads(merged.projects as unknown as Project[], labels);
-  const row = serializeRow(project, labels, [activity], { installDate: null, address: null }, now, loads.get((project.coordinator ?? '').trim()));
+  const row = serializeRow(project, labels, buildActivityIndex([activity], [], bots), { installDate: null, address: null }, now, loads.get((project.coordinator ?? '').trim()));
   await sendWebhook(store, 'project.created', row);
   console.log(JSON.stringify({ at: now, endpoint: 'bot', op: 'create', by: who.username, batchId: batchId.slice(0, 8) }));
   // `sfNotesFilled` only when `sfNotes` was in the body — absent means "you
@@ -932,7 +959,7 @@ async function createProject(store: Store, req: Request, who: BotIdentity, roste
 
 // ---- PATCH /projects/:id ----------------------------------------------------
 
-async function patchProject(store: Store, req: Request, id: string, who: BotIdentity, roster: RosterUser[]): Promise<Response> {
+async function patchProject(store: Store, req: Request, id: string, who: BotIdentity, roster: RosterUser[], bots: BotNames): Promise<Response> {
   const body = (await readJsonBody(req)) as Record<string, unknown> | null | 'too-large';
   if (body === 'too-large') return err(413, 'payload too large');
   if (!body) return err(400, 'bad payload');
@@ -1232,7 +1259,7 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
     const dryRow = serializeRow(
       after,
       labels,
-      board.activity as unknown as Activity[],
+      indexBoard(board, bots),
       linkFromRecords(records, id),
       now,
       loads.get((after.coordinator ?? '').trim()),
@@ -1244,7 +1271,7 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
     const noopRow = serializeRow(
       before,
       labels,
-      board.activity as unknown as Activity[],
+      indexBoard(board, bots),
       linkFromRecords(records, id),
       now,
       loads.get((before.coordinator ?? '').trim()),
@@ -1259,7 +1286,7 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
   // coordinator's load, which the pre-write `loads` above (used by the dryRun
   // and noop paths, where nothing was written) cannot see.
   const mergedLoads = coordinatorLoads(merged.projects as unknown as Project[], labels);
-  const row = serializeRow(after, labels, merged.activity as unknown as Activity[], linkFromRecords(records, id), now, mergedLoads.get((after.coordinator ?? '').trim()));
+  const row = serializeRow(after, labels, indexBoard(merged, bots), linkFromRecords(records, id), now, mergedLoads.get((after.coordinator ?? '').trim()));
   // Light, consistent shape — SAME as board.mts's human-edit path (SOW Bot,
   // 2026-11-30): {id, name, status} only, not the full row. SOW Bot fetches
   // full project details itself via GET /projects/:id if it decides to act;

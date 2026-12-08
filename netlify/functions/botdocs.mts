@@ -223,6 +223,7 @@ const html = `<!DOCTYPE html>
       <tr><td><code>section</code></td><td>One of <code>active</code> | <code>predesign</code> | <code>review</code> | <code>scope</code> | <code>completed</code></td></tr>
       <tr><td><code>status</code></td><td>Filter by status name</td></tr>
       <tr><td><code>coordinator</code></td><td>Filter by coordinator</td></tr>
+      <tr><td><code>humanIdleDays</code></td><td>Whole number, 0 or more. Only rows no person has touched for that many days &mdash; plus rows with no human touch on record at all (<code>lastHumanActivityAt: null</code>). Anything else is a 400. See <a href="#human-activity">who set the status / last human activity</a>.</td></tr>
     </table>
     <h3>Example</h3>
     <pre><code>curl "$SITE/api/bot/v1/board?section=active" \\
@@ -249,6 +250,12 @@ const html = `<!DOCTYPE html>
       "installFeedbackOutcome": "minor-changes",
       "daysInStatus": 4,
       "daysInStatusSource": "activity",
+      "statusSetBy": "jsmith",
+      "statusSetAt": "2026-11-20T14:02:00.000Z",
+      "statusSetSource": "activity",
+      "lastHumanActivityAt": "2026-11-22T09:15:00.000Z",
+      "lastHumanActivityBy": "jsmith",
+      "lastHumanActivitySource": "note",
       "stale": "none",
       "coordinatorLoad": 2,
       "coordinatorCap": 3,
@@ -299,6 +306,30 @@ const html = `<!DOCTYPE html>
       <code>section: "scope"</code> row) — an old install date on a finished or parked job isn't a
       signal. "Touched" means the project row itself changing (status, coordinator, rating) — your
       own update posts/edits never count, so a note refresh can't artificially keep a row fresh.
+    </p>
+    <p class="muted" id="human-activity">
+      <code>statusSetBy</code> / <code>statusSetAt</code> are who put the row in its current status
+      and when: the newest logged status change, whoever made it (a person or you).
+      <code>statusSetSource</code> says where that came from, exactly like
+      <code>daysInStatusSource</code> &mdash; <code>activity</code> for a logged change,
+      <code>created</code> when the log has none and the row's creator/creation time is used instead
+      (the log is capped at 5,000 entries), <code>null</code> when neither is known.
+    </p>
+    <p class="muted">
+      <code>lastHumanActivityAt</code> / <code>lastHumanActivityBy</code> are the newest thing a
+      <strong>person</strong> did to the row, and <code>lastHumanActivitySource</code> is where it was
+      read from: <code>activity</code> (a logged hand edit), <code>note</code> (a live note they
+      posted or edited on the Updates thread), <code>row</code> (the row's own
+      <code>lastUpdatedAt</code>, when <code>lastUpdatedBy</code> is a person), or
+      <code>created</code> (the row was created by a person and nothing newer is on record). All
+      three are <code>null</code> when no human touch is on record. <strong>Never counted as
+      human:</strong> anything by a user who owns a live API token (that is what "bot" means here
+      &mdash; you), any write made through this API, and a click on the app's
+      &ldquo;Run SOW Bot&rdquo; button &mdash; that click asks you to work, it is not work on the
+      row. So your own PATCHes and notes never move these fields, and you can use them (or
+      <code>?humanIdleDays=</code>) to tell "nobody has looked at this" from "I touched it this
+      morning". The same six fields are on <a href="#get-project">GET /projects/:id</a>,
+      <code>GET /projects?ids=</code>, and the row every write returns.
     </p>
     <p class="muted">
       <code>coordinatorLoad</code> / <code>coordinatorCap</code> are that coordinator's CURRENT
