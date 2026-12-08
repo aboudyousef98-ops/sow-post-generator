@@ -527,43 +527,39 @@ describe('the two AI modes', () => {
     fireEvent.change(screen.getByLabelText(/^Load run/i), { target: { value: 'the run go thru attic' } });
   }
 
-  it('renders both AI buttons once a key is present', async () => {
+  it('renders Polish once a key is present — and NO rewrite button (Aboud 2026-12-08)', async () => {
     await renderWithNote();
 
     const polish = screen.getByRole('button', { name: /Polish with AI/i }) as HTMLButtonElement;
-    const rewriteBtn = screen.getByRole('button', { name: /هري ابو روي/ }) as HTMLButtonElement;
     expect(polish.disabled).toBe(false);
-    expect(rewriteBtn.disabled).toBe(false);
+    // The "🦜 هري ابو روي" full-rewrite button was removed on Aboud's order.
+    // This pin keeps it from quietly coming back.
+    expect(screen.queryByRole('button', { name: /هري ابو روي/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Rewriting/i })).toBeNull();
   });
 
-  it("the rewrite button sends mode 'rewrite' and Polish sends mode 'polish'", async () => {
+  it("Polish sends mode 'polish'", async () => {
     await renderWithNote();
 
-    fireEvent.click(screen.getByRole('button', { name: /هري ابو روي/ }));
-    await waitFor(() => expect(sent.length).toBe(1));
-    expect(sent[0].mode).toBe('rewrite');
-    expect(sent[0].items).toEqual([{ id: 'install.loadRun', text: 'the run go thru attic' }]);
-
     fireEvent.click(screen.getByRole('button', { name: /Polish with AI/i }));
-    await waitFor(() => expect(sent.length).toBe(2));
-    expect(sent[1].mode).toBe('polish');
+    await waitFor(() => expect(sent.length).toBe(1));
+    expect(sent[0].mode).toBe('polish');
+    expect(sent[0].items).toEqual([{ id: 'install.loadRun', text: 'the run go thru attic' }]);
   });
 
-  it('disables both buttons while one request is in flight', async () => {
+  it('disables Polish while a request is in flight', async () => {
     hold = true;
     await renderWithNote();
 
-    fireEvent.click(screen.getByRole('button', { name: /هري ابو روي/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Polish with AI/i }));
     await waitFor(() => expect(sent.length).toBe(1));
 
-    // Mid-flight: the pressed button shows its spinner, both are locked out.
-    const rewriteBtn = screen.getByRole('button', { name: /Rewriting/i }) as HTMLButtonElement;
-    const polish = screen.getByRole('button', { name: /Polish with AI/i }) as HTMLButtonElement;
-    expect(rewriteBtn.disabled).toBe(true);
-    expect(polish.disabled).toBe(true);
+    // Mid-flight: the button shows its spinner and is locked out.
+    const polishing = screen.getByRole('button', { name: /Polishing/i }) as HTMLButtonElement;
+    expect(polishing.disabled).toBe(true);
 
     release?.();
-    await waitFor(() => expect(screen.getByRole('button', { name: /هري ابو روي/ })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole('button', { name: /Polish with AI/i })).toBeTruthy());
     expect((screen.getByRole('button', { name: /Polish with AI/i }) as HTMLButtonElement).disabled).toBe(false);
   });
 });

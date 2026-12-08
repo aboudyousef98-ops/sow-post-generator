@@ -479,21 +479,10 @@ export default function ComposeTab({
             '✨ Polish with AI'
           )}
         </button>
-        <button
-          type="button"
-          className="btn secondary"
-          disabled={polishState.busy !== false || !aiAvailable}
-          onClick={() => void runAi('rewrite')}
-          title="Full rewrite — for rough notes. Keeps one bullet per line and every number, but rewrites the wording completely."
-        >
-          {polishState.busy === 'rewrite' ? (
-            <span>
-              <span className="spin">🦜</span> Rewriting…
-            </span>
-          ) : (
-            '🦜 هري ابو روي'
-          )}
-        </button>
+        {/* The full-rewrite button ("🦜 هري ابو روي") was REMOVED on Aboud's
+            order (2026-12-08: "entirely remove the هري ابو روي button").
+            Surface only: the 'rewrite' mode, its server prompt and NoteBox's
+            🦜 marker for old records all stay — do not re-add the button. */}
         {/* Scratch message polisher (Aboud 2026-11-24): a free-text rewrite with
             the SOW-team persona, independent of the Compose boxes.
             Aboud 2026-12-03 — no scratch message polisher on the SVT tab. */}
