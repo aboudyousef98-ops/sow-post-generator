@@ -1000,6 +1000,9 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
             me={session?.displayName ?? settings.lastAuthor ?? settings.authors[0] ?? ''}
             meUsername={session?.username ?? ''}
             isAdmin={!session || session.role === 'admin'}
+            // Absent = 'sow' (lib/teamPerms.teamOf) — the no-migration
+            // default, and what a session stored before 2026-12-07 carries.
+            team={session?.team}
             authors={accountRoster}
             members={teamMembers}
             toast={toast}

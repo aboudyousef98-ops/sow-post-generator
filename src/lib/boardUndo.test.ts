@@ -266,3 +266,53 @@ describe('describeUndo — the toast line', () => {
     );
   });
 });
+
+// ---- the Pre-Design collab fields (Aboud 2026-12-07/08) ---------------------
+
+describe('svtPartner and flagReasons', () => {
+  it('svtPartner IS undoable — it is one display-name string, like coordinator', () => {
+    const row = mk({ svtPartner: 'Sara Al Najjar' });
+    const e = undoEntryFor(row, { svtPartner: '' }, labels, [], NOW)!;
+
+    expect(e.patch).toEqual({ svtPartner: 'Sara Al Najjar' });
+    expect(e.forward).toEqual({ svtPartner: '' });
+    expect(e.label).toBe('SVT partner back to “Sara Al Najjar” — John Smith');
+  });
+
+  it('picking up a FREE row undoes back to unclaimed, shown as the dash', () => {
+    const row = mk({});
+    const e = undoEntryFor(row, { svtPartner: 'Sara Al Najjar' }, labels, [], NOW)!;
+
+    expect(e.patch).toEqual({ svtPartner: undefined });
+    expect(e.label).toBe('SVT partner back to “—” — John Smith');
+  });
+
+  it('flagReasons is NOT undoable — the labels are not the ids (stage A)', () => {
+    const row = mk({ flagReasons: ['kw15'] });
+    // Alone, there is nothing to put on the stack at all.
+    expect(undoEntryFor(row, { flagReasons: ['kw15', 'multi_story'] }, labels, [], NOW)).toBeNull();
+  });
+
+  it('a write touching both puts back only the partner, and says so', () => {
+    const row = mk({ svtPartner: '', flagReasons: [] });
+    const e = undoEntryFor(
+      row,
+      { svtPartner: 'Sara Al Najjar', flagReasons: ['kw20'] },
+      labels,
+      [],
+      NOW,
+    )!;
+
+    expect(Object.keys(e.patch)).toEqual(['svtPartner']);
+    expect(e.label).toContain('SVT partner');
+  });
+
+  it('the conflict probe still protects it: a partner changed since is skipped', () => {
+    const row = mk({ svtPartner: 'Sara Al Najjar' });
+    const e = undoEntryFor(row, { svtPartner: '' }, labels, [], NOW)!;
+    // Somebody else (or a poll merge) paired the row again in between.
+    const moved = mk({ svtPartner: 'Another Person' });
+
+    expect(popUndo([e], [moved]).kind).toBe('conflict');
+  });
+});

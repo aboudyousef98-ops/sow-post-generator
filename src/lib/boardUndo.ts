@@ -49,12 +49,20 @@ const DASH = '—'; // same empty-value glyph the activity log and the cells use
  *     typed by a person; the import run has its own toast Undo;
  *   - `sourceUrl`/`requestedBy`: panel text inputs, where the browser's own
  *     text undo is the right Ctrl+Z.
+ *   - `flagReasons`: a LIST, and the only route back from a toast line is the
+ *     labels — which are not the ids (lib/flagReasons freezes the ids and
+ *     renames the labels freely), so "Flag reasons back to '≥15 kW'" could not
+ *     be trusted to mean the value that was actually there. Stage A's call,
+ *     kept deliberately when the column shipped (2026-12-08).
+ * `svtPartner` IS here: it is one display-name string, the exact shape as
+ * `coordinator` and `reviewer`, so every line above works on it unchanged.
  * `archivedAt` is undoable in ONE direction only — see `inverseOf`.
  */
 const UNDOABLE: readonly string[] = [
   'name',
   'coordinator',
   'reviewer',
+  'svtPartner',
   'statusId',
   'phaseId',
   'preDesignStatusId',

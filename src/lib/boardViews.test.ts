@@ -13,6 +13,9 @@ import {
   installFeedbackOf,
   idsBetween,
   isPresetActive,
+  matchesPerson,
+  sectionForProject,
+  sectionOf,
   selectedRows,
   sortByPreDesignStatus,
   sortByStatus,
@@ -713,5 +716,87 @@ describe('bandMove — where a dragged row actually lands', () => {
       expect(bandMove(mixed, 'y', 'x', byPredesign)).not.toBeNull();
       expect(bandMove(mixed, 'y', 'z', byPredesign)).toBeNull();
     });
+  });
+});
+
+// ---- the Pre-Design pairing (Aboud 2026-12-07) ------------------------------
+
+describe('matchesPerson', () => {
+  const ME = 'Sara Al Najjar';
+  const OMAR = 'Omar Rajab';
+
+  it('matches the SOW coordinator — what the filter always did', () => {
+    expect(matchesPerson(p({ coordinator: OMAR }), OMAR)).toBe(true);
+  });
+
+  it('matches the SVT partner too — the whole point of widening it', () => {
+    expect(matchesPerson(p({ coordinator: OMAR, svtPartner: ME }), ME)).toBe(true);
+  });
+
+  it('picking EITHER half of a pair returns the pair’s row — no second widget', () => {
+    const paired = p({ coordinator: OMAR, svtPartner: ME });
+    expect(matchesPerson(paired, OMAR)).toBe(true);
+    expect(matchesPerson(paired, ME)).toBe(true);
+  });
+
+  it('does not match somebody who is neither', () => {
+    expect(matchesPerson(p({ coordinator: OMAR, svtPartner: ME }), 'Anas Yaghmour')).toBe(false);
+  });
+
+  it('an absent svtPartner is simply not a match — no migration needed', () => {
+    expect(matchesPerson(p({ coordinator: OMAR }), ME)).toBe(false);
+  });
+
+  it('an EMPTY name matches nothing, so "nobody" never selects every free row', () => {
+    expect(matchesPerson(p({ coordinator: '', svtPartner: '' }), '')).toBe(false);
+    expect(matchesPerson(p({ coordinator: '', svtPartner: '' }), '  ')).toBe(false);
+  });
+
+  it('compares trimmed, like the person columns themselves', () => {
+    expect(matchesPerson(p({ coordinator: '', svtPartner: ` ${ME} ` }), ME)).toBe(true);
+    expect(matchesPerson(p({ coordinator: ` ${OMAR} ` }), OMAR)).toBe(true);
+  });
+});
+
+describe('sectionOf / sectionForProject', () => {
+  // The union and the derivation used to be a private copy inside BoardTab,
+  // which is the SPEC-GAP stage A flagged: a permission rule and the table it
+  // describes must agree about what a section IS. Pinned here now.
+  const byId = (id: string) => LABELS.find((l) => l.id === id);
+
+  it('agrees with splitSections, label for label', () => {
+    expect(sectionOf(byId('status-working'))).toBe('active');
+    expect(sectionOf(byId('status-predesign'))).toBe('predesign');
+    expect(sectionOf(byId('status-cancelled'))).toBe('scope');
+    expect(sectionOf(byId('status-done'))).toBe('done');
+  });
+
+  it('an unknown or missing label is "active" — a row is never hidden by accident', () => {
+    expect(sectionOf(undefined)).toBe('active');
+  });
+
+  it('keeps the precedence: done beats review beats pre-design beats out-of-scope', () => {
+    const both = { ...byId('status-predesign')!, isDone: true };
+    expect(sectionOf(both)).toBe('done');
+    const rev = { ...byId('status-predesign')!, review: true };
+    expect(sectionOf(rev)).toBe('review');
+  });
+
+  it('sectionForProject reads it off the row, which is what the gates ask', () => {
+    expect(sectionForProject(LABELS, p({ statusId: 'status-predesign' }))).toBe('predesign');
+    expect(sectionForProject(LABELS, p({ statusId: null }))).toBe('active');
+  });
+
+  it('every seeded status lands in the same section splitSections puts it in', () => {
+    // One assertion that cannot drift: the two implementations are checked
+    // against each other rather than against a list written out by hand.
+    for (const l of LABELS.filter((x) => x.columnKey === 'status')) {
+      const row = p({ id: l.id, statusId: l.id });
+      const s = splitSections([row], LABELS);
+      const where = sectionOf(l);
+      const bucket =
+        where === 'done' ? s.completed : where === 'review' ? s.installReview : where === 'predesign' ? s.preDesign : where === 'scope' ? s.outOfScope : s.active;
+      expect(bucket.map((x) => x.id)).toEqual([l.id]);
+    }
   });
 });

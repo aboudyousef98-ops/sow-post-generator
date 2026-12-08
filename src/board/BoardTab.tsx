@@ -51,7 +51,6 @@ import {
   fieldLabel,
   findSimilarProjects,
   isOutOfScopeLabel,
-  isPredesignLabel,
   isReviewLabel,
   labelById,
   linkedPosts,
@@ -88,6 +87,9 @@ import {
   isRedesignStale,
   isUnratedInstallSoon,
   idsBetween,
+  matchesPerson,
+  sectionOf,
+  sectionForProject,
   selectedRows,
   sortByPreDesignStatus,
   sortByStatus,
@@ -97,6 +99,15 @@ import {
   type Filters,
   type GroupKey,
 } from '../lib/boardViews';
+import {
+  canClaim,
+  canDeleteProject,
+  canEditField,
+  canSetPartner,
+  isSvt,
+  type BoardSection,
+} from '../lib/teamPerms';
+import { flagReasonLabels } from '../lib/flagReasons';
 import { relativeTime, isoToUs, todayIso } from '../lib/dates';
 import { hasSfNotes, type SfNotes } from '../lib/sfNotes';
 import { matchesSearch } from '../lib/boardSearch';
@@ -110,7 +121,7 @@ import {
   statusGate,
   updateCounts,
 } from '../lib/updates';
-import type { PostRecord } from '../types';
+import type { PostRecord, Session, Team } from '../types';
 import type { Toast } from '../components/Toast';
 import type {
   AutomationRule,
@@ -154,7 +165,16 @@ import SowBotAvatar from './SowBotAvatar';
 import EditLabelsModal from './EditLabelsModal';
 import ImportModal, { type ImportRequest } from './ImportModal';
 import Popover from './Popover';
-import { DateCell, LabelCell, NameCell, PersonCell, RatingCell, UpdatedCell, initialsOf } from './cells';
+import {
+  DateCell,
+  FlagReasonsCell,
+  LabelCell,
+  NameCell,
+  PersonCell,
+  RatingCell,
+  UpdatedCell,
+  initialsOf,
+} from './cells';
 
 const KEY_WIDTHS = 'sowpost.board.colWidths.v1';
 const KEY_VISIBILITY = 'sowpost.board.colVisibility.v2'; // v2: Last update now defaults visible
@@ -170,25 +190,21 @@ const KEY_ORDER = 'sowpost.board.colOrder.v1';
 // Filters / NO_FILTERS now live in lib/boardViews so the view presets can be
 // unit-tested without a DOM.
 
-/** Which of the board's five sections a status label puts a row in. */
-type Section = 'active' | 'predesign' | 'review' | 'scope' | 'done';
-
-const SECTION_TITLE: Record<Section, string> = {
+/**
+ * Section titles. The UNION and the function that derives it moved out on
+ * 2026-12-08: `BoardSection` lives in lib/teamPerms (the permission rules are
+ * written in it) and `sectionOf`/`sectionForProject` in lib/boardViews. This
+ * file used to declare its own copy of both, which is the SPEC-GAP stage A
+ * flagged — a permission rule and the table it describes must not be able to
+ * disagree about what a section is. Only the on-screen words stay here.
+ */
+const SECTION_TITLE: Record<BoardSection, string> = {
   active: 'Active Projects',
   predesign: 'Pre-Design',
   review: 'Installation Review',
   scope: 'Out of SOW scope',
   done: 'Completed projects',
 };
-
-function sectionOf(label: BoardLabel | undefined): Section {
-  // Same precedence as splitSections: done, review, pre-design, out-of-scope.
-  if (label?.isDone) return 'done';
-  if (isReviewLabel(label)) return 'review';
-  if (isPredesignLabel(label)) return 'predesign';
-  if (isOutOfScopeLabel(label)) return 'scope';
-  return 'active';
-}
 
 /**
  * "…but 3 out-of-scope and 25 completed ones do" — the tail of the empty-table
@@ -203,14 +219,36 @@ function matchesBelow(scope: number, done: number): string {
   return `${parts.join(' and ')} ${total === 1 ? 'one does' : 'ones do'}`;
 }
 
-/** Patch field → the board column it belongs to, for the permissions guard. */
+/**
+ * Columns that exist in the Pre-Design section and nowhere else.
+ *
+ * Forced per table rather than stored, and kept OFF the Columns ▾ menu — a
+ * checkbox the section overrides either way is a lying checkbox (Aboud
+ * 2026-11-05, about Pre-Design status; `svtPartner` and `flagReasons` joined
+ * on the same terms 2026-12-07).
+ */
+const PREDESIGN_ONLY: readonly string[] = ['predesignStatus', 'svtPartner', 'flagReasons'];
+const PREDESIGN_OFF: VisibilityState = Object.fromEntries(PREDESIGN_ONLY.map((c) => [c, false]));
+const PREDESIGN_ON: VisibilityState = Object.fromEntries(PREDESIGN_ONLY.map((c) => [c, true]));
+
+/**
+ * Patch field → the board column it belongs to, for the permissions guard.
+ *
+ * ⚠ MIRRORED by `FIELD_COLUMN` in netlify/functions/bot.mts and by
+ * `MANAGEABLE_COLUMNS` in lib/columnPerms — a field one of the three omits is
+ * a field somebody can write past a restriction the other two enforce. All
+ * three or none. `svtPartner`/`flagReasons` joined on 2026-12-08, the same
+ * change that gave them board columns to restrict.
+ */
 const PATCH_COLUMN: [string, string][] = [
   ['name', 'name'],
   ['coordinator', 'coordinator'],
   ['reviewer', 'reviewer'],
+  ['svtPartner', 'svtPartner'],
   ['statusId', 'status'],
   ['phaseId', 'phase'],
   ['preDesignStatusId', 'predesignStatus'],
+  ['flagReasons', 'flagReasons'],
   ['designedDate', 'designedDate'],
   ['rating', 'rating'],
 ];
@@ -250,6 +288,13 @@ interface Props {
   /** Signed-in USERNAME — what column permissions key on (renames can't flip access). */
   meUsername: string;
   isAdmin: boolean;
+  /**
+   * The signed-in team (lib/teamPerms), 2026-12-08. OPTIONAL and absent means
+   * 'sow' — the no-migration contract: every account that existed before teams
+   * did has no team, and the board must behave for them exactly as it did
+   * yesterday. Only an explicitly ticked 'svt' is narrowed.
+   */
+  team?: Team;
   authors: string[];
   /** The team roster for the permissions pickers. */
   members: TeamMember[];
@@ -410,7 +455,8 @@ function ColumnFilter({
 
 function RowMenu({
   project,
-  isAdmin,
+  canArchive,
+  canDelete,
   onOpenCompose,
   onCopyName,
   onActivity,
@@ -420,7 +466,14 @@ function RowMenu({
   onDelete,
 }: {
   project: BoardProject;
-  isAdmin: boolean;
+  /**
+   * Archive/Restore used to be open to everyone. It is now gated too, because
+   * an SVT guest moving a SOW row out of sight is the same kind of act as
+   * deleting it (lib/teamPerms: `archivedAt` is not on their whitelist).
+   */
+  canArchive: boolean;
+  /** `canDeleteProject` — admin, and never an SVT account. */
+  canDelete: boolean;
   onOpenCompose: () => void;
   onCopyName: () => void;
   onActivity: () => void;
@@ -457,16 +510,17 @@ function RowMenu({
         <button type="button" role="menuitem" className="board-menu-item" onClick={act(onActivity)}>
           View activity
         </button>
-        {project.archivedAt ? (
-          <button type="button" role="menuitem" className="board-menu-item" onClick={act(onRestore)}>
-            Restore
-          </button>
-        ) : (
-          <button type="button" role="menuitem" className="board-menu-item" onClick={act(onArchive)}>
-            Archive
-          </button>
-        )}
-        {isAdmin && (
+        {canArchive &&
+          (project.archivedAt ? (
+            <button type="button" role="menuitem" className="board-menu-item" onClick={act(onRestore)}>
+              Restore
+            </button>
+          ) : (
+            <button type="button" role="menuitem" className="board-menu-item" onClick={act(onArchive)}>
+              Archive
+            </button>
+          ))}
+        {canDelete && (
           <button type="button" role="menuitem" className="board-menu-item danger" onClick={act(onDelete)}>
             Delete permanently
           </button>
@@ -1017,6 +1071,7 @@ export default function BoardTab({
   me,
   meUsername,
   isAdmin,
+  team,
   authors,
   members,
   toast,
@@ -1025,6 +1080,34 @@ export default function BoardTab({
   focusId,
   onFocusHandled,
 }: Props) {
+  /**
+   * The signed-in identity in the shape lib/teamPerms speaks (2026-12-08).
+   *
+   * Rebuilt from the three props the board already had rather than threading a
+   * whole `Session` down: those three ARE the session as far as this file is
+   * concerned, and a fourth optional prop keeps every existing caller (and
+   * every existing test) compiling and behaving identically.
+   */
+  const meSession: Session = useMemo(
+    () => ({
+      username: meUsername,
+      displayName: me,
+      role: isAdmin ? 'admin' : 'member',
+      ...(team ? { team } : {}),
+    }),
+    [meUsername, me, isAdmin, team],
+  );
+  /**
+   * The one flag the whole file branches on. Every gate below is
+   * `!svt || <rule>`, so for SOW / designer / lead / an account with no team
+   * at all the board is byte-for-byte what it was before this change.
+   *
+   * Client-side scoping for an honest team — the SAME trust model as
+   * lib/columnPerms and as the Phase 9 login itself. It decides what the UI
+   * offers; it is not security, and the comments on each gate say so.
+   */
+  const svt = isSvt(meSession);
+  const mayDeleteProjects = canDeleteProject(meSession);
   // Search text is deliberately NOT carried into the next session (Aboud
   // 2026-11-26) — a stale "Omar" in the box reads as "the board lost rows"
   // until someone notices and clears it. Every other filter still persists.
@@ -1173,6 +1256,13 @@ export default function BoardTab({
   // count plus a highlighted funnel say when one is on.
   const [columnFilters, setColumnFilters] = useState<Record<string, string[]>>({});
   const [filterMenu, setFilterMenu] = useState<string | null>(null);
+  /**
+   * Which row's "Flag reasons" popover is open (2026-12-07) — the project id,
+   * or null. Up here with `filterMenu` for the same reason: a multi-select has
+   * to stay open across several ticks, and a write remounts the cell that
+   * would otherwise be holding the flag. See FlagReasonsCell.
+   */
+  const [flagsMenu, setFlagsMenu] = useState<string | null>(null);
   // Fixed for the lifetime of the render pass, so every row is aged against
   // the same "today" (and a test can't straddle midnight).
   const today = todayIso();
@@ -1322,6 +1412,50 @@ export default function BoardTab({
     return true;
   };
 
+  // ---- team scoping (Aboud 2026-12-07, the SVT/Pre-Design collab) -----------
+
+  /** Which section a row sits in right now — the question every rule asks. */
+  const sectionFor = (p: BoardProject): BoardSection => sectionForProject(boardRef.current.labels, p);
+
+  /**
+   * May this session edit this field on this row, by TEAM?
+   *
+   * `true` for everyone but SVT, always — see `svt` above. It is deliberately
+   * NOT asked about column permissions: those keep their established
+   * behaviour (clickable cell, write refused with a toast naming the column),
+   * and this one disables the control instead, because an SVT guest is not
+   * "temporarily restricted on one column", they are looking at somebody
+   * else's board.
+   */
+  const teamCanEdit = (p: BoardProject, field: string): boolean =>
+    !svt || canEditField(meSession, p, sectionFor(p), field);
+
+  /**
+   * The write-side half of the same rule — the backstop under every editor.
+   *
+   * It sits at the mutation funnels (applyPatch / applyWithAutomations /
+   * bulkApply) exactly like `refuseIfBlocked`, so the project panel, the
+   * activity-log revert, Ctrl+Z and anything added later are all covered by
+   * construction rather than by remembering. `svtPartner` is checked by VALUE
+   * (`canSetPartner`), because "may change the pairing" and "may change it to
+   * THAT" are different questions.
+   */
+  const refuseIfTeamBlocked = (project: BoardProject, patch: ProjectPatch): boolean => {
+    if (!svt) return false;
+    const section = sectionFor(project);
+    for (const field of Object.keys(patch)) {
+      if (field === 'svtPartner') {
+        if (canSetPartner(meSession, project, section, String(patch.svtPartner ?? ''))) continue;
+        toast('You can pick up a free Pre-Design project, or drop your own — not reassign someone else’s.');
+        return true;
+      }
+      if (canEditField(meSession, project, section, field)) continue;
+      toast('View only — SVT edits the Pre-Design analysis on projects you are paired on.');
+      return true;
+    }
+    return false;
+  };
+
   /** Write one column's permission rule — admin-only UI reaches this. */
   const setColumnPerm = (columnKey: string, patch: Parameters<typeof setPerm>[2]) => {
     const cur = boardRef.current;
@@ -1368,6 +1502,9 @@ export default function BoardTab({
     alsoLog?: BoardActivity,
   ) => {
     if (refuseIfBlocked(rawPatch)) return;
+    // The team gate, at the single source of mutation for the same reason the
+    // column gate is here: every write path inherits it (2026-12-08).
+    if (refuseIfTeamBlocked(project, rawPatch)) return;
     const cur = boardRef.current;
     // Entering Pre-Design seeds the sub-status default — here, at the single
     // source of mutation, so every entry route gets it (audit 2026-11-15).
@@ -1418,6 +1555,7 @@ export default function BoardTab({
    */
   const applyWithAutomations = (project: BoardProject, patch: ProjectPatch) => {
     if (refuseIfBlocked(patch)) return;
+    if (refuseIfTeamBlocked(project, patch)) return;
     const matched = matchingRules(boardRef.current.automations, project, patch, me);
     if (matched.length === 0) {
       applyPatch(project, patch);
@@ -1591,6 +1729,13 @@ export default function BoardTab({
   ) => {
     if (rows.length === 0) return;
     if (refuseIfBlocked(patch)) return;
+    // The bulk bar is not rendered for an SVT session at all, so this is the
+    // belt to that braces: one explanation written once across 20 SOW rows is
+    // not something a guest team does, whatever reaches this function.
+    if (svt) {
+      toast('View only — bulk changes are the SOW team’s.');
+      return;
+    }
     const cur = boardRef.current;
     const now = new Date().toISOString();
     const ids = new Set(rows.map((r) => r.id));
@@ -1645,6 +1790,12 @@ export default function BoardTab({
    */
   const bulkLifecycle = (rows: BoardProject[], action: 'archive' | 'delete') => {
     if (rows.length === 0) return;
+    // Not routed through bulkApply (see the comment above), so it needs the
+    // team gate said out loud rather than inherited.
+    if (svt) {
+      toast('View only — archiving and deleting are the SOW team’s.');
+      return;
+    }
     const cur = boardRef.current;
     const now = new Date().toISOString();
     const ids = new Set(rows.map((r) => r.id));
@@ -1997,6 +2148,10 @@ export default function BoardTab({
   const create = (force: boolean) => {
     const name = cleanName(addName);
     if (!name) return;
+    // The add row is not rendered for an SVT session; this is the guard under
+    // it. A project is the SOW team's record of its own work — SVT is invited
+    // onto a row, it does not open one.
+    if (svt) return;
     const cur = boardRef.current;
     if (!force) {
       // Fuzzy, not just exact (Aboud 2026-11-23, item 5): "antony torres" must
@@ -2056,10 +2211,18 @@ export default function BoardTab({
       // required. Before this, searching a person's name found nothing at all
       // (Aboud 2026-10-17 #9) — see src/lib/boardSearch.ts.
       .filter((p) => (needle ? matchesSearch(p, needle) : true))
-      .filter((p) => (filters.coordinators.length ? filters.coordinators.includes(p.coordinator) : true))
+      // The Person filter (2026-12-07) — EXTENDED, not duplicated: it matches
+      // the SOW coordinator OR the SVT partner, so picking a name shows that
+      // person's whole load, and picking either half of a pre-design pair
+      // shows the pair. A separate "pair" control would have been a second
+      // way to ask the same question (lib/boardViews.matchesPerson).
+      .filter((p) => (filters.coordinators.length ? filters.coordinators.some((c) => matchesPerson(p, c)) : true))
       .filter((p) => (filters.statusIds.length ? filters.statusIds.includes(p.statusId ?? '') : true))
       .filter((p) => (filters.phaseIds.length ? filters.phaseIds.includes(p.phaseId ?? '') : true))
-      .filter((p) => (filters.mine ? p.coordinator === me : true))
+      // "My projects" is the same rule asked about the signed-in name, which
+      // is what makes the toggle useful to an SVT member at all: before this
+      // it answered "projects I coordinate", and they coordinate none.
+      .filter((p) => (filters.mine ? matchesPerson(p, me) : true))
       // Designed-date range: ISO strings compare correctly as text. A row
       // with no date is hidden while a range is set — it can't be "inside" it.
       .filter((p) =>
@@ -2335,17 +2498,22 @@ export default function BoardTab({
         id: 'select',
         // Doubles as the aging marker — the left edge is where the eye lands,
         // and it needs no extra column of its own.
-        header: () => (
-          <input
-            type="checkbox"
-            aria-label="Select all shown"
-            checked={allShownSelected}
-            ref={(el) => {
-              if (el) el.indeterminate = someShownSelected && !allShownSelected;
-            }}
-            onChange={(e) => toggleAllShown(e.target.checked)}
-          />
-        ),
+        // The checkbox is the way INTO the bulk bar, and an SVT session has no
+        // bulk bar — so it has no checkbox either, rather than one that ticks
+        // and then offers nothing. The column itself stays: it is also the
+        // aging-dot gutter, which is information, not an action.
+        header: () =>
+          svt ? null : (
+            <input
+              type="checkbox"
+              aria-label="Select all shown"
+              checked={allShownSelected}
+              ref={(el) => {
+                if (el) el.indeterminate = someShownSelected && !allShownSelected;
+              }}
+              onChange={(e) => toggleAllShown(e.target.checked)}
+            />
+          ),
         size: 40,
         minSize: 40,
         maxSize: 40,
@@ -2360,14 +2528,16 @@ export default function BoardTab({
           const soon = state === 'none' && !isCancelled(row.original) && isUnratedInstallSoon(row.original, install, today);
           return (
             <span className="board-select-cell">
-              <input
-                type="checkbox"
-                aria-label={`Select ${row.original.name}`}
-                checked={Boolean(selected[row.original.id])}
-                onChange={(e) =>
-                  setSelected((s) => ({ ...s, [row.original.id]: e.target.checked }))
-                }
-              />
+              {!svt && (
+                <input
+                  type="checkbox"
+                  aria-label={`Select ${row.original.name}`}
+                  checked={Boolean(selected[row.original.id])}
+                  onChange={(e) =>
+                    setSelected((s) => ({ ...s, [row.original.id]: e.target.checked }))
+                  }
+                />
+              )}
               {state !== 'none' ? (
                 <span
                   className={`board-aging-dot ${state}`}
@@ -2394,7 +2564,11 @@ export default function BoardTab({
         accessorFn: (p) => p.name.toLowerCase(),
         cell: ({ row }) => (
           <div className="board-name-wrap">
-            <NameCell project={row.original} onRename={(name) => applyPatch(row.original, { name: cleanName(name) })} />
+            <NameCell
+              project={row.original}
+              canEdit={teamCanEdit(row.original, 'name')}
+              onRename={(name) => applyPatch(row.original, { name: cleanName(name) })}
+            />
             {/* ONE chip beside the name for the whole project panel (Aboud
                 2026-11-15: the Updates column moved here, then the separate
                 requests chip merged in — "their feature is the same"). Quiet
@@ -2474,7 +2648,8 @@ export default function BoardTab({
               : null}
             <RowMenu
               project={row.original}
-              isAdmin={isAdmin}
+              canArchive={teamCanEdit(row.original, 'archivedAt')}
+              canDelete={mayDeleteProjects}
               onOpenCompose={() => onOpenCompose(row.original)}
               onCopyName={() => {
                 navigator.clipboard?.writeText(row.original.name);
@@ -2502,6 +2677,7 @@ export default function BoardTab({
             value={row.original.coordinator}
             authors={authors}
             me={me}
+            canEdit={teamCanEdit(row.original, 'coordinator')}
             onPick={(coordinator) => applyPatch(row.original, { coordinator })}
           />
         ),
@@ -2523,9 +2699,68 @@ export default function BoardTab({
             authors={authors}
             me={me}
             label="Reviewer"
+            canEdit={teamCanEdit(row.original, 'reviewer')}
             onPick={(reviewer) => applyPatch(row.original, { reviewer })}
           />
         ),
+      },
+      {
+        /**
+         * The SVT member paired with the SOW coordinator on a pre-design
+         * project (Aboud 2026-12-07). Section-scoped to Pre-Design and nowhere
+         * else — the `preDesignStatusId` recipe, not `reviewer`'s: a pairing
+         * only exists while the row is in that section, and it is what gives
+         * the SVT member their edit on it (lib/teamPerms). It is therefore
+         * forced per table (see `visibilityPredesign`) and kept out of the
+         * Columns ▾ menu, so it cannot be switched on where it means nothing.
+         *
+         * With `coordinator` already on every row, Pre-Design now carries BOTH
+         * names side by side, which is what "I want to see who is paired with
+         * who" asked for — no extra widget.
+         */
+        id: 'svtPartner',
+        header: 'SVT partner',
+        size: 170,
+        minSize: 110,
+        maxSize: 800,
+        accessorFn: (p) => p.svtPartner || undefined,
+        sortUndefined: 'last',
+        cell: ({ row }) => {
+          const p = row.original;
+          const held = (p.svtPartner ?? '').trim();
+          const section = sectionFor(p);
+          // ONE CLICK to pick up a free row — the SVT member's entire entry
+          // into the collab. Opening a roster picker to find your own name,
+          // on the one row you are allowed to write it to, is three gestures
+          // for a decision with a single possible answer.
+          if (svt && !held && canSetPartner(meSession, p, section, me)) {
+            return (
+              <button
+                type="button"
+                className="btn small secondary board-pickup"
+                title="Pair yourself with this project"
+                onClick={() => applyPatch(p, { svtPartner: me })}
+              >
+                Pick up
+              </button>
+            );
+          }
+          return (
+            <PersonCell
+              value={held}
+              // An SVT member may only ever write their OWN name, or clear a
+              // claim that is already theirs (canSetPartner). So the menu is
+              // narrowed to exactly that — their name plus Unassigned. The
+              // full roster would be a menu where five of six choices toast
+              // a refusal.
+              authors={svt ? [me] : authors}
+              me={me}
+              label="SVT partner"
+              canEdit={!svt || canClaim(meSession, p, section)}
+              onPick={(svtPartner) => applyPatch(p, { svtPartner })}
+            />
+          );
+        },
       },
       {
         id: 'status',
@@ -2540,6 +2775,10 @@ export default function BoardTab({
             labels={board.labels}
             columnKey="status"
             valueId={row.original.statusId}
+            // Deliberately NOT on the SVT whitelist: moving a row out of
+            // Pre-Design is what ENDS their own access to it, so it cannot be
+            // theirs to do (lib/teamPerms.editableFieldsForSvt).
+            canEdit={teamCanEdit(row.original, 'statusId')}
             onPick={(statusId) => {
               const prev = row.original.statusId;
               // Entering Pre-Design seeds the sub-status default centrally —
@@ -2594,8 +2833,43 @@ export default function BoardTab({
             labels={board.labels}
             columnKey="predesign"
             valueId={row.original.preDesignStatusId ?? null}
+            canEdit={teamCanEdit(row.original, 'preDesignStatusId')}
             onPick={(preDesignStatusId) => applyPatch(row.original, { preDesignStatusId })}
-            onEditLabels={() => setEditLabels('predesign')}
+            // The label SET is the team's, not the guest's: an SVT member
+            // picks a sub-status and does not get the editor that renames or
+            // archives the choices for everybody.
+            onEditLabels={svt ? undefined : () => setEditLabels('predesign')}
+          />
+        ),
+      },
+      {
+        /**
+         * Why this project was flagged for pre-design analysis (Aboud
+         * 2026-12-07) — the same section scoping and the same reasoning as the
+         * two columns above: the question only exists for a row in Pre-Design.
+         *
+         * Stores FLAG_REASONS ids; SOW Bot writes the same ids through the bot
+         * API, so the board and the bot are editing one field, not two
+         * (lib/flagReasons freezes the ids for exactly that reason).
+         */
+        id: 'flagReasons',
+        header: 'Flag reasons',
+        size: 220,
+        minSize: 120,
+        maxSize: 800,
+        // Sorted by the WORDS, so the column groups the way it reads.
+        accessorFn: (p) => flagReasonLabels(p.flagReasons).join(', ') || undefined,
+        sortUndefined: 'last',
+        cell: ({ row }) => (
+          <FlagReasonsCell
+            value={row.original.flagReasons}
+            canEdit={teamCanEdit(row.original, 'flagReasons')}
+            // Held HERE, like `filterMenu` — see FlagReasonsCell's own comment:
+            // each write remounts the cell, so state inside it could only ever
+            // survive one tick, and reasons are picked two and three at a time.
+            open={flagsMenu === row.original.id}
+            onOpenChange={(v) => setFlagsMenu(v ? row.original.id : null)}
+            onPick={(flagReasons) => applyPatch(row.original, { flagReasons })}
           />
         ),
       },
@@ -2608,7 +2882,11 @@ export default function BoardTab({
         accessorFn: (p) => p.designedDate ?? undefined, // ISO sorts chronologically as text
         sortUndefined: 'last',
         cell: ({ row }) => (
-          <DateCell value={row.original.designedDate} onPick={(designedDate) => applyPatch(row.original, { designedDate })} />
+          <DateCell
+            value={row.original.designedDate}
+            canEdit={teamCanEdit(row.original, 'designedDate')}
+            onPick={(designedDate) => applyPatch(row.original, { designedDate })}
+          />
         ),
       },
       {
@@ -2655,8 +2933,9 @@ export default function BoardTab({
             labels={board.labels}
             columnKey="phase"
             valueId={row.original.phaseId}
+            canEdit={teamCanEdit(row.original, 'phaseId')}
             onPick={(phaseId) => applyPatch(row.original, { phaseId })}
-            onEditLabels={() => setEditLabels('phase')}
+            onEditLabels={svt ? undefined : () => setEditLabels('phase')}
           />
         ),
       },
@@ -2670,7 +2949,11 @@ export default function BoardTab({
         sortUndefined: 'last',
         cell: ({ row }) => (
           // 4 and 5 stars go through the gate — they must say why (#3).
-          <RatingCell value={row.original.rating} onPick={(rating) => guardedPatch(row.original, { rating })} />
+          <RatingCell
+            value={row.original.rating}
+            canEdit={teamCanEdit(row.original, 'rating')}
+            onPick={(rating) => guardedPatch(row.original, { rating })}
+          />
         ),
       },
       // The Updates COLUMN was retired 2026-11-15 (Aboud: "move it from
@@ -2740,7 +3023,10 @@ export default function BoardTab({
             <FieldCell
               field={f}
               raw={row.original[f.id as `f_${string}`]}
-              canEdit={canEditColumn(board.columnPerms, f.id, meUsername, isAdmin)}
+              // Both gates, ANDed: the per-column rule (which already
+              // rendered this cell read-only) and the team rule — no `f_…`
+              // column is on the SVT whitelist.
+              canEdit={canEditColumn(board.columnPerms, f.id, meUsername, isAdmin) && teamCanEdit(row.original, f.id)}
               authors={authors}
               onPatch={(v) => {
                 const before = formatValue(f, readValue(f, row.original[f.id as `f_${string}`]));
@@ -2759,7 +3045,7 @@ export default function BoardTab({
     // applyPatch/archive/etc. read boardRef, so the defs only need to refresh
     // when the data they RENDER changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [board.labels, board.activity, authors, me, isAdmin, postsByProject, installByProject, updateCountById, openReqCountById, today, cancelledIds, selected, allShownSelected, someShownSelected, teamFields, board.columnPerms, meUsername],
+    [board.labels, board.activity, authors, me, isAdmin, postsByProject, installByProject, updateCountById, openReqCountById, today, cancelledIds, selected, allShownSelected, someShownSelected, teamFields, board.columnPerms, meUsername, svt, meSession, mayDeleteProjects, flagsMenu],
   );
 
   // Reconciled every render: a saved order from an older release must not hide
@@ -2806,12 +3092,18 @@ export default function BoardTab({
   // Pre-Design sub-status is NOT part of this change: it is a sub-status of one
   // status and genuinely means nothing in the other sections, so it keeps its
   // per-section scoping (Aboud 2026-11-15).
+  //
+  // `svtPartner` and `flagReasons` (2026-12-07) are scoped the SAME way, for
+  // the same reason — a pairing and a flag reason are facts about a row that
+  // is in Pre-Design, and an empty column in four other tables is four
+  // columns of noise. All three are forced here rather than stored, and all
+  // three are kept out of the Columns ▾ menu below.
   const visibilityBase = useMemo(
-    () => ({ ...columnVisibility, predesignStatus: false, ...hiddenOverride }),
+    () => ({ ...columnVisibility, ...PREDESIGN_OFF, ...hiddenOverride }),
     [columnVisibility, hiddenOverride],
   );
   const visibilityPredesign = useMemo(
-    () => ({ ...columnVisibility, predesignStatus: true, ...hiddenOverride }),
+    () => ({ ...columnVisibility, ...PREDESIGN_ON, ...hiddenOverride }),
     [columnVisibility, hiddenOverride],
   );
 
@@ -2979,9 +3271,13 @@ export default function BoardTab({
             per-chip, which keeps the same guarantee — a narrowed board never
             reads as missing data — with more information. */}
         <span style={{ flex: 1 }} />
-        <button type="button" className="btn primary" onClick={() => addRef.current?.focus()}>
-          + New project
-        </button>
+        {/* A project is the SOW team's record of its own work. SVT is invited
+            onto a row (the pairing); it does not open one. */}
+        {!svt && (
+          <button type="button" className="btn primary" onClick={() => addRef.current?.focus()}>
+            + New project
+          </button>
+        )}
       </div>
 
       <div className="card list-card">
@@ -3060,7 +3356,7 @@ export default function BoardTab({
                 type="button"
                 className="btn small secondary board-filter-btn"
                 aria-expanded={filtersOpen}
-                title="Coordinator · Status · Design/Schedule · My projects · Unrated+soon · Archived · Cancelled · Redesign · Designed dates"
+                title="Person (coordinator or SVT partner) · Status · Design/Schedule · My projects · Unrated+soon · Archived · Cancelled · Redesign · Designed dates"
               >
                 Filter
                 {activeChips.length > 0 && (
@@ -3073,8 +3369,13 @@ export default function BoardTab({
           >
             <div className="board-filterpop">
               <div className="board-filterpop-grp">Who / what</div>
+          {/* ONE people control, widened rather than twinned (2026-12-07):
+              it matches the SOW coordinator OR the SVT partner, so picking a
+              name shows that person's whole load — and picking either half
+              of a pre-design pair shows the pair, which is what a "pair view"
+              would have been a second control for. */}
           <FilterSelect
-            label="Coordinator"
+            label="Person"
             options={authors.map((a) => ({ id: a, name: a }))}
             selected={filters.coordinators}
             onChange={(coordinators) => setFilters({ ...filters, coordinators })}
@@ -3095,6 +3396,7 @@ export default function BoardTab({
           <button
             type="button"
             className={`btn small secondary ${filters.mine ? 'board-filter-on' : ''}`}
+            title="Projects I coordinate, or am paired on as the SVT partner"
             onClick={() => setFilters({ ...filters, mine: !filters.mine })}
           >
             My projects
@@ -3228,35 +3530,44 @@ export default function BoardTab({
                 Ask the board
               </button>
 
+              {/* Everything in this group but Export WRITES to the board, so
+                  an SVT session gets the group with only the read item in it
+                  (2026-12-07). One rule — "a guest team reads the board and
+                  edits the pre-design analysis" — rather than a judgement per
+                  menu item. */}
               <div className="board-menu-group">Data</div>
-              <button
-                type="button"
-                role="menuitem"
-                className="board-menu-item"
-                onClick={() => {
-                  setActionsMenu(false);
-                  setSlackOpen(true);
-                }}
-              >
-                <span className="ico" aria-hidden="true">
-                  📥
-                </span>
-                Paste from Slack
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className="board-menu-item"
-                onClick={() => {
-                  setActionsMenu(false);
-                  setImportOpen(true);
-                }}
-              >
-                <span className="ico" aria-hidden="true">
-                  ☁️
-                </span>
-                Import from Salesforce
-              </button>
+              {!svt && (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="board-menu-item"
+                    onClick={() => {
+                      setActionsMenu(false);
+                      setSlackOpen(true);
+                    }}
+                  >
+                    <span className="ico" aria-hidden="true">
+                      📥
+                    </span>
+                    Paste from Slack
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="board-menu-item"
+                    onClick={() => {
+                      setActionsMenu(false);
+                      setImportOpen(true);
+                    }}
+                  >
+                    <span className="ico" aria-hidden="true">
+                      ☁️
+                    </span>
+                    Import from Salesforce
+                  </button>
+                </>
+              )}
               {/* Honours the archived filter, so what downloads is what is on
                   screen (Aboud 2026-11-17). */}
               <button
@@ -3274,14 +3585,17 @@ export default function BoardTab({
                 Export board
               </button>
 
-              <div className="board-menu-group">Automation</div>
+              {/* The whole Automation group is a SOW-team control surface: a
+                  bot sweep writes notes across the board, and an automation
+                  rule changes how everybody's rows behave. Hidden for SVT. */}
+              {!svt && <div className="board-menu-group">Automation</div>}
               {/* No selection needed: an empty projectIds list is SOW Bot's own
                   "every in-scope project that doesn't have a note yet."
                   Hidden while rows are selected — the bulk-selection bar's own
                   "Run SOW Bot" takes over then, so one label never means two
                   scopes at once. Hidden for anyone not signed in (SOW Bot's
                   own ask); the server enforces that too. */}
-              {picked.length === 0 && meUsername.trim() !== '' && (
+              {!svt && picked.length === 0 && meUsername.trim() !== '' && (
                 <button
                   type="button"
                   role="menuitem"
@@ -3305,22 +3619,27 @@ export default function BoardTab({
                   {sowBotBusy ? 'Running…' : 'Run SOW Bot'}
                 </button>
               )}
-              <button
-                type="button"
-                role="menuitem"
-                className="board-menu-item"
-                onClick={() => {
-                  setActionsMenu(false);
-                  setAutoOpen(true);
-                }}
-              >
-                <span className="ico" aria-hidden="true">
-                  ⚡
-                </span>
-                Automations
-              </button>
+              {!svt && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="board-menu-item"
+                  onClick={() => {
+                    setActionsMenu(false);
+                    setAutoOpen(true);
+                  }}
+                >
+                  <span className="ico" aria-hidden="true">
+                    ⚡
+                  </span>
+                  Automations
+                </button>
+              )}
 
-              {isAdmin && (
+              {/* `!svt` for the same reason canDeleteProject excludes an SVT
+                  admin: administering the SOW board's columns is not a thing a
+                  guest team does, even if someone ticks admin by mistake. */}
+              {isAdmin && !svt && (
                 <>
                   <div className="board-menu-group">Setup</div>
                   <button
@@ -3353,17 +3672,18 @@ export default function BoardTab({
             <div className="board-menu">
               {table
                 .getAllLeafColumns()
-                // `name` and `select` are pinned. `predesignStatus` stays off
-                // the menu because it belongs to its own section alone (Aboud
-                // 2026-11-05) — offering a toggle the section overrides either
-                // way would just be a lying checkbox. `reviewer` LEFT this
-                // list on 2026-12-01: it now shows in every section, so it is
-                // an ordinary column and must be switchable like the rest.
+                // `name` and `select` are pinned. The PREDESIGN_ONLY columns
+                // stay off the menu because they belong to their own section
+                // alone (Aboud 2026-11-05) — offering a toggle the section
+                // overrides either way would just be a lying checkbox.
+                // `reviewer` LEFT this list on 2026-12-01: it now shows in
+                // every section, so it is an ordinary column and must be
+                // switchable like the rest.
                 .filter(
                   (c) =>
                     c.id !== 'name' &&
                     c.id !== 'select' &&
-                    c.id !== 'predesignStatus' &&
+                    !PREDESIGN_ONLY.includes(c.id) &&
                     // A permissions-hidden column must not be re-enableable.
                     !hiddenCols.has(c.id),
                 )
@@ -3408,7 +3728,7 @@ export default function BoardTab({
               NEXT TO Columns ▾ rather than inside it: the approved mock put
               the trigger on the table surface, and a creation action buried
               inside a visibility menu is where features go to be undiscovered. */}
-          {meUsername.trim() !== '' && (
+          {!svt && meUsername.trim() !== '' && (
             <Popover
               open={addColOpen}
               onOpenChange={setAddColOpen}
@@ -3503,6 +3823,7 @@ export default function BoardTab({
           }
         />
 
+        {!svt && (
         <div className="board-add">
           <span className="board-avatar add">+</span>
           <input
@@ -3535,6 +3856,7 @@ export default function BoardTab({
             </span>
           )}
         </div>
+        )}
         </>
         )}
       </div>
@@ -3612,7 +3934,10 @@ export default function BoardTab({
         selectedIds={selected}
       />
 
-      {picked.length > 0 && (
+      {/* No bulk bar for an SVT session — and no row checkboxes either (see
+          the `select` column), so the bar cannot be reached rather than being
+          reachable and refusing. */}
+      {!svt && picked.length > 0 && (
         <div className="board-bulk-bar" role="region" aria-label="Bulk actions">
           <span className="board-bulk-count">
             {picked.length} selected

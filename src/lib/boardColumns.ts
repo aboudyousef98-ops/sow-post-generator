@@ -10,6 +10,7 @@
 // ids instead of the words in front of them.
 
 import type { BoardLabel, BoardProject } from '../board/types';
+import { flagReasonLabels } from './flagReasons';
 
 /** Shown, and filterable, when a cell is blank. */
 export const EMPTY_VALUE = '—';
@@ -48,6 +49,15 @@ export function columnDisplayValue(p: BoardProject, columnId: string, ctx: Colum
       return p.coordinator.trim() || EMPTY_VALUE;
     case 'reviewer':
       return (p.reviewer ?? '').trim() || EMPTY_VALUE;
+    case 'svtPartner':
+      return (p.svtPartner ?? '').trim() || EMPTY_VALUE;
+    case 'flagReasons': {
+      // The WORDS, never the ids — this list is read by a human picking a
+      // value out of their own column, and `kw15` is not that (lib/flagReasons
+      // also keeps an unknown id visible rather than dropping it).
+      const words = flagReasonLabels(p.flagReasons).join(', ');
+      return words || EMPTY_VALUE;
+    }
     case 'status':
       return labelName(ctx.labels, p.statusId);
     case 'phase':

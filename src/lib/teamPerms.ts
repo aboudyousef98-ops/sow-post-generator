@@ -25,11 +25,17 @@ export function teamLabel(team: Team | undefined): string {
 }
 
 /**
- * Which board section a row currently sits in. The SAME union as the local
- * `Section` in board/BoardTab.tsx, which derives it from the status label via
- * `sectionOf()`. // SPEC-GAP: BoardTab still declares its own copy; stage B,
- * which is what wires this module into the board, should make it import this
- * one so the two can never drift.
+ * Which board section a row currently sits in — the ONE union, as of stage C
+ * (2026-12-08). It used to be duplicated by a private `Section` in
+ * board/BoardTab.tsx; that copy is gone, and the function that derives it from
+ * a status label now lives in lib/boardViews (`sectionOf` /
+ * `sectionForProject`), which the desktop board, the mobile board and every
+ * caller of the functions below all read.
+ *
+ * It lives HERE rather than in boardViews because it is the vocabulary these
+ * permission rules are written in; boardViews imports it, not the reverse.
+ * netlify/functions/lib/botBoard.ts keeps a deliberate server-side mirror
+ * (its 'completed' is this 'done') — a server file cannot import src/.
  */
 export type BoardSection = 'active' | 'predesign' | 'review' | 'scope' | 'done';
 

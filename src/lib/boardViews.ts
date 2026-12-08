@@ -5,6 +5,9 @@
 import type { BoardActivity, BoardLabel, BoardProject, LabelColumnKey } from '../board/types';
 import type { InstallFeedback } from '../types';
 import {
+  isOutOfScopeLabel,
+  isPredesignLabel,
+  isReviewLabel,
   labelById,
   labelsFor,
   outOfScopeStatusIds,
@@ -13,6 +16,7 @@ import {
   reviewStatusIds,
   type LinkedPosts,
 } from './board';
+import type { BoardSection } from './teamPerms';
 
 // ---- filters ----------------------------------------------------------------
 // Lives here (not in BoardTab) so the presets below can be unit-tested.
@@ -84,6 +88,29 @@ export function anyFilterActive(f: Filters): boolean {
     f.statusIds.length > 0 ||
     f.phaseIds.length > 0
   );
+}
+
+/**
+ * Is this person ON this row — as the SOW coordinator, or as the SVT partner
+ * paired with them (Aboud 2026-12-07)?
+ *
+ * The one rule behind BOTH people filters, which is why it lives here rather
+ * than inline twice: "My projects" asks it about the signed-in name, and the
+ * Person filter asks it about a picked one. A pre-design project has two
+ * owners now, and a filter that only knew about the coordinator hid half of
+ * each pair's work from the other half.
+ *
+ * Matched on the TRIMMED display name, the same roster-display-name convention
+ * `coordinator`/`reviewer`/`svtPartner` all use. An empty name matches nothing
+ * — otherwise "nobody" would select every unassigned row.
+ */
+export function matchesPerson(
+  project: Pick<BoardProject, 'coordinator' | 'svtPartner'>,
+  name: string,
+): boolean {
+  const who = name.trim();
+  if (!who) return false;
+  return project.coordinator.trim() === who || (project.svtPartner ?? '').trim() === who;
 }
 
 // ---- install date (READ-ONLY mirror of the linked post) ---------------------
@@ -295,6 +322,39 @@ export interface BoardSections {
 }
 
 /**
+ * Which section ONE status label puts a row in — the single-row answer to the
+ * question `splitSections` answers for a whole list, in the SAME precedence
+ * (done, review, pre-design, out-of-scope).
+ *
+ * Moved here from a private copy in board/BoardTab.tsx on 2026-12-08 (stage C
+ * of the SVT collab), which is what closes the SPEC-GAP flagged in
+ * lib/teamPerms: the permission functions are all asked "which section?", and
+ * two files answering that from two unions is exactly how an access rule
+ * drifts from the table it is meant to describe. `BoardSection` lives in
+ * teamPerms, this derives it, and the desktop board, the mobile board and the
+ * permission checks now all read the one answer.
+ *
+ * ⚠ netlify/functions/lib/botBoard.ts keeps its own `Section` — the
+ * established client/server mirror (its 'completed' is this 'done'). That one
+ * is deliberate; a server file cannot import src/.
+ */
+export function sectionOf(label: BoardLabel | undefined): BoardSection {
+  if (label?.isDone) return 'done';
+  if (isReviewLabel(label)) return 'review';
+  if (isPredesignLabel(label)) return 'predesign';
+  if (isOutOfScopeLabel(label)) return 'scope';
+  return 'active';
+}
+
+/** `sectionOf` for a row — the form every permission check actually wants. */
+export function sectionForProject(
+  labels: BoardLabel[],
+  project: Pick<BoardProject, 'statusId'>,
+): BoardSection {
+  return sectionOf(labelById(labels, project.statusId));
+}
+
+/**
  * Split the visible rows into the board's three sections (Aboud 2026-10-19:
  * the out-of-scope statuses "are disturbing our board").
  *
@@ -483,7 +543,9 @@ export interface ViewPreset {
 export function viewPresets(labels: BoardLabel[]): ViewPreset[] {
   const presets: ViewPreset[] = [
     { id: 'all', label: 'All active', title: 'Clear every filter', patch: {} },
-    { id: 'mine', label: 'Mine', title: 'Only projects I coordinate', patch: { mine: true } },
+    // "or am paired on" since 2026-12-07: `mine` matches `matchesPerson`, so
+    // an SVT member's own pre-design rows are in their Mine view too.
+    { id: 'mine', label: 'Mine', title: 'Projects I coordinate or am paired on', patch: { mine: true } },
   ];
   const design = labelsFor(labels, 'phase').find((l) => l.id === 'phase-design');
   if (design) {
@@ -653,7 +715,11 @@ export function filterChips(filters: Filters, labels: BoardLabel[]): FilterChip[
   for (const c of filters.coordinators) {
     chips.push({
       key: `coord:${c}`,
-      label: `Coordinator: ${c}`,
+      // "Person", not "Coordinator", since 2026-12-07: the filter matches the
+      // SOW coordinator OR the SVT partner (`matchesPerson`), and a chip that
+      // still said "Coordinator" while showing a partner's pre-design rows
+      // would be describing a filter the board no longer has.
+      label: `Person: ${c}`,
       patch: { coordinators: filters.coordinators.filter((x) => x !== c) },
     });
   }

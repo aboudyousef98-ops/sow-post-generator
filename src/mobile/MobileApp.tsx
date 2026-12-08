@@ -68,6 +68,7 @@ export default function MobileApp(props: Props) {
           me={session.displayName}
           meUsername={session.username}
           isAdmin={isAdmin}
+          team={session.team}
           authors={props.settings.authors}
           toast={props.toast}
           onOpenDraft={openDraftFromBoard}

@@ -144,14 +144,18 @@ const FIELD_COLUMN: Record<string, string> = {
   coordinator: 'coordinator',
   designedDate: 'designedDate',
   rating: 'rating',
+  // Added 2026-12-08, the same change that gave the Pre-Design section its
+  // "SVT partner" and "Flag reasons" columns — which is precisely the
+  // follow-through the note below used to ask for. Both are now in
+  // MANAGEABLE_COLUMNS (src/lib/columnPerms) and PATCH_COLUMN
+  // (src/board/BoardTab.tsx), so an admin can restrict either, and a MEMBER
+  // token answers to the same rule a human member does.
+  svtPartner: 'svtPartner',
+  flagReasons: 'flagReasons',
 };
-// `svtPartner`/`flagReasons` (2026-12-07) have no entry here YET, for the same
-// reason: PATCH_COLUMN does not scope them either, because stage A shipped the
-// data and the rules with no board column to restrict. ⚠ WHEN THE BOARD GAINS
-// A COLUMN FOR EITHER, ADD IT HERE IN THE SAME CHANGE — that is exactly the
-// drift this map exists to prevent. (SVT members' own narrower rule lives in
-// src/lib/teamPerms and is enforced in the browser; it is not a columnPerms
-// rule and cannot be expressed in this map.)
+// (SVT members' OWN narrower rule — pair-scoped, pre-design-only — lives in
+// src/lib/teamPerms and is enforced in the browser. It is not a columnPerms
+// rule and cannot be expressed in this map; a bot token is not an SVT member.)
 // `redesign`/`redesignNote`/`redesignSource` (Aboud 2026-11-29) have no entry
 // here either, but for the opposite reason to `installFeedback` below: there
 // is no board UI column for them to restrict in the first place — the field

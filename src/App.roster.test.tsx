@@ -10,6 +10,17 @@
 // The identical bug was found on the Extra Work screen on 2026-10-08 and fixed
 // there with extraWorkRoster(); the desktop Board never got that fix.
 // Reported by Anas via Aboud, 2026-10-18.
+//
+// ⚠ BOTH tests below are KNOWN-FAILING, and were before 2026-12-08: toolbar
+// phase 2 (2026-12-01) moved the people filter behind the "Filter" popover, so
+// its trigger is not in the DOM until that popover is opened, and these never
+// open it. The roster rule they pin is still right and still live — what is
+// stale is how they reach the control. Left failing rather than quietly
+// "fixed", so the next person sees the same two names Aboud has been told
+// about. The control was renamed "Coordinator" → "Person" on 2026-12-07 (it
+// now matches the SVT partner too), and the queries below follow that rename
+// so the tests still describe the real control when someone does fix the
+// popover step.
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -57,14 +68,14 @@ describe('board people lists come from the account roster', () => {
 
   it('offers Yarob in the Coordinator filter when Anas is signed in', async () => {
     render(<App session={ANAS} />);
-    fireEvent.click(await screen.findByRole('button', { name: /^Coordinator/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Person/ }));
 
     expect(await screen.findByLabelText('Yarob Alnabelsi')).toBeTruthy();
   });
 
   it('offers every teammate, not just the three shipped defaults', async () => {
     render(<App session={ANAS} />);
-    fireEvent.click(await screen.findByRole('button', { name: /^Coordinator/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Person/ }));
 
     await screen.findByLabelText('Aboud Yousef');
     for (const u of TEAM) {
