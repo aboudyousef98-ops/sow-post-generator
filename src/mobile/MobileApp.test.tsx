@@ -94,6 +94,35 @@ describe('MobileApp shell', () => {
     expect(screen.queryByRole('button', { name: /Admin/ })).toBeNull();
   });
 
+  // Extra Work (Hours on a phone) is SOW-team only (Aboud 2026-12-07/08 —
+  // lib/teamPerms.canSeeExtraWork): svt/designer/lead don't see it, even as
+  // admin. See src/lib/teamPerms.test.ts for the pure matrix and
+  // src/App.extrawork.test.tsx for the desktop counterpart.
+  it('hides the Hours tab for an svt team member', () => {
+    const svtMember: Session = { username: 'svtuser', displayName: 'Svt Person', role: 'member', team: 'svt' };
+    render(<Harness who={svtMember} />);
+    expect(screen.queryByRole('button', { name: /Hours/ })).toBeNull();
+  });
+
+  it('hides the Hours tab for a designer team member', () => {
+    const designer: Session = { username: 'designer1', displayName: 'Designer Person', role: 'member', team: 'designer' };
+    render(<Harness who={designer} />);
+    expect(screen.queryByRole('button', { name: /Hours/ })).toBeNull();
+  });
+
+  it('hides the Hours tab for an svt admin — team wins over role', () => {
+    const svtAdmin: Session = { username: 'svtadmin', displayName: 'Svt Admin', role: 'admin', team: 'svt' };
+    render(<Harness who={svtAdmin} />);
+    expect(screen.queryByRole('button', { name: /Hours/ })).toBeNull();
+    // Admin tab still shows — only Hours is team-gated.
+    expect(screen.getByRole('button', { name: /Admin/ })).toBeTruthy();
+  });
+
+  it('keeps showing Hours for a session with no team key (the no-migration default)', () => {
+    render(<Harness who={memberSession} />);
+    expect(screen.getByRole('button', { name: /Hours/ })).toBeTruthy();
+  });
+
   it('board: tapping the status cell opens a sheet; picking a label patches + logs activity', () => {
     const board = emptyBoard();
     const p = { ...newProject('Patrick Lingwall', 'Aboud Yousef', board.labels, '2026-10-01T00:00:00.000Z'), id: 'p1' };

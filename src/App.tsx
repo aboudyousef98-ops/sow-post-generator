@@ -39,6 +39,7 @@ import MobileApp from './mobile/MobileApp';
 import { useIsMobile } from './mobile/useIsMobile';
 import { titleCaseName } from './lib/nameCase';
 import { blankRecord, hasContent } from './lib/record';
+import { canSeeExtraWork } from './lib/teamPerms';
 import {
   clearLiveDraft,
   loadAhjs,
@@ -852,7 +853,9 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
               ['compose', 'Compose'],
               ['ahj', 'Requirements'],
               ['sownotes', 'SOW Notes'],
-              ['extrawork', 'Extra Work'],
+              // SOW-team only (Aboud 2026-12-07/08 — lib/teamPerms.canSeeExtraWork):
+              // SVT/designer/lead don't see it, even as admin.
+              ...(canSeeExtraWork(session) ? [['extrawork', 'Extra Work'] as [MainTab, string]] : []),
               ['guide', 'SVT Guide'],
               // Admin is visible to admins (and to the gateless test render).
               ...(!session || session.role === 'admin' ? [['admin', 'Admin'] as [MainTab, string]] : []),
@@ -1081,7 +1084,11 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
             subtitle={KIND_LABELS[TAB_KIND[tab as keyof typeof TAB_KIND]].subtitle}
           />
         )}
-        {tab === 'extrawork' && (
+        {/* SOW-team only (lib/teamPerms.canSeeExtraWork) — guarded again here,
+            same as Insights below, so the panel cannot render for an
+            svt/designer/lead session even if something else ever sets the
+            tab. */}
+        {tab === 'extrawork' && canSeeExtraWork(session) && (
           <ExtraWorkTab
             state={extraWork}
             setState={setExtraWork}

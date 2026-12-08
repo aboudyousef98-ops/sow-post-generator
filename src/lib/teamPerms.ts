@@ -154,6 +154,24 @@ export function canDeleteProject(session: Session | null | undefined): boolean {
 }
 
 /**
+ * May this person see Extra Work (the hours tab) at all?
+ *
+ * TEAM-based, deliberately NOT role-based — same shape as `canDeleteProject`'s
+ * svt-even-if-admin carve-out, and for the same reason: Extra Work is SOW-team
+ * hours, not an admin concern, so ticking admin on an svt/designer/lead
+ * account must not open it. Owner's words (2026-12-07): "SVT team and
+ * designers don't have extra work criteria, only the SOW team… designers
+ * don't need to see the extra work at all and the SVT don't need to see it."
+ *
+ * Only `teamOf(session) === 'sow'` answers true — which is also why every
+ * account with no `team` key (the no-migration default) keeps seeing the tab
+ * exactly as it did before this rule existed.
+ */
+export function canSeeExtraWork(session: Session | null | undefined): boolean {
+  return teamOf(session) === 'sow';
+}
+
+/**
  * May this person edit that note / update post? Own-posts-only, which is what
  * UpdatesPanel already does for EVERYONE (`mayEdit = u.by === me`), so SVT is
  * no stricter than the rest of the team here — this function exists so the

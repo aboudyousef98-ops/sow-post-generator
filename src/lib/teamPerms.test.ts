@@ -12,6 +12,7 @@ import {
   canEditField,
   canEditNote,
   canEditProject,
+  canSeeExtraWork,
   canSetPartner,
   editableFieldsForSvt,
   isSvt,
@@ -216,6 +217,33 @@ describe('canDeleteProject', () => {
 
   it('no session deletes nothing', () => {
     expect(canDeleteProject(null)).toBe(false);
+  });
+});
+
+describe('canSeeExtraWork', () => {
+  it('an ABSENT team sees it — the no-migration default', () => {
+    expect(canSeeExtraWork(session())).toBe(true);
+    expect(canSeeExtraWork(undefined)).toBe(true);
+    expect(canSeeExtraWork(null)).toBe(true);
+  });
+
+  it('sow sees it', () => {
+    expect(canSeeExtraWork(session({ team: 'sow' }))).toBe(true);
+  });
+
+  it('svt / designer / lead do not see it', () => {
+    for (const team of ['svt', 'designer', 'lead'] as Team[]) {
+      expect(canSeeExtraWork(session({ team }))).toBe(false);
+    }
+  });
+
+  it('an svt admin still does not see it — team wins over role, same as canDeleteProject', () => {
+    expect(canSeeExtraWork(session({ team: 'svt', role: 'admin' }))).toBe(false);
+  });
+
+  it('a designer/lead admin still does not see it either', () => {
+    expect(canSeeExtraWork(session({ team: 'designer', role: 'admin' }))).toBe(false);
+    expect(canSeeExtraWork(session({ team: 'lead', role: 'admin' }))).toBe(false);
   });
 });
 

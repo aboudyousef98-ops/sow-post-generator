@@ -9,6 +9,7 @@ import type { ExtraWorkState } from '../extrawork/types';
 import type { Ahj, PostRecord, Session, Settings } from '../types';
 import MobileAdmin from './MobileAdmin';
 import { boardsOfKind, replaceKind } from '../lib/ahj';
+import { canSeeExtraWork } from '../lib/teamPerms';
 import MobileAhj from './MobileAhj';
 import MobileBoard from './MobileBoard';
 import MobileDrafts from './MobileDrafts';
@@ -42,6 +43,9 @@ interface Props {
 export default function MobileApp(props: Props) {
   const { session } = props;
   const isAdmin = session.role === 'admin';
+  // SOW-team only (Aboud 2026-12-07/08 — lib/teamPerms.canSeeExtraWork):
+  // SVT/designer/lead don't see Hours, even as admin.
+  const canSeeHours = canSeeExtraWork(session);
   const [screen, setScreen] = useState<MobileScreen>('board');
   const [draftOpenId, setDraftOpenId] = useState<string | null>(null);
 
@@ -54,7 +58,7 @@ export default function MobileApp(props: Props) {
     ['board', 'Board'],
     ['drafts', 'Drafts'],
     ['ahj', 'AHJ'],
-    ['hours', 'Hours'],
+    ...(canSeeHours ? ([['hours', 'Hours']] as [MobileScreen, string][]) : []),
     ...(isAdmin ? ([['admin', 'Admin']] as [MobileScreen, string][]) : []),
   ];
 
@@ -98,7 +102,11 @@ export default function MobileApp(props: Props) {
           toast={props.toast}
         />
       )}
-      {screen === 'hours' && (
+      {/* SOW-team only (lib/teamPerms.canSeeExtraWork) — guarded again here,
+          same as the Admin screen below, so it cannot render for an
+          svt/designer/lead session even if something else ever sets the
+          screen. */}
+      {screen === 'hours' && canSeeHours && (
         <MobileHours
           state={props.extraWork}
           setState={props.setExtraWork}
