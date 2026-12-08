@@ -16,6 +16,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { generateTokenValue, newTokenRecord, type TokenRecord } from './botAuth';
+import { checkRosterNames } from './botRoster';
 import handler from '../bot.mts';
 
 class FakeStore {
@@ -719,15 +720,46 @@ describe('phase on the read routes, create and PATCH', () => {
     expect(board.activity).toEqual([]);
   });
 
-  it('PATCH 400s on phase: null — there is no clearing a phase through this API', async () => {
+  it('PATCH phase: null on a row with no phase is a noop — nothing logged', async () => {
     const res = await patch('/projects/p1', { phase: null });
-    expect(res.status).toBe(400);
-    const json = await res.json();
-    expect(json.code).toBe('bad_request');
-    expect(json.error).toContain('null');
+    expect(res.status).toBe(200);
+    expect((await res.json()).noop).toBe(true);
+    expect((await readBoard()).activity).toEqual([]);
+  });
+
+  it('PATCH phase: null clears the phase, logs it, and the batch reverts back to the old phase', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      expect((await patch('/projects/p1', { phase: 'Schedule' })).status).toBe(200);
+      tick(2);
+      const res = await patch('/projects/p1', { phase: null });
+      expect(res.status).toBe(200);
+      const json = await res.json();
+      expect(json.project.phase).toBeNull();
+      expect((await readBoard()).projects.find((p) => p.id === 'p1')!.phaseId).toBeNull();
+      const entry = (await updateEntries()).find((a) => a.batchId === json.batchId);
+      expect(entry?.changes).toEqual({ phaseId: { old: 'Schedule', new: '—' } });
+
+      tick(3);
+      const reverted = await (await post(`/changes/${json.batchId}/revert`, {})).json();
+      expect(reverted.reverted).toEqual(['p1']);
+      expect((await readBoard()).projects.find((p) => p.id === 'p1')!.phaseId).toBe('phase-schedule');
+    });
+  });
+
+  it('PATCH phase: null respects the row lock, and a non-string phase is a 400', async () => {
     const board = await readBoard();
-    expect(board.projects.find((p) => p.id === 'p1')!.phaseId).toBeUndefined();
-    expect(board.activity).toEqual([]);
+    Object.assign(board.projects.find((p) => p.id === 'p1')!, { phaseId: 'phase-design', archivedAt: NOW });
+    await store.setJSON('board', board);
+    const locked = await patch('/projects/p1', { phase: null });
+    expect(locked.status).toBe(409);
+    expect((await locked.json()).code).toBe('row_locked');
+
+    seed();
+    await seedPhases();
+    const bad = await patch('/projects/p1', { phase: 7 });
+    expect(bad.status).toBe(400);
+    expect((await bad.json()).error).toBe('phase must be "Design", "Schedule", or null to clear it');
   });
 
   it('a phase PATCH never fires project.status_changed — that event stays status-only', async () => {
@@ -783,9 +815,17 @@ describe('phase on the read routes, create and PATCH', () => {
     expect(sendWebhookMock).not.toHaveBeenCalled();
   });
 
-  it('dryRun still 400s on an unknown phase and on a null phase', async () => {
+  it('dryRun still 400s on an unknown phase, and rehearses a null phase without writing', async () => {
     expect((await patch('/projects/p1', { phase: 'Permitting', dryRun: true })).status).toBe(400);
-    expect((await patch('/projects/p1', { phase: null, dryRun: true })).status).toBe(400);
+    const board = await readBoard();
+    Object.assign(board.projects.find((p) => p.id === 'p1')!, { phaseId: 'phase-design' });
+    await store.setJSON('board', board);
+    const res = await patch('/projects/p1', { phase: null, dryRun: true });
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.wouldChange).toEqual({ phaseId: { old: 'Design', new: '—' } });
+    expect(json.project.phase).toBeNull();
+    expect((await readBoard()).projects.find((p) => p.id === 'p1')!.phaseId).toBe('phase-design');
   });
 
   it('is permission-scoped by the `phase` column, exactly as the browser scopes it', async () => {
@@ -2134,8 +2174,31 @@ describe('event validation — every rule its own 400, and nothing written', () 
 
   it('channel: optional, a string, starts with #, max 60', async () => {
     await bad(one({ channel: 7 }), 'events[0].channel must be a string');
-    await bad(one({ channel: 'design-sow-team' }), 'events[0].channel must start with "#" — e.g. "#design-sow-team"');
+    // Not a bare channel name (capitals, a space, 60 chars) — still needs its own #.
+    await bad(one({ channel: 'Design Team' }), 'events[0].channel must start with "#" — e.g. "#design-sow-team"');
+    await bad(one({ channel: 'Design-sow-team' }), 'events[0].channel must start with "#" — e.g. "#design-sow-team"');
+    await bad(one({ channel: 'x'.repeat(60) }), 'events[0].channel must start with "#" — e.g. "#design-sow-team"');
     await bad(one({ channel: `#${'x'.repeat(60)}` }), 'events[0].channel is 61 characters — the cap is 60');
+  });
+
+  it('channel: a bare channel name is stored with the # added; one that has it is untouched', async () => {
+    const stored = async (channel: string) => {
+      const res = await patch('/projects/p1/updates/u-bot', one({ channel }));
+      expect(res.status).toBe(200);
+      return (await res.json()).update.events[0].channel;
+    };
+    await onTicks(async (tick) => {
+      tick(1);
+      expect(await stored('design-sow-team')).toBe('#design-sow-team');
+      tick(2);
+      expect(await stored('  sow_svt-collab2 ')).toBe('#sow_svt-collab2');
+      tick(3);
+      expect(await stored('x'.repeat(59))).toBe(`#${'x'.repeat(59)}`);
+      tick(4);
+      expect(await stored('#design-sow-team')).toBe('#design-sow-team');
+      tick(5);
+      expect(await stored('#Design Team')).toBe('#Design Team');
+    });
   });
 
   it('url: optional, https:// only, max 500', async () => {
@@ -3720,5 +3783,129 @@ describe('statusSet* and lastHumanActivity* on rows', () => {
       expect(res.status).toBe(400);
       expect((await res.json()).error).toContain('humanIdleDays');
     }
+  });
+});
+
+// ---- item 6: effectiveStatus, ?preDesignStatus=, coordinator roster check ----
+
+describe('effectiveStatus and ?preDesignStatus=', () => {
+  type Row = Record<string, unknown>;
+  const rows = async (q = '') => ((await (await get(`/board${q}`)).json()) as { projects: Row[] }).projects;
+
+  beforeEach(async () => {
+    const board = await readBoard();
+    board.labels.push(
+      { id: 'st-work', columnKey: 'status', name: 'Working on it', updatedAt: NOW },
+      { id: 'st-pre', columnKey: 'status', name: 'Pre-Design', updatedAt: NOW },
+      { id: 'pd-wait', columnKey: 'predesign', name: 'Waiting on SVT', updatedAt: NOW },
+      { id: 'pd-done', columnKey: 'predesign', name: 'Done', updatedAt: NOW },
+    );
+    board.projects.push(
+      { id: 'p-pre-wait', name: 'Pre Waiting', coordinator: '', statusId: 'st-pre', preDesignStatusId: 'pd-wait', updatedAt: NOW },
+      { id: 'p-pre-done', name: 'Pre Done', coordinator: '', statusId: 'st-pre', preDesignStatusId: 'pd-done', updatedAt: NOW },
+      { id: 'p-pre-none', name: 'Pre Unset', coordinator: '', statusId: 'st-pre', updatedAt: NOW },
+      // Left Pre-Design but still carries its old sub-status.
+      { id: 'p-active', name: 'Active Now', coordinator: '', statusId: 'st-work', preDesignStatusId: 'pd-done', updatedAt: NOW },
+    );
+    await store.setJSON('board', board);
+  });
+
+  it('effectiveStatus is the Pre-Design sub-status on a predesign row, the main status everywhere else', async () => {
+    const byId = new Map((await rows()).map((r) => [r.id, r]));
+    expect(byId.get('p-pre-wait')).toMatchObject({ section: 'predesign', status: 'Pre-Design', effectiveStatus: 'Waiting on SVT' });
+    // A Pre-Design "Done" is NOT project completion: the section says so.
+    expect(byId.get('p-pre-done')).toMatchObject({ section: 'predesign', effectiveStatus: 'Done' });
+    expect(byId.get('p-pre-none')).toMatchObject({ section: 'predesign', preDesignStatus: null, effectiveStatus: 'Pre-Design' });
+    expect(byId.get('p-active')).toMatchObject({ section: 'active', preDesignStatus: 'Done', effectiveStatus: 'Working on it' });
+    expect(byId.get('p1')).toMatchObject({ status: null, effectiveStatus: null });
+  });
+
+  it('?preDesignStatus= filters by the sub-status name, case-insensitively, and combines with ?section=', async () => {
+    const ids = async (q: string) => (await rows(q)).map((r) => r.id).sort();
+    expect(await ids('?preDesignStatus=waiting%20on%20svt')).toEqual(['p-pre-wait']);
+    expect(await ids('?preDesignStatus=Done')).toEqual(['p-active', 'p-pre-done']);
+    expect(await ids('?preDesignStatus=Done&section=predesign')).toEqual(['p-pre-done']);
+    expect(await ids('?preDesignStatus=Nope')).toEqual([]);
+  });
+
+  it('GET /projects/:id carries effectiveStatus too', async () => {
+    const json = await (await get('/projects/p-pre-wait')).json();
+    expect(json.project.effectiveStatus).toBe('Waiting on SVT');
+  });
+});
+
+describe('coordinator is checked against the live roster', () => {
+  beforeEach(async () => {
+    const users = (await store.get('users')) as Record<string, unknown>[];
+    users.push(
+      { username: 'osalem', displayName: 'Omar Salem', role: 'member' },
+      { username: 'gone', displayName: 'Former Person', role: 'member', deletedAt: NOW },
+    );
+    await store.setJSON('users', users);
+  });
+
+  it('PATCH stores the roster spelling whatever casing was sent, and null or "" unassigns', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      const res = await patch('/projects/p1', { coordinator: '  omar RAJAB ' });
+      expect(res.status).toBe(200);
+      expect((await res.json()).project.coordinator).toBe('Omar Rajab');
+      tick(2);
+      expect((await (await patch('/projects/p1', { coordinator: null })).json()).project.coordinator).toBe('');
+      tick(3);
+      await patch('/projects/p1', { coordinator: 'Omar Salem' });
+      tick(4);
+      expect((await (await patch('/projects/p1', { coordinator: '' })).json()).project.coordinator).toBe('');
+    });
+  });
+
+  it('PATCH 400s on an unknown or removed name, lists the closest live names, and writes nothing', async () => {
+    const snapshot = JSON.stringify(await readBoard());
+    const res = await patch('/projects/p1', { coordinator: 'Omar Rajib' });
+    expect(res.status).toBe(400);
+    const json = await res.json();
+    expect(json.code).toBe('bad_request');
+    expect(json.error).toBe(
+      'unknown coordinator "Omar Rajib" — it must be a live team member\'s display name. Closest: Omar Rajab, Omar Salem. Roster: SOW Bot - Aboud, Omar Rajab, Omar Salem',
+    );
+    const removed = await patch('/projects/p1', { coordinator: 'Former Person' });
+    expect(removed.status).toBe(400);
+    expect((await removed.json()).error).not.toContain('Closest');
+    expect((await patch('/projects/p1', { coordinator: 7 })).status).toBe(400);
+    // dryRun reports the same refusal.
+    expect((await patch('/projects/p1', { coordinator: 'Nobody Here', dryRun: true })).status).toBe(400);
+    expect(JSON.stringify(await readBoard())).toBe(snapshot);
+  });
+
+  it('POST /projects applies the same rule', async () => {
+    const bad = await post('/projects', { name: 'Unknown Coordinator Job', coordinator: 'Nobody Here' });
+    expect(bad.status).toBe(400);
+    expect((await bad.json()).error).toContain('unknown coordinator "Nobody Here"');
+    expect((await readBoard()).projects.some((p) => p.name === 'Unknown Coordinator Job')).toBe(false);
+
+    const ok = await post('/projects', { name: 'Known Coordinator Job', coordinator: 'omar salem' });
+    expect(ok.status).toBe(201);
+    expect((await ok.json()).project.coordinator).toBe('Omar Salem');
+    const none = await post('/projects', { name: 'Nobody Assigned Job', coordinator: null });
+    expect(none.status).toBe(201);
+    expect((await none.json()).project.coordinator).toBe('');
+  });
+
+  it('checkRosterNames vets a list the way the API will', () => {
+    const users = [
+      { username: 'a', displayName: 'Omar Rajab' },
+      { username: 'b', displayName: 'Omar Salem' },
+      { username: 'c', displayName: 'Former Person', deletedAt: NOW },
+    ];
+    expect(checkRosterNames(users, ['omar rajab', 'Omar Rajib', 'Former Person', ' '])).toEqual({
+      ok: [
+        { input: 'omar rajab', resolved: 'Omar Rajab' },
+        { input: ' ', resolved: '' },
+      ],
+      unknown: [
+        { input: 'Omar Rajib', closest: ['Omar Rajab', 'Omar Salem'] },
+        { input: 'Former Person', closest: [] },
+      ],
+    });
   });
 });

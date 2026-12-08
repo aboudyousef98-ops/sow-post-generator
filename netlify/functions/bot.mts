@@ -47,6 +47,7 @@ import {
   sectionOf,
   serializeRow,
 } from './lib/botBoard';
+import { type RosterUser, resolveRosterName, rosterNames, unknownRosterName } from './lib/botRoster';
 import { type AhjLike, type RecordLike as MatchRecord, matchReport } from './lib/botMatch';
 import { flagReasonsSummary, parseFlagReasons, sameFlagReasons } from './lib/botFlagReasons';
 import { type SfNotes, type SfNotesFill, fillEmptySfNotes, parseSfNotes, sfNotesSummary } from './lib/botSfNotes';
@@ -346,6 +347,9 @@ function changesFor(before: Project, patch: Record<string, unknown>, labels: Lab
     // sourceUrl: absent and '' are the same "no link" (the browser clears it by
     // dropping the key), so clearing a row that has none is not a change.
     if (key === 'sourceUrl' && (before[key] ?? '') === (patch[key] ?? '')) continue;
+    // phaseId: absent and null are the same "not placed" — clearing a row that
+    // has no phase is not a change.
+    if (key === 'phaseId' && (before[key] ?? null) === (patch[key] ?? null)) continue;
     if (before[key] === patch[key]) continue;
     changes[key] = { old: displayValue(key, before[key], labels), new: displayValue(key, patch[key], labels) };
   }
@@ -368,47 +372,10 @@ function archivedPayload(p: Project, labels: Label[], actor: string, archivedAt:
   return { project: { id: p.id, name: p.name, status: labelName(labels, p.statusId) }, archivedAt, actor };
 }
 
-// ---- roster resolution (svtPartner) ----------------------------------------
-
-/** The roster rows this file reads — the same shape `authenticate` is given. */
-export interface RosterUser {
-  username: string;
-  displayName?: string;
-  role?: string;
-  deletedAt?: string;
-}
-
-/**
- * Resolve a people-field value against the LIVE roster (Aboud 2026-12-07,
- * `svtPartner`). Returns the roster's own spelling of the name, `''` for a
- * clear, or `null` when nobody live answers to it.
- *
- * Validated, unlike `coordinator`, which this API has always taken as free
- * text. That is NOT an oversight being inherited: `svtPartner` is the thing
- * that grants an SVT member their edit on a pre-design row (src/lib/teamPerms
- * pairs by display name), so a typo does not merely mislabel a row — it pairs
- * the row to nobody, and the SVT side then cannot touch a project the board
- * says is theirs. `coordinator` is left exactly as it was: tightening a field
- * SOW Bot already writes every morning is a separate decision with its own
- * blast radius, and this change is additive by design.
- *
- * Matched case-insensitively and canonicalised to the roster's spelling —
- * the same courtesy `resolveLabelName` extends to status/phase names, and the
- * same rule `?coordinator=`/`?actor=` already filter by. One spelling reaches
- * the blob whatever the bot sent, so teamPerms' exact-match pairing holds.
- */
-export function resolveRosterName(users: RosterUser[], raw: string): string | null {
-  const want = raw.trim().toLowerCase();
-  if (!want) return '';
-  const hit = users.find((u) => !u.deletedAt && (u.displayName ?? '').trim().toLowerCase() === want);
-  return hit?.displayName?.trim() ?? null;
-}
-
-/** The live roster display names, for the error message. */
-function rosterNames(users: RosterUser[]): string {
-  const names = users.filter((u) => !u.deletedAt && (u.displayName ?? '').trim()).map((u) => (u.displayName ?? '').trim());
-  return names.length ? names.join(', ') : '(the roster is empty)';
-}
+// Roster resolution (coordinator, svtPartner) lives in lib/botRoster — pure,
+// so the same check can be run against any list of names. Re-exported here
+// because this file was its first home.
+export { type RosterUser, resolveRosterName };
 
 function defaultStatusId(labels: Label[]): string | null {
   const status = labels.filter((l) => l.columnKey === 'status' && !l.archived);
@@ -527,6 +494,7 @@ async function getBoard(store: Store, url: URL, bots: BotNames): Promise<Respons
   const status = url.searchParams.get('status');
   const coordinator = url.searchParams.get('coordinator');
   const redesign = url.searchParams.get('redesign');
+  const preDesignStatus = url.searchParams.get('preDesignStatus');
   // `?humanIdleDays=N` — rows no person has touched for N+ whole days, plus
   // rows with no human touch on record at all (they are the idlest there are).
   const idleRaw = url.searchParams.get('humanIdleDays');
@@ -552,6 +520,7 @@ async function getBoard(store: Store, url: URL, bots: BotNames): Promise<Respons
     .filter((r) => (status ? (r.status ?? '').toLowerCase() === status.toLowerCase() : true))
     .filter((r) => (coordinator ? r.coordinator.toLowerCase() === coordinator.toLowerCase() : true))
     .filter((r) => (redesign ? r.redesign === redesign.toLowerCase() : true))
+    .filter((r) => (preDesignStatus ? (r.preDesignStatus ?? '').toLowerCase() === preDesignStatus.trim().toLowerCase() : true))
     .filter((r) =>
       idleDays === null ? true : r.lastHumanActivityAt === null || daysSince(r.lastHumanActivityAt, now) >= idleDays,
     );
@@ -796,7 +765,16 @@ async function createProject(store: Store, req: Request, who: BotIdentity, roste
 
   // coordinator: null means "skip auto-assign" (unassigned); a string sets it;
   // absent also means unassigned (the API never guesses, unlike the browser).
-  const coordinator = typeof body.coordinator === 'string' ? body.coordinator : '';
+  // ROSTER-VALIDATED since 2026-12-09 (Aboud): a name nobody live answers to
+  // is a 400, and the roster's own spelling is what gets stored.
+  let coordinator = '';
+  if (typeof body.coordinator === 'string') {
+    const resolved = resolveRosterName(roster, body.coordinator);
+    if (resolved === null) return err(400, unknownRosterName('coordinator', body.coordinator, roster));
+    coordinator = resolved;
+  } else if (body.coordinator !== undefined && body.coordinator !== null) {
+    return err(400, 'coordinator must be a string (a roster display name), or null to leave it unassigned');
+  }
 
   // svtPartner (Aboud 2026-12-07) — the SVT member paired on a pre-design row.
   // Same shape as `coordinator` (a roster display name, '' = nobody) but
@@ -1036,16 +1014,25 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
     if (!r) return err(400, `unknown phase "${body.phase}"`);
     patch.phaseId = r;
   }
-  // No clearing — SOW Bot's own spec. Unlike `designedDate`, where `null` is a
-  // legitimate "this isn't designed yet", a row is on Design or on Schedule;
-  // "no phase" is only ever the state of a row nobody has placed. Un-placing
-  // one would drop it out of the board's phase views with nothing to show the
-  // team why, so this is a loud 400 rather than a silently ignored key.
-  if (body.phase === null) {
-    return err(400, 'phase cannot be null — send "Design" or "Schedule"; a phase cannot be cleared through this API');
+  // `phase: null` CLEARS the phase (Aboud 2026-12-09, reversing the 2026-12-04
+  // "no clearing" rule): the row goes back to "nobody has placed this yet".
+  // Logged and revertable like any other field, and the row lock above applies.
+  if (body.phase === null) patch.phaseId = null;
+  else if (body.phase !== undefined && typeof body.phase !== 'string') {
+    return err(400, 'phase must be "Design", "Schedule", or null to clear it');
   }
-  if (typeof body.coordinator === 'string') patch.coordinator = body.coordinator;
-  if (body.coordinator === null) patch.coordinator = '';
+  // coordinator — ROSTER-VALIDATED since 2026-12-09 (Aboud), same rule as
+  // svtPartner below: a live display name (any casing, stored in the roster's
+  // spelling), `null`/`''` to unassign, anything else a 400.
+  if (typeof body.coordinator === 'string') {
+    const resolved = resolveRosterName(roster, body.coordinator);
+    if (resolved === null) return err(400, unknownRosterName('coordinator', body.coordinator, roster));
+    patch.coordinator = resolved;
+  } else if (body.coordinator === null) {
+    patch.coordinator = '';
+  } else if (body.coordinator !== undefined) {
+    return err(400, 'coordinator must be a string (a roster display name), or null to unassign');
+  }
   /**
    * svtPartner (Aboud 2026-12-07) — pair or unpair the SVT member on a
    * pre-design row. `coordinator`'s clearing convention exactly: `null` (and

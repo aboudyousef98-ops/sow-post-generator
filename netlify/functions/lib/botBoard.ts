@@ -545,6 +545,14 @@ export interface BoardRow {
   status: string | null;
   preDesignStatus: string | null;
   /**
+   * The ONE status a reader should act on (item 6, 2026-12-09): the
+   * Pre-Design sub-status label when `section` is `predesign` (falling back
+   * to `status` if the row has none), otherwise `status`. A Pre-Design "Done"
+   * here means the pre-design work is done — NOT that the project is
+   * complete; only `section: "completed"` means that.
+   */
+  effectiveStatus: string | null;
+  /**
    * Which half of the pipeline the row sits in — the label NAME, "Design" or
    * "Schedule", or null for a row nobody has placed yet (SOW Bot request,
    * 2026-12-04). Same story as `designedDate`: the board has had `phaseId` all
@@ -664,6 +672,8 @@ export function serializeRow(
     section,
     status: labelName(labels, p.statusId),
     preDesignStatus: labelName(labels, p.preDesignStatusId),
+    effectiveStatus:
+      (section === 'predesign' ? labelName(labels, p.preDesignStatusId) : null) ?? labelName(labels, p.statusId),
     // labelName already answers null for a missing/absent/dangling id, so a
     // label a human deleted from the board never leaks its id onto a row.
     phase: labelName(labels, p.phaseId),

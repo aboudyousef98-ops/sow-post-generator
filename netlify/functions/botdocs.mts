@@ -223,6 +223,7 @@ const html = `<!DOCTYPE html>
       <tr><td><code>section</code></td><td>One of <code>active</code> | <code>predesign</code> | <code>review</code> | <code>scope</code> | <code>completed</code></td></tr>
       <tr><td><code>status</code></td><td>Filter by status name</td></tr>
       <tr><td><code>coordinator</code></td><td>Filter by coordinator</td></tr>
+      <tr><td><code>preDesignStatus</code></td><td>Filter by Pre-Design sub-status name (case-insensitive). Matches the stored sub-status on any row, so add <code>section=predesign</code> to get only rows that are in Pre-Design now</td></tr>
       <tr><td><code>humanIdleDays</code></td><td>Whole number, 0 or more. Only rows no person has touched for that many days &mdash; plus rows with no human touch on record at all (<code>lastHumanActivityAt: null</code>). Anything else is a 400. See <a href="#human-activity">who set the status / last human activity</a>.</td></tr>
     </table>
     <h3>Example</h3>
@@ -238,6 +239,7 @@ const html = `<!DOCTYPE html>
       "section": "active",
       "status": "Working on it",
       "preDesignStatus": null,
+      "effectiveStatus": "Working on it",
       "phase": "Design",
       "stars": 3,
       "coordinator": "jsmith",
@@ -267,6 +269,15 @@ const html = `<!DOCTYPE html>
     }
   ]
 }</code></pre>
+    <p class="muted" id="effective-status">
+      <code>effectiveStatus</code> is the one status to act on: the <code>preDesignStatus</code> name
+      when <code>section</code> is <code>predesign</code> (or <code>status</code> if that row has no
+      sub-status yet), and <code>status</code> on every other row. <strong>A Pre-Design
+      <code>"Done"</code> is not project completion</strong> &mdash; it means the pre-design work is
+      finished and the row is still open. Only <code>section: "completed"</code> means the project is
+      done (and <a href="#row-lock">locked</a>). A row that has left Pre-Design keeps its old
+      <code>preDesignStatus</code>; <code>effectiveStatus</code> ignores it there.
+    </p>
     <p class="muted">
       <code>phase</code> is which half of the pipeline the row sits in &mdash; <code>"Design"</code>,
       <code>"Schedule"</code>, or <code>null</code> for a row nobody has placed on a phase yet. It is
@@ -491,7 +502,7 @@ const html = `<!DOCTYPE html>
       <tr><td><code>status</code></td><td>Optional, by name</td></tr>
       <tr><td><code>phase</code></td><td>Optional, by name &mdash; <code>"Design"</code> or <code>"Schedule"</code> (case-insensitive). Omit it and the row is created with no phase, exactly as before. An unknown name is a <code>400</code></td></tr>
       <tr><td><code>preDesignStatus</code></td><td>Optional, by name</td></tr>
-      <tr><td><code>coordinator</code></td><td>Optional. <code>null</code> = skip auto-assign (leave unassigned)</td></tr>
+      <tr><td><code>coordinator</code></td><td>Optional. Must be a <strong>live team member's display name</strong> &mdash; see <a href="#coordinator-roster">coordinator names</a>. <code>null</code>, <code>""</code> or absent = leave unassigned</td></tr>
       <tr><td><code>svtPartner</code></td><td>Optional. The SVT member paired on the row, by <strong>roster display name</strong>. <code>null</code>, <code>""</code> and omitting it all leave it unpaired. A name no live team member answers to is a <code>400</code> &mdash; see <a href="#svt">SVT &amp; flag reasons</a></td></tr>
       <tr><td><code>flagReasons</code></td><td>Optional. Array of flag-reason <strong>ids</strong>. <code>null</code> / <code>[]</code> / omitting it all mean "no reasons". An unknown id is a <code>400</code> &mdash; see <a href="#svt">SVT &amp; flag reasons</a></td></tr>
       <tr><td><code>designedDate</code></td><td>Optional. Design completion date, <strong><code>YYYY-MM-DD</code> only</strong>. Must be a real calendar date &mdash; <code>2026-02-31</code> is a <code>400</code></td></tr>
@@ -706,10 +717,26 @@ const html = `<!DOCTYPE html>
       <tr><td><code>svtPartner: null</code> or <code>""</code></td><td><strong>Unpairs</strong> the row &mdash; stored as the empty string, which is this app's value for "nobody" (exactly like <code>coordinator</code>)</td></tr>
     </table>
     <p class="muted">
-      <strong>Why <code>svtPartner</code> is validated when <code>coordinator</code> is not:</strong>
+      <strong>Why <code>svtPartner</code> is validated:</strong>
       the pairing is what grants an SVT member their edit on the row. A typo does not merely mislabel
       a project &mdash; it pairs it to nobody, and the SVT side then cannot touch a row the board says
       is theirs. Spend the <code>400</code> here rather than a confused Slack message later.
+    </p>
+    <p class="muted" id="coordinator-roster">
+      <strong><code>coordinator</code> is validated the same way (since 2026-12-09).</strong> On
+      <a href="#post-projects">POST /projects</a> and <a href="#patch-project">PATCH /projects/:id</a>
+      it must be the <strong>display name</strong> of a live team member (not a username, not a
+      removed user). It is matched case-insensitively, ignoring surrounding spaces, and stored in the
+      roster's own spelling, so <code>"omar rajab"</code> is stored as <code>"Omar Rajab"</code>.
+      Anything else is a <code>400</code> that names the closest live names first and then the whole
+      roster, and nothing is written (a <code>dryRun</code> gets the same answer):
+    </p>
+    <pre><code>{ "error": "unknown coordinator \\"Omar Rajib\\" — it must be a live team member's display name. Closest: Omar Rajab. Roster: Aboud Yousef, Omar Rajab, …",
+  "code": "bad_request" }</code></pre>
+    <p class="muted">
+      A revert that restores an older coordinator is <strong>not</strong> re-checked &mdash; it puts
+      back what was there. Rows that already carry a free-text coordinator from before this rule are
+      left as they are until someone writes the field again.
     </p>
     <p class="muted">
       <strong>Attribution and the activity bell.</strong> Both fields are attributed to your token's
@@ -746,9 +773,9 @@ const html = `<!DOCTYPE html>
     <table>
       <tr><th>Field</th><th>Notes</th></tr>
       <tr><td><code>status</code></td><td>Optional, by name</td></tr>
-      <tr><td><code>phase</code></td><td>Optional, by name &mdash; <code>"Design"</code> or <code>"Schedule"</code>. <strong>Both directions</strong> are allowed. <code>null</code> is a <code>400</code>: a phase cannot be cleared here. Permission-checked against the <code>phase</code> column, same as the board checks a human &mdash; see below</td></tr>
+      <tr><td><code>phase</code></td><td>Optional, by name &mdash; <code>"Design"</code> or <code>"Schedule"</code>. <strong>Both directions</strong> are allowed, and <code>null</code> clears the phase. Permission-checked against the <code>phase</code> column, same as the board checks a human &mdash; see below</td></tr>
       <tr><td><code>preDesignStatus</code></td><td>Optional, by name</td></tr>
-      <tr><td><code>coordinator</code></td><td>Optional</td></tr>
+      <tr><td><code>coordinator</code></td><td>Optional. Must be a <strong>live team member's display name</strong> &mdash; see <a href="#coordinator-roster">coordinator names</a>. <code>null</code> or <code>""</code> unassigns</td></tr>
       <tr><td><code>svtPartner</code></td><td>Optional. Pair the row with an SVT member, by <strong>roster display name</strong>; <code>null</code> or <code>""</code> unpairs it. An unknown or deactivated name is a <code>400</code> &mdash; see <a href="#svt">SVT &amp; flag reasons</a></td></tr>
       <tr><td><code>flagReasons</code></td><td>Optional. Array of flag-reason <strong>ids</strong>, replacing whatever the row has; <code>[]</code> or <code>null</code> clears them. An unknown id is a <code>400</code> &mdash; see <a href="#svt">SVT &amp; flag reasons</a></td></tr>
       <tr><td><code>sourceUrl</code></td><td>Optional (new 2026-12-09). Set or replace the project's source link &mdash; <strong><code>https://</code> only</strong>, at most 500 characters, else <code>400</code>; <code>null</code> or <code>""</code> clears it. Logged in <code>changes</code> and undone by <a href="#post-revert">revert</a> like any other field. Use it to link a row that was created without one, so the create duplicate check can recognise it</td></tr>
@@ -797,8 +824,11 @@ const html = `<!DOCTYPE html>
       <code>POST /changes/:batchId/revert</code> can undo it.
     </p>
     <p class="muted">
-      <code>"phase": null</code> is a <code>400</code>, not a clear: a project is on Design or on
-      Schedule, and "no phase" is only the state of a row nobody has placed yet. An unknown name is
+      <code>"phase": null</code> <strong>clears</strong> the phase (since 2026-12-09; it used to be a
+      <code>400</code>): the row goes back to "nobody has placed this yet" and reads
+      <code>"phase": null</code>. It is logged (<code>{"phaseId": {"old": "Schedule", "new": "—"}}</code>),
+      revertable, a <code>noop</code> on a row that already has no phase, and refused with
+      <code>409 row_locked</code> on a <a href="#row-lock">closed row</a> like any other field. An unknown name is
       <code>400 unknown phase "&lt;value&gt;"</code>. <code>dryRun</code> works on it like any other
       field &mdash; <code>wouldChange.phaseId</code> tells you what the move would log, with nothing
       written.
@@ -1113,7 +1143,7 @@ const html = `<!DOCTYPE html>
       <tr><td><code>type</code></td><td><strong>Required.</strong> One of <code>survey</code> | <code>design</code> | <code>ahj-utility</code> | <code>install</code> | <code>blocker</code> | <code>other</code> (lower-case, exactly)</td></tr>
       <tr><td><code>summary</code></td><td><strong>Required.</strong> 1&ndash;200 chars, <strong>one line</strong> (no <code>\\n</code>) &mdash; the bold line</td></tr>
       <tr><td><code>detail</code></td><td>Optional, max 500 chars &mdash; the smaller second line</td></tr>
-      <tr><td><code>channel</code></td><td>Optional, max 60 chars, <strong>must start with <code>#</code></strong> &mdash; shown as plain text, not a link</td></tr>
+      <tr><td><code>channel</code></td><td>Optional, max 60 chars, starts with <code>#</code> &mdash; shown as plain text, not a link. A bare Slack channel name (lowercase letters, digits, <code>-</code> and <code>_</code>, up to 59 chars, e.g. <code>design-sow-team</code>) is accepted and stored with the <code>#</code> added; anything else without a <code>#</code> is still a <code>400</code></td></tr>
       <tr><td><code>url</code></td><td>Optional, max 500 chars, <strong><code>https://</code> only</strong> &mdash; rendered as the card's "Slack &#8599;" chip</td></tr>
       <tr><td><code>id</code></td><td>Optional, max 40 chars. <strong>Send one if you ever retry</strong> &mdash; it is the dedupe key. Omit it and the server generates a uuid, i.e. every call creates a new event</td></tr>
     </table>
