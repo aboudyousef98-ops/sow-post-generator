@@ -10,7 +10,8 @@
 | `b97f8cf` | Bot API: reads/writes `svtPartner` (roster-validated, canonicalised) + `flagReasons` (6 ids, 400 on unknown), `dryRun` on POST /projects (200, no batchId), /api/docs updated, revert skips flagReasons |
 | `a3321e7` | Board UI: SVT-partner column (Pre-Design-scoped, one-click **Pick up** for SVT), Flag-reasons multi-select cell, **Person** filter (matches coordinator OR svtPartner) + My projects, full SVT client-side gating desktop, read-only mobile, svtPartner undoable / flagReasons not, FIELD_COLUMN+columnPerms follow-through |
 | `0ace5d8` | **SVT Guide** tab (static onboarding page, all users, desktop-only, no sub-nav) |
-| (this) | This checkpoint + `_REPLY_sowbot_predesign_api.md` (brief to paste into the Grok app AFTER deploy) |
+| `05dce36` | This checkpoint + `_REPLY_sowbot_predesign_api.md` (brief to paste into the Grok app AFTER deploy) |
+| `6d2542c` | **Extra Work is SOW-team-only** (Aboud 2026-12-08: "only the SOW team… designers don't need to see it at all and the SVT don't"). `canSeeExtraWork` = team sow only, TEAM WINS OVER ROLE (an svt/designer/lead admin still doesn't see it). Desktop tab + mobile Hours tab hidden; existing no-team accounts (the 5 SOW + Khaled) unaffected |
 
 ## Verified (by the orchestrator, not just the build agents)
 - Full suite at final HEAD: **2,443 / 2,445 pass** — the only 2 failures are the
