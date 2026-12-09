@@ -3872,3 +3872,58 @@ when to deploy but gather every new update"). Before the next deploy:
 5. At deploy, confirm the open Scanifly question: tag `@Sara Al Najjar`
    (current) vs `@design-solrite` — one constant, `SCANIFLY_TAG` in
    `svtPost.ts`.
+
+---
+
+## 2026-12-09 — Rotation tab: SVT_SOW_Collab channel duty (PENDING, NOT DEPLOYED)
+
+**Branch `feat/rotation`, 4 commits. Full detail in `_CHECKPOINT_rotation.md`
+and the spec in `_PLAN_rotation.md`.**
+
+What Aboud asked for (meeting follow-up): one person on the SVT_SOW_Collab
+channel for an hour each weekday, moving one day ahead each week, "similar to
+what we had with mardi but better and on the website".
+
+Rotation: **Anas, Aboud, Yarob, Rajab, Refai** — his words, mid-session. Five
+people is the never-off size: everyone walks Mon→Tue→Wed→Thu→Fri→Mon with no
+week out.
+
+- New top-level **Rotation** tab, 7th in the main strip. Readable by everyone
+  signed in (SVT included — the channel connects the two teams), editable by
+  admins only.
+- The rule is **one weekday LATER per person per week**. Note this is NOT what
+  the Mardi `days_assignment.py` did: rotating the worker list forward each
+  week moves everyone one day EARLIER, which is what those monthly .txt files
+  actually show. Aboud chose later; confirmed with him before building.
+- Stored on the **existing board blob** as two new keys — no fifth store, no
+  new function, **no new polling traffic**.
+- ⚠ **`PutSchema` is `.strict()`** — both keys are declared server-side in the
+  same commit. An undeclared key 400s every board save (the 2026-10-17
+  37-hour outage). A test asserts a full board survives parse → merge with
+  both keys intact.
+- `boardSignature` extended, or a teammate's rotation change would not
+  re-render until some unrelated edit moved the fingerprint.
+- Copy-for-Slack emits the exact `YYYY-MM-DD: Name` format of the Mardi files.
+- Mobile: a one-line duty strip above the board, tapping opens a fortnight in
+  a sheet. Deliberately **not** a 7th tabbar button — at 390px that leaves
+  ~49px per label and bold 14px "Drafts" needs ~48px.
+- Duty reminder is derived client-side (toast + desktop pop if already
+  granted). It fires when the tool is opened, **not at the hour**.
+
+**Nothing here touches existing data.** Both keys are absent on every board
+written before today and every reader tolerates `undefined`, so deploying this
+changes no existing row. First admin to open the tab presses "Start the
+rotation", which writes the config.
+
+**Gate:** 2925 passed / 2927. The 2 failures are the pre-existing
+`App.roster.test.tsx` ones — verified identical with this work stashed.
+`tsc --noEmit` clean, eslint clean on all changed files, `npm run build` clean.
+
+**Open at deploy:**
+1. Confirm **Refai**'s account exists and which Refai — `seedOrderFrom`
+   refuses to guess and will list him as unresolved if no single account
+   matches. Same for Anas: the roster has an `Anas Yaghmour` AND an
+   `Anas Jaber` in fixtures, so confirm which one is on the rotation.
+2. The hour defaults to **10:00–11:00**. Aboud has not said which hour.
+3. Team has to be TOLD the tab exists, or it goes the way of the 51 board
+   updates nobody wrote.

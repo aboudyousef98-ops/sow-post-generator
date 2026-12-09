@@ -10,11 +10,14 @@ import type { ExtraWorkState } from '../extrawork/types';
 import type { Ahj, PostRecord, Session, Settings } from '../types';
 import MobileAdmin from './MobileAdmin';
 import { boardsOfKind, replaceKind } from '../lib/ahj';
+import { todayIso } from '../lib/dates';
+import { liveOverrides } from '../lib/rotation';
 import { canSeeExtraWork } from '../lib/teamPerms';
 import MobileAhj from './MobileAhj';
 import MobileBoard from './MobileBoard';
 import MobileDrafts from './MobileDrafts';
 import MobileHours from './MobileHours';
+import MobileRotationStrip from './MobileRotationStrip';
 
 export type MobileScreen = 'board' | 'drafts' | 'ahj' | 'hours' | 'admin';
 
@@ -66,6 +69,15 @@ export default function MobileApp(props: Props) {
 
   return (
     <div className="m-app">
+      {/* Who is on the SVT_SOW_Collab channel — one line above the board, the
+          screen everyone lands on. Not a tabbar button: see the component. */}
+      {screen === 'board' && (
+        <MobileRotationStrip
+          rotation={props.board.rotation}
+          overrides={liveOverrides(props.board.rotationOverrides)}
+          today={todayIso()}
+        />
+      )}
       {screen === 'board' && (
         <MobileBoard
           board={props.board}

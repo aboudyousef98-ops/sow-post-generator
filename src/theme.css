@@ -10533,3 +10533,90 @@ div.notif-item:not(:has(.notif-item-main)) {
     font-size: 22px;
   }
 }
+
+/* Mobile duty strip (Aboud 2026-12-09) — one line above the board. Not a
+   tabbar button: a seventh flex:1 slot clips the labels at 390px. */
+.m-rot-strip {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  border: 0;
+  border-block-end: 1px solid var(--dyn-line);
+  background: var(--dyn-teal-soft);
+  padding: 9px 16px;
+  font: inherit;
+  font-size: 14px;
+  text-align: start;
+  cursor: pointer;
+}
+.m-rot-strip-label {
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--dyn-teal-ink);
+  font-weight: 700;
+  flex: none;
+}
+.m-rot-strip-name {
+  font-weight: 700;
+  color: var(--dyn-navy);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.m-rot-strip-name.m-rot-strip-none {
+  font-weight: 600;
+  color: var(--dyn-muted);
+}
+.m-rot-strip-when {
+  font-size: 12px;
+  color: var(--dyn-text);
+  margin-inline-start: auto;
+  flex: none;
+}
+.m-rot-strip-flag {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--dyn-orange);
+  flex: none;
+}
+
+.m-rot-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 16px;
+}
+.m-rot-day {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 9px 0;
+  border-block-end: 1px solid var(--dyn-line);
+  font-size: 15px;
+}
+.m-rot-day.on {
+  font-weight: 700;
+  color: var(--dyn-navy);
+}
+.m-rot-day.ovr .m-rot-day-who::before {
+  content: '• ';
+  color: var(--dyn-orange);
+}
+.m-rot-day-when {
+  flex: none;
+  width: 5.5rem;
+  color: var(--dyn-muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.m-rot-day-note {
+  margin-inline-start: auto;
+  font-size: 12px;
+  color: var(--dyn-muted);
+}
+.m-rot-close {
+  margin: 14px 16px 4px;
+  width: calc(100% - 32px);
+}

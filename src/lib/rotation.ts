@@ -246,6 +246,37 @@ export function nextDutyDay(
   return null;
 }
 
+/**
+ * The one-line reminder for whoever is on duty today, or null if there is
+ * nothing to say.
+ *
+ * Pure, and the caller owns `lastTold` (a device-local 'YYYY-MM-DD') so the
+ * same person is told once a day and not once a render. Deliberately NOT built
+ * on the inbox: a NotifyType would have to be threaded through notify prefs,
+ * itemText, the settings screen and the server mirror, all for one reminder
+ * that is derivable from data already in the browser.
+ *
+ * Fires when the tool is OPEN, not at the hour — a true morning push needs a
+ * daily scheduled function, deferred on purpose (_PLAN_rotation.md §7).
+ */
+export function dutyNotice(
+  config: RotationConfig | undefined,
+  overrides: RotationOverride[] | null | undefined,
+  me: string,
+  today: string,
+  lastTold: string | null,
+): string | null {
+  if (!config) return null;
+  if (lastTold === today) return null;
+  const mine = me.trim();
+  // '' must never match an empty or absent duty, or a session with no display
+  // name would be told it is on the channel every day.
+  if (!mine) return null;
+  const duty = dutyFor(config, overrides, today);
+  if (!duty.person || duty.person.trim() !== mine) return null;
+  return `You are on the SVT_SOW_Collab channel today, ${hourWindow(config.hour)}.`;
+}
+
 /** `weeks` weeks of Mon–Fri duties, starting at the Monday of `fromIso`. */
 export function rotationWeeks(
   config: RotationConfig,

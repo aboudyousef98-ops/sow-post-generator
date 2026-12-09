@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { shiftIsoDays } from './dates';
 import {
   dutyFor,
+  dutyNotice,
   generatedDuty,
   hourWindow,
   liveOverrides,
@@ -325,5 +326,47 @@ describe('hourWindow', () => {
   it('falls back to the raw value when it is not a time', () => {
     expect(hourWindow('')).toBe('');
     expect(hourWindow('whenever')).toBe('whenever');
+  });
+});
+
+// ---- "You are on the channel today" --------------------------------------
+
+describe('dutyNotice', () => {
+  const c = config(FIVE); // Wed 2026-12-09 is Anas
+
+  it('tells the person whose day it is', () => {
+    expect(dutyNotice(c, [], 'Anas', '2026-12-09', null)).toMatch(/SVT_SOW_Collab/);
+    expect(dutyNotice(c, [], 'Anas', '2026-12-09', null)).toContain('10:00–11:00');
+  });
+
+  it('stays quiet once that person has already been told today', () => {
+    expect(dutyNotice(c, [], 'Anas', '2026-12-09', '2026-12-09')).toBeNull();
+  });
+
+  it('speaks again the next time their turn comes round', () => {
+    // Anas was told on the 9th; his next turn is Thursday of the following week.
+    expect(dutyNotice(c, [], 'Anas', '2026-12-17', '2026-12-09')).not.toBeNull();
+  });
+
+  it('says nothing to someone whose day it is not', () => {
+    expect(dutyNotice(c, [], 'Lozi', '2026-12-09', null)).toBeNull();
+  });
+
+  it('says nothing at the weekend or with no config', () => {
+    expect(dutyNotice(c, [], 'Anas', '2026-12-12', null)).toBeNull();
+    expect(dutyNotice(undefined, [], 'Anas', '2026-12-09', null)).toBeNull();
+  });
+
+  it('tells the stand-in, not the person they replaced', () => {
+    const rows = [override('2026-12-09', 'Lozi', { note: 'Anas out sick' })];
+    expect(dutyNotice(c, rows, 'Lozi', '2026-12-09', null)).not.toBeNull();
+    expect(dutyNotice(c, rows, 'Anas', '2026-12-09', null)).toBeNull();
+  });
+
+  it('says nothing to a session with no display name', () => {
+    // '' must never match an empty or missing duty — the same trap as
+    // teamPerms.canEditProject.
+    expect(dutyNotice(c, [], '', '2026-12-09', null)).toBeNull();
+    expect(dutyNotice(c, [override('2026-12-09', '')], '', '2026-12-09', null)).toBeNull();
   });
 });

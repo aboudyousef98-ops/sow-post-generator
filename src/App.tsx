@@ -34,6 +34,8 @@ import {
 import { boardsOfKind, mergeAhjs, replaceKind } from './lib/ahj';
 import { boardSignature, linkedPosts, mergeBoard } from './lib/board';
 import { isoToUs, todayIso } from './lib/dates';
+import { permission as popPermission, showPop } from './lib/desktopNotify';
+import { dutyNotice } from './lib/rotation';
 import { designStamp } from './lib/designStamp';
 import { mergeExtraWork } from './lib/extraWork';
 import type { ExtraWorkEntry, ExtraWorkState } from './extrawork/types';
@@ -506,6 +508,44 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
     setToasts((ts) => [...ts, { id, text, action }]);
     setTimeout(() => setToasts((ts) => ts.filter((t) => t.id !== id)), 5000);
   }, []);
+
+  /**
+   * "You are on the SVT_SOW_Collab channel today" (Aboud 2026-12-09).
+   *
+   * Derived in the browser from data already here rather than pushed: a new
+   * NotifyType would have to be threaded through the notify prefs, itemText,
+   * the settings screen and the server mirror, all for one daily reminder.
+   * The honest limit is that it fires when the tool is OPENED, not at the
+   * hour — a true morning push needs a daily scheduled function, deferred on
+   * purpose (_PLAN_rotation.md §7).
+   *
+   * The "told" date is per USERNAME and device-local, and is written BEFORE
+   * the toast so a re-render cannot fire it twice.
+   */
+  useEffect(() => {
+    const me = session?.displayName ?? '';
+    if (!me) return;
+    const key = `sowpost:rot-told:${session?.username ?? ''}`;
+    let lastTold: string | null = null;
+    try {
+      lastTold = localStorage.getItem(key);
+    } catch {
+      /* private mode — then it is told once per load, which is the safe way to fail */
+    }
+    const day = todayIso();
+    const text = dutyNotice(boardState.rotation, boardState.rotationOverrides, me, day, lastTold);
+    if (!text) return;
+    try {
+      localStorage.setItem(key, day);
+    } catch {
+      /* ignore */
+    }
+    toast(text, { label: 'Open Rotation', fn: () => setTab('rotation') });
+    // Only if they already granted it for the bell — never prompt from here.
+    if (popPermission() === 'granted') {
+      showPop({ title: 'SOW rotation', body: text, tag: `rot-${day}` }, () => setTab('rotation'));
+    }
+  }, [boardState.rotation, boardState.rotationOverrides, session, toast]);
 
   /**
    * Write the Compose record into the draft list immediately (local + queued
