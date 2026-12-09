@@ -1,14 +1,16 @@
 # Checkpoint — SOW BOT bundle sync, 2026-12-09
 
-Untracked file. Commit it or delete it; nothing depends on it.
-
 ## What was done
 
 Brought SOW BOT's 2026-12-08/09 overnight work into this clone from
 `sow-post-generator-2026-12-09.bundle` (inside `~/Downloads/sow_sync_2026-12-09.zip`),
-verified it against `main`, and published it as 13 stacked PRs.
+verified it against `main`, published it as 13 stacked PRs — and then, on
+Aboud's follow-up instruction ("merge all the work and commit and push"),
+**merged the whole stack into `main`**.
 
-**Nothing was merged. Nothing was deployed. `main` was never written to.**
+**Merged. NOT deployed.** The Netlify site is not git-connected and there is no
+CI workflow, so pushing `main` builds nothing; production stays on deploy
+`6b18396b` until Aboud deploys by hand. See "After the merge" at the bottom.
 
 ## Verification results
 
@@ -101,20 +103,50 @@ The plan warned Netlify may build a deploy preview per branch/PR. It will not.
 git-connected**. Pushing branches here builds nothing. Published deploy is still
 `6b18396b`. (Matches CLAUDE.md §0: darona and bayt-budget are connected, sow is not.)
 
+## After the merge (2026-12-09, same session)
+
+`main` went `a798405` → `66d3db0` (fast-forward to `sec/0`) → `efd13d3` (merge of
+the stack tip) → `34d55fc` (the security follow-up). Pre-merge `main` is tagged
+**`pre-sowbot-merge-2026-12-09`** if it ever needs restoring.
+
+Resolving the 6 conflicts is written up in `efd13d3`'s message — read that, not
+a re-derivation. Three things git merged *cleanly but wrongly*, all caught by
+the gate rather than by review:
+
+1. `bots.mts` minted bot accounts with the pre-`sec/0` credential shape
+   (`randomSalt` + 2-arg `hashPassword`). Now scrypt `pw` only.
+2. `users.mts` — item 10 guarded reserved names on PUT, because PUT used to
+   create accounts. `sec/0` moved creation to `POST {action:'create'}`, so the
+   guarantee "no person may be named like a bot" had silently stopped covering
+   new accounts. One helper now guards both paths.
+3. 11b's tests drove the browser lane with Origin + token only; `sec/0` answers
+   **503** there (fail-closed on a missing `SESSION_SECRET`), not 401.
+
+Gate on merged `main`: typecheck, lint, `check:nosecrets` and `npm run build`
+all clean; **2845 / 2849 tests pass**. The 4 failures are pre-existing on
+`main` — 2 in `App.roster.test.tsx`, and 2 in `App.integration.test.tsx`, which
+passes **31/31 on its own**.
+
+The `TODO(sec/0-session-auth)` follow-up is **DONE** (`34d55fc`): both
+`notifications.mts` and `bots.mts` now take the user from the verified session
+and ignore `?user=`. Three new tests pin the property.
+
 ## Still open / not done
 
-- **Nothing merged, nothing deployed** — Aboud's call.
-- The `TODO(sec/0-session-auth)` follow-up (session-derived user in
-  `notifications.mts` `inboxUserFrom` and the `bots.mts` admin check) is **not written yet**.
-  It is owed *after* `sec/0` merges into `main`, as its own commit, diff shown first.
-- The post-`sec/0` rebase of the stack onto the new `main` is **not done** — that is where
-  SOW BOT's 6 expected conflict files land: `netlify.toml`, `netlify/functions/board.mts`,
-  `netlify/functions/lib/bot.test.ts`, `netlify/functions/users.mts`,
-  `src/components/UsersTab.tsx`, `src/main.tsx`.
-- `SESSION_SECRET` must be set on Netlify before the new login goes live.
-- After `sec/0` ships: everyone re-logs in, and the `push-subs:*` blobs must be cleared.
-- The old seed admin password is still in git history and must be reset on the live site.
-- Real-device push testing (Chrome desktop, iPhone-after-Add-to-Home-Screen) not done.
+- **NOT deployed** — Aboud's call. The live-data backup rule (CLAUDE.md
+  §"Deploy rule") still applies in full when he does.
+- **`SESSION_SECRET` must be set on Netlify before that deploy.** Without it
+  `guardSession` fails closed and every browser-lane call answers 503 — the
+  whole app, not just the login.
+- After it ships: everyone re-logs in once, and the `push-subs:*` blobs must be
+  cleared (they were created while identity was only claimed by the browser).
+- The old seed admin password is still in git history and must be reset on the
+  live site. History is not rewritten.
+- Real-device push testing (Chrome desktop, iPhone-after-Add-to-Home-Screen)
+  not done.
+- Worth its own session: the `setSyncStatus`-after-teardown leak in
+  `src/App.tsx` (~line 285). Fixing it would make the suite deterministic on
+  this laptop and retire the "is it flake?" question for good.
 
 ## Artifacts
 
