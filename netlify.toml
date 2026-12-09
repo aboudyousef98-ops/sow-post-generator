@@ -4,6 +4,8 @@
 # variables) — NEVER committed here. Required:
 #   OPENAI_API_KEY, ALLOWED_ORIGINS, API_PATH_TOKEN, VITE_API_PATH_TOKEN
 # Optional (have defaults): OPENAI_MODEL_VISION, OPENAI_MODEL_TEXT
+# Optional (Web Push is off without all three): VAPID_PUBLIC_KEY,
+# VAPID_PRIVATE_KEY, VAPID_SUBJECT
 #
 # Access control (07-netlify-functions.md): no login. Every function checks
 # Origin/Referer against ALLOWED_ORIGINS and validates the :token path segment

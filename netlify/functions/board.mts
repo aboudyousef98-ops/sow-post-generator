@@ -15,6 +15,7 @@ import { guardRequest, jsonResponse, readGuardConfig, readJsonBody } from './lib
 import { ACTIVITY_CAP, type BoardBlob, PutSchema, mergeBoard } from './lib/boardMerge';
 import { requestActivity, syncBotRequests } from './lib/mentions';
 import { emitNotifications } from './lib/notify';
+import { pushAfterWrite } from './lib/push';
 import { getSowpostStore } from './lib/store';
 import { sendWebhook } from './lib/webhook';
 
@@ -104,7 +105,7 @@ export default async (req: Request): Promise<Response> => {
         );
         await fireStatusChangeWebhooks(store, newActivity, merged.projects as unknown as { id: string; name: string }[]);
         await syncBotRequests(store, existing?.data ?? null, merged);
-        await emitNotifications(store, existing?.data ?? null, merged);
+        await pushAfterWrite(await emitNotifications(store, existing?.data ?? null, merged));
         // `etag` lets the pusher's pollsync skip re-downloading its own write.
         return jsonResponse(200, { board: merged, etag: res.etag }, cors);
       }

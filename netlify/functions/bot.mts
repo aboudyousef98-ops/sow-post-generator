@@ -16,6 +16,7 @@ import { jsonResponse, readJsonBody } from './lib/guard';
 import { type BoardBlob, mergeBoard } from './lib/boardMerge';
 import { currentRequests, loadRequests, syncBotRequests } from './lib/mentions';
 import { emitNotifications } from './lib/notify';
+import { pushAfterWrite } from './lib/push';
 import { getSowpostStore, getSowpostStoreStrong } from './lib/store';
 import { authenticate, parseBearer, type BotIdentity, type TokenRecord } from './lib/botAuth';
 import { sendWebhook } from './lib/webhook';
@@ -153,7 +154,7 @@ async function applyToBoard(store: Store, incoming: Partial<BoardBlob>): Promise
     const res = await store.setJSON('board', merged, cond);
     if (res.modified || (existing && !existing.etag)) {
       await syncBotRequests(store, existing?.data ?? null, merged);
-      await emitNotifications(store, existing?.data ?? null, merged);
+      await pushAfterWrite(await emitNotifications(store, existing?.data ?? null, merged));
       return merged;
     }
   }

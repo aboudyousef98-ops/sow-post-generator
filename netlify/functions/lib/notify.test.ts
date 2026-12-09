@@ -230,7 +230,7 @@ describe('writing inboxes', () => {
   it('never throws, whatever the store does', async () => {
     const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
     const broken = { ...store, get: () => Promise.reject(new Error('blobs down')) } as unknown as NotifyStore;
-    await expect(emitNotifications(broken, board(), moved(), NOW)).resolves.toBeUndefined();
+    await expect(emitNotifications(broken, board(), moved(), NOW)).resolves.toEqual([]);
     quiet.mockRestore();
   });
 });

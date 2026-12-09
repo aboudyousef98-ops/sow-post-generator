@@ -4,6 +4,8 @@
 //   POST /notifications/read?user=     {ids:[…]} | {all:true}
 //   GET|PUT /notifications/prefs?user=
 //   GET|PUT /notifications/defaults?user=            PUT is admin-only
+//   GET  /notifications/push-config?user=            {configured, publicKey}
+//   POST|DELETE /notifications/push-subscription?user=   this device (11b)
 //
 // Same guard as the rest of the browser lane (Origin + path token). WHO is
 // asking is decided by inboxUserFrom() and nowhere else.
@@ -23,6 +25,7 @@ import {
   resolvePrefs,
   updateInbox,
 } from './lib/notify';
+import { allowedEndpoint, pushConfig, removeDevice, saveSubscription } from './lib/push';
 
 /**
  * Whose inbox this request is for. Every route reads, marks and configures
@@ -60,6 +63,18 @@ const ReadSchema = z.union([
   z.object({ ids: z.array(z.string()).min(1).max(500) }).strict(),
   z.object({ all: z.literal(true) }).strict(),
 ]);
+
+const DeviceId = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/);
+const PushKey = z.string().regex(/^[A-Za-z0-9_-]+={0,2}$/).max(200);
+const SubscribeSchema = z
+  .object({
+    deviceId: DeviceId,
+    endpoint: z.string().max(1000),
+    keys: z.object({ p256dh: PushKey, auth: PushKey }).strict(),
+    timezone: z.string().min(1).max(60).optional(),
+  })
+  .strict();
+const UnsubscribeSchema = z.object({ deviceId: DeviceId }).strict();
 
 const PAGE = 50;
 
@@ -116,6 +131,29 @@ export default async (req: Request): Promise<Response> => {
       return current.map((i) => (!i.readAt && (!ids || ids.has(i.id)) ? { ...i, readAt: now } : i));
     });
     return jsonResponse(200, { unread: items.filter((i) => !i.readAt).length }, cors);
+  }
+
+  if (op === 'push-config' && req.method === 'GET') {
+    const config = pushConfig();
+    // The public key is public by design; the private one never leaves here.
+    return jsonResponse(200, { configured: !!config, publicKey: config?.publicKey ?? null }, cors);
+  }
+
+  if (op === 'push-subscription' && req.method === 'POST') {
+    if (!pushConfig()) return jsonResponse(503, { error: 'push not configured' }, cors);
+    const parsed = SubscribeSchema.safeParse(await body());
+    if (!parsed.success) return jsonResponse(400, { error: 'bad payload' }, cors);
+    if (!allowedEndpoint(parsed.data.endpoint)) return jsonResponse(400, { error: 'unknown push service' }, cors);
+    await saveSubscription(store, user.username, { ...parsed.data, createdAt: new Date().toISOString() });
+    return jsonResponse(200, { ok: true }, cors);
+  }
+
+  // Works even when push is unconfigured: turning it off must always succeed.
+  if (op === 'push-subscription' && req.method === 'DELETE') {
+    const parsed = UnsubscribeSchema.safeParse(await body());
+    if (!parsed.success) return jsonResponse(400, { error: 'bad payload' }, cors);
+    await removeDevice(store, user.username, parsed.data.deviceId);
+    return jsonResponse(200, { ok: true }, cors);
   }
 
   if (op === 'prefs' || op === 'defaults') {

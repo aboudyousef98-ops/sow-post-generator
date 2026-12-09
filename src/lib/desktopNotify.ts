@@ -1,74 +1,11 @@
 // Desktop pop-ups through the Notification API while the tool is open in a tab
-// (11a). The server already decided WHAT may pop (item.popup / popAfter); this
-// decides WHEN, once, from one tab. Closed-tab delivery is 11b (Web Push).
+// (11a). The server already decided WHAT may pop (item.popup / popAfter);
+// planPops decides WHEN, once, from one tab. It lives beside the server code
+// because Web Push (11b, closed-tab delivery) must make the same choice.
 
-import { quietUntil } from '../../netlify/functions/lib/notify';
-import type { InboxItem, NotifyPrefs } from './notifications';
+import type { Pop, PopState } from '../../netlify/functions/lib/popPlan';
 
-/** More than this at once becomes a single summary. */
-export const SUMMARY_OVER = 3;
-/** An unread item older than this is history, not news. */
-const NEWS_MS = 24 * 60 * 60 * 1000;
-
-export interface PopState {
-  popped: string[];
-  digestDay?: string;
-}
-
-export interface Pop {
-  title: string;
-  body: string;
-  tag: string;
-  /** Present for a single item: what a click opens. */
-  item?: InboxItem;
-}
-
-const dayOf = (d: Date) => `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
-
-/**
- * What to show now, and the state to remember. `state === null` is the first
- * run on this browser: everything already there is marked seen, silently.
- */
-export function planPops(
-  items: InboxItem[],
-  state: PopState | null,
-  prefs: NotifyPrefs,
-  now: Date = new Date(),
-): { pops: Pop[]; state: PopState } {
-  if (!state) return { pops: [], state: { popped: items.map((i) => i.popKey) } };
-  // Quiet hours queue everything, the top triggers included.
-  if (quietUntil(prefs, now)) return { pops: [], state };
-
-  const popped = new Set(state.popped);
-  const waiting = items.filter(
-    (i) =>
-      !i.readAt &&
-      !popped.has(i.popKey) &&
-      (!i.popAfter || Date.parse(i.popAfter) <= now.getTime()) &&
-      now.getTime() - Date.parse(i.popAfter ?? i.at) <= NEWS_MS,
-  );
-  const instant = waiting.filter((i) => i.popup === 'instant');
-  const digestDue = state.digestDay !== dayOf(now) && now.getHours() >= prefs.digestHour;
-  const digest = digestDue ? waiting.filter((i) => i.popup === 'digest') : [];
-
-  const pops: Pop[] = [];
-  // Held by quiet hours → one summary when they end, however few.
-  const held = instant.filter((i) => i.popAfter);
-  if (instant.length > SUMMARY_OVER || (held.length > 1 && held.length === instant.length)) {
-    pops.push({ title: `${instant.length} new notifications`, body: instant.slice(0, SUMMARY_OVER).map((i) => i.text).join('\n'), tag: 'sow-summary' });
-  } else {
-    for (const i of instant) pops.push({ title: i.text, body: i.note ?? i.projectName, tag: i.id, item: i });
-  }
-  if (digest.length) {
-    pops.push({ title: `Daily digest: ${digest.length} update${digest.length === 1 ? '' : 's'}`, body: digest.slice(0, SUMMARY_OVER).map((i) => i.text).join('\n'), tag: 'sow-digest' });
-  }
-
-  for (const i of [...instant, ...digest]) popped.add(i.popKey);
-  return {
-    pops,
-    state: { popped: [...popped].slice(-600), digestDay: digest.length ? dayOf(now) : state.digestDay },
-  };
-}
+export { SUMMARY_OVER, planPops, type Pop, type PopState } from '../../netlify/functions/lib/popPlan';
 
 const stateKey = (user: string) => `sowpost.popped.v1.${user}`;
 

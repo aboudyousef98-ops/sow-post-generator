@@ -574,18 +574,20 @@ export async function loadPrefs(store: NotifyStore, username: string): Promise<N
 /**
  * The hook both write lanes call. Swallows every failure: a notification is
  * never worth losing (or erroring) the board write it describes.
+ * Returns whose inbox changed, for the Web Push step that follows.
  */
 export async function emitNotifications(
   store: NotifyStore,
   before: BoardBlob | null,
   after: BoardBlob,
   now: Date = new Date(),
-): Promise<void> {
+): Promise<string[]> {
+  const changed: string[] = [];
   try {
     // A board seen for the first time is an import, not news.
-    if (!before) return;
+    if (!before) return changed;
     const users = ((await store.get('users', { type: 'json' })) as NotifyUser[] | null) ?? [];
-    if (!users.length) return;
+    if (!users.length) return changed;
     const byUser = new Map<string, NotifyEvent[]>();
     for (const ev of deriveEvents(before, after, users, now)) {
       byUser.set(ev.recipient, [...(byUser.get(ev.recipient) ?? []), ev]);
@@ -594,10 +596,13 @@ export async function emitNotifications(
       [...byUser].map(async ([username, events]) => {
         try {
           const prefs = await loadPrefs(store, username);
+          let wrote = false;
           await updateInbox(store, username, (items) => {
             const next = applyEvents(items, events, prefs, now);
-            return JSON.stringify(next) === JSON.stringify(items) ? null : next;
+            wrote = JSON.stringify(next) !== JSON.stringify(items);
+            return wrote ? next : null;
           });
+          if (wrote) changed.push(username);
         } catch (e) {
           console.error(JSON.stringify({ at: now.toISOString(), endpoint: 'notify', error: String(e) }));
         }
@@ -606,4 +611,5 @@ export async function emitNotifications(
   } catch (e) {
     console.error(JSON.stringify({ at: now.toISOString(), endpoint: 'notify', error: String(e) }));
   }
+  return changed;
 }
