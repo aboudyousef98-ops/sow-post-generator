@@ -14,6 +14,7 @@
 import { createHash } from 'node:crypto';
 import { jsonResponse, readJsonBody } from './lib/guard';
 import { type BoardBlob, mergeBoard } from './lib/boardMerge';
+import { emitNotifications } from './lib/notify';
 import { getSowpostStore, getSowpostStoreStrong } from './lib/store';
 import { authenticate, parseBearer, type BotIdentity, type TokenRecord } from './lib/botAuth';
 import { sendWebhook } from './lib/webhook';
@@ -149,7 +150,10 @@ async function applyToBoard(store: Store, incoming: Partial<BoardBlob>): Promise
     const merged = mergeBoard(existing?.data ?? null, full);
     const cond = existing ? (existing.etag ? { onlyIfMatch: existing.etag } : {}) : { onlyIfNew: true };
     const res = await store.setJSON('board', merged, cond);
-    if (res.modified || (existing && !existing.etag)) return merged;
+    if (res.modified || (existing && !existing.etag)) {
+      await emitNotifications(store, existing?.data ?? null, merged);
+      return merged;
+    }
   }
   return null;
 }

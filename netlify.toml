@@ -122,6 +122,18 @@
   to = "/.netlify/functions/botconfig"
   status = 200
 
+# Per-user notification inbox + settings (11a). Two blocks: the base path and
+# its sub-routes (read / prefs / defaults).
+[[redirects]]
+  from = "/api/:token/notifications"
+  to = "/.netlify/functions/notifications"
+  status = 200
+
+[[redirects]]
+  from = "/api/:token/notifications/*"
+  to = "/.netlify/functions/notifications"
+  status = 200
+
 # Public API docs page (no token values).
 [[redirects]]
   from = "/api/docs"
