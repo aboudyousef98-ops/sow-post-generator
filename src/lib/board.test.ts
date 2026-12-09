@@ -3,6 +3,7 @@ import type { BoardLabel, BoardProject, BoardState } from '../board/types';
 import {
   activityForPatch,
   autoSortOn,
+  boardSignature,
   cancelledStatusIds,
   cleanName,
   defaultLabel,
@@ -517,5 +518,105 @@ describe('shared view prefs', () => {
     const merged = mergeBoard(base(), withPrefs);
     expect(merged.projects).toHaveLength(1);
     expect(merged.labels.length).toBe(seedLabels().length);
+  });
+});
+
+describe('channel rotation (2026-12-09)', () => {
+  const base = (): BoardState => ({ ...emptyBoard(), projects: [proj()] });
+  const cfg = (hour: string, updatedAt: string) => ({
+    order: ['Aboud Yousef', 'Omar Rajab'],
+    startDate: '2026-12-07',
+    hour,
+    updatedAt,
+    updatedBy: 'Aboud Yousef',
+  });
+  const ovr = (id: string, person: string, updatedAt: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    person,
+    updatedAt,
+    updatedBy: 'Aboud Yousef',
+    ...extra,
+  });
+
+  it('resolves the config by updatedAt, like prefs — it is one object', () => {
+    const mine = { ...base(), rotation: cfg('10:00', T0) };
+    const theirs = { ...base(), rotation: cfg('11:00', T1) };
+    expect(mergeBoard(mine, theirs).rotation).toEqual(theirs.rotation);
+    expect(mergeBoard(theirs, mine).rotation).toEqual(theirs.rotation);
+  });
+
+  it('a side that HAS a config beats a side that does not', () => {
+    const set = { ...base(), rotation: cfg('10:00', T0) };
+    expect(mergeBoard(base(), set).rotation).toEqual(set.rotation);
+    expect(mergeBoard(set, base()).rotation).toEqual(set.rotation);
+  });
+
+  it('invents no config when neither side has one', () => {
+    expect(mergeBoard(base(), base()).rotation).toBeUndefined();
+  });
+
+  it('keeps two different days of override — this is why they are a separate key', () => {
+    // Folded into the config object, these would resolve by whole-object LWW
+    // and one person's swap would vanish without a trace.
+    const mine = { ...base(), rotationOverrides: [ovr('2026-12-10', 'Lozi', T0)] };
+    const theirs = { ...base(), rotationOverrides: [ovr('2026-12-11', 'Anas', T1)] };
+
+    const merged = mergeBoard(mine, theirs);
+
+    expect(merged.rotationOverrides?.map((o) => o.id).sort()).toEqual(['2026-12-10', '2026-12-11']);
+  });
+
+  it('resolves two edits of the SAME day by updatedAt', () => {
+    const mine = { ...base(), rotationOverrides: [ovr('2026-12-10', 'Lozi', T0)] };
+    const theirs = { ...base(), rotationOverrides: [ovr('2026-12-10', 'Anas', T1)] };
+    expect(mergeBoard(mine, theirs).rotationOverrides).toEqual([ovr('2026-12-10', 'Anas', T1)]);
+  });
+
+  it('propagates an override tombstone rather than resurrecting the row', () => {
+    const live = { ...base(), rotationOverrides: [ovr('2026-12-10', 'Lozi', T0)] };
+    const killed = { ...base(), rotationOverrides: [ovr('2026-12-10', 'Lozi', T1, { deletedAt: T1 })] };
+    expect(mergeBoard(live, killed).rotationOverrides?.[0].deletedAt).toBe(T1);
+    expect(mergeBoard(killed, live).rotationOverrides?.[0].deletedAt).toBe(T1);
+  });
+
+  it('does not disturb the rest of the board', () => {
+    const withRotation = { ...base(), rotation: cfg('10:00', T1) };
+    const merged = mergeBoard(base(), withRotation);
+    expect(merged.projects).toEqual(base().projects);
+    expect(merged.labels.length).toBe(mergeBoard(base(), base()).labels.length);
+  });
+});
+
+describe('boardSignature covers the rotation keys', () => {
+  // Without this, a teammate changing the rotation would not re-render until
+  // some OTHER change happened to move the signature — the same trap the
+  // `fields` line in boardSignature was added for.
+  const base = (): BoardState => ({ ...emptyBoard(), projects: [proj()] });
+  const cfg = (hour: string, updatedAt: string) => ({
+    order: ['Aboud Yousef'],
+    startDate: '2026-12-07',
+    hour,
+    updatedAt,
+    updatedBy: 'Aboud Yousef',
+  });
+
+  it('changes when the rotation config is edited', () => {
+    expect(boardSignature({ ...base(), rotation: cfg('10:00', T0) })).not.toBe(
+      boardSignature({ ...base(), rotation: cfg('11:00', T1) }),
+    );
+  });
+
+  it('changes when the config appears for the first time', () => {
+    expect(boardSignature(base())).not.toBe(boardSignature({ ...base(), rotation: cfg('10:00', T0) }));
+  });
+
+  it('changes when a one-off override is added', () => {
+    const ovr = { id: '2026-12-10', person: 'Lozi', updatedAt: T0, updatedBy: 'Aboud Yousef' };
+    expect(boardSignature(base())).not.toBe(boardSignature({ ...base(), rotationOverrides: [ovr] }));
+  });
+
+  it('is unchanged when nothing about the rotation moved', () => {
+    const a = { ...base(), rotation: cfg('10:00', T0) };
+    expect(boardSignature(a)).toBe(boardSignature({ ...base(), rotation: cfg('10:00', T0) }));
   });
 });

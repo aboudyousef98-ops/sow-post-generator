@@ -17,6 +17,14 @@ export const ActivityRow = z.object({ id: z.string().min(1), at: z.string().min(
  * the server needs only the merge key.
  */
 export const Prefs = z.object({ updatedAt: z.string().min(1) }).loose();
+/**
+ * The channel-rotation config (Aboud 2026-12-09) — ONE object, same merge
+ * contract and same `.loose()` reasoning as `Prefs`. The one-off overrides are
+ * a SEPARATE id-keyed list (`rotationOverrides` below), because merging them
+ * inside this object would resolve two people's swaps by whole-object
+ * last-write-wins and silently drop one of them.
+ */
+export const Rotation = z.object({ updatedAt: z.string().min(1) }).loose();
 
 // 5000, was 1000 until 2026-10-22 — MUST match ACTIVITY_CAP in src/lib/board.ts.
 // The client was raised on 2026-10-21 but this server copy kept truncating every
@@ -61,12 +69,22 @@ export const PutSchema = z
     // definitions needed a key. Cap matches src/lib/boardFields MAX_FIELDS
     // with headroom for tombstones.
     fields: z.array(Stamped).max(200).optional().default([]),
+    // Channel rotation (Aboud 2026-12-09). TWO keys, for the exact
+    // strict-schema reason documented on `updates` above — the client PUTs the
+    // whole board, so an undeclared key 400s every save. `rotation` carries no
+    // default because "no rotation set up yet" is a real state that must
+    // survive the round trip (same as `prefs`); the overrides default to [] so
+    // an older client that omits the key keeps saving. The cap is ~8 years of
+    // weekdays, tombstones included.
+    rotation: Rotation.optional(),
+    rotationOverrides: z.array(Stamped).max(2000).optional().default([]),
   })
   .strict();
 
 export type Stamped = z.infer<typeof Stamped>;
 export type ActivityRow = z.infer<typeof ActivityRow>;
 export type Prefs = z.infer<typeof Prefs>;
+export type Rotation = z.infer<typeof Rotation>;
 
 export interface BoardBlob {
   projects: Stamped[];
@@ -78,6 +96,8 @@ export interface BoardBlob {
   requests?: Stamped[];
   columnPerms?: Stamped[];
   fields?: Stamped[];
+  rotation?: Rotation;
+  rotationOverrides?: Stamped[];
 }
 
 export function mergeStamped(current: Stamped[], incoming: Stamped[]): Stamped[] {
@@ -121,7 +141,23 @@ export function mergeBoard(current: BoardBlob | null, incoming: BoardBlob): Boar
     // Team-defined column definitions (2026-12-01) — same contract: a removal
     // is a deletedAt tombstone with a newer updatedAt, never a hard delete.
     fields: mergeStamped(cur.fields ?? [], incoming.fields ?? []),
+    // Channel rotation (2026-12-09). The config is one object, so newer
+    // updatedAt wins outright; the overrides are keyed by their ISO date, so
+    // two people swapping two DIFFERENT days both survive. Must mirror
+    // newerRotation / mergeById in src/lib/board.ts.
+    rotation: mergeRotation(cur.rotation, incoming.rotation),
+    rotationOverrides: mergeStamped(cur.rotationOverrides ?? [], incoming.rotationOverrides ?? []),
   };
+}
+
+/**
+ * Identical rule to `mergePrefs` — newer `updatedAt` wins, and a side that has
+ * a config beats a side that does not. Named separately because a reader of
+ * `mergeBoard` should see WHICH object is being resolved, and delegating keeps
+ * the two from drifting apart.
+ */
+export function mergeRotation(a: Rotation | undefined, b: Rotation | undefined): Rotation | undefined {
+  return mergePrefs(a, b);
 }
 
 export function mergePrefs(a: Prefs | undefined, b: Prefs | undefined): Prefs | undefined {

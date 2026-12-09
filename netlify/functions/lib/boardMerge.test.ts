@@ -213,3 +213,124 @@ describe('requests (Slack-captured, 2026-11-15)', () => {
     expect(merged.requests).toEqual([b]);
   });
 });
+
+// The rotation config and its one-off overrides (Aboud 2026-12-09,
+// _PLAN_rotation.md). Two keys, not one, because the merge contracts differ:
+// the config is ONE object resolved by updatedAt (the `prefs` contract) and
+// the overrides are an id-keyed list with tombstones (the `columnPerms`
+// contract). Both must be declared here or the `.strict()` schema 400s EVERY
+// board save — the 2026-10-17 failure this whole file exists to prevent.
+describe('PutSchema admits the rotation keys', () => {
+  const rotation = {
+    order: ['Aboud Yousef', 'Omar Rajab'],
+    startDate: '2026-12-07',
+    hour: '10:00',
+    updatedAt: '2026-12-09T10:00:00.000Z',
+    updatedBy: 'Aboud Yousef',
+  };
+  const ovr = {
+    id: '2026-12-10',
+    person: 'Omar Rajab',
+    updatedAt: '2026-12-09T10:00:00.000Z',
+    updatedBy: 'Aboud Yousef',
+  };
+
+  test('a body carrying rotation and rotationOverrides is accepted', () => {
+    const parsed = PutSchema.safeParse({
+      projects: [],
+      labels: [],
+      activity: [],
+      updates: [],
+      rotation,
+      rotationOverrides: [ovr],
+    });
+
+    expect(parsed.success).toBe(true);
+    expect(parsed.success && parsed.data.rotation).toEqual(rotation);
+    expect(parsed.success && parsed.data.rotationOverrides).toEqual([ovr]);
+  });
+
+  test('a body without either key is still accepted — older clients omit them', () => {
+    const parsed = PutSchema.safeParse({ projects: [], labels: [], activity: [], updates: [] });
+
+    expect(parsed.success).toBe(true);
+    // No default for the config: "no rotation set up yet" is a real state that
+    // must survive the round trip, exactly like `prefs`.
+    expect(parsed.success && parsed.data.rotation).toBeUndefined();
+    expect(parsed.success && parsed.data.rotationOverrides).toEqual([]);
+  });
+
+  test('a rotation without an updatedAt is rejected — the merge could not resolve it', () => {
+    const parsed = PutSchema.safeParse({
+      projects: [],
+      labels: [],
+      activity: [],
+      updates: [],
+      rotation: { order: ['Aboud Yousef'], startDate: '2026-12-07', hour: '10:00' },
+    });
+
+    expect(parsed.success).toBe(false);
+  });
+
+  test('a full board survives a parse then a merge with both keys intact', () => {
+    // The guard that matters: parse the body the client actually sends, feed
+    // the parsed result to the merge, and prove neither step drops the keys.
+    const body = {
+      projects: [project('p1', '2026-12-09T00:00:00.000Z')],
+      labels: [],
+      activity: [],
+      updates: [],
+      rotation,
+      rotationOverrides: [ovr],
+    };
+
+    const parsed = PutSchema.safeParse(body);
+    expect(parsed.success).toBe(true);
+    const merged = mergeBoard(null, parsed.success ? parsed.data : body);
+
+    expect(merged.rotation).toEqual(rotation);
+    expect(merged.rotationOverrides).toEqual([ovr]);
+    expect(merged.projects).toHaveLength(1);
+  });
+});
+
+describe('rotation merge mirrors the client', () => {
+  const older = { order: ['A'], startDate: '2026-12-07', hour: '10:00', updatedAt: '2026-12-09T10:00:00.000Z', updatedBy: 'A' };
+  const newer = { order: ['A', 'B'], startDate: '2026-12-07', hour: '11:00', updatedAt: '2026-12-09T11:00:00.000Z', updatedBy: 'B' };
+  const board = (extra: Record<string, unknown>) => ({
+    projects: [],
+    labels: [],
+    activity: [],
+    updates: [],
+    ...extra,
+  });
+
+  test('the newer config wins outright, whichever side it arrives on', () => {
+    expect(mergeBoard(board({ rotation: older }), board({ rotation: newer })).rotation).toEqual(newer);
+    expect(mergeBoard(board({ rotation: newer }), board({ rotation: older })).rotation).toEqual(newer);
+  });
+
+  test('a side that has a config beats a side that does not', () => {
+    expect(mergeBoard(board({}), board({ rotation: older })).rotation).toEqual(older);
+    expect(mergeBoard(board({ rotation: older }), board({})).rotation).toEqual(older);
+  });
+
+  test('two different days of override both survive — neither clobbers the other', () => {
+    // This is WHY the overrides are a separate key. Inside the config object
+    // they would resolve by whole-object LWW and one swap would vanish.
+    const mine = { id: '2026-12-10', person: 'Lozi', updatedAt: '2026-12-09T10:00:00.000Z', updatedBy: 'A' };
+    const theirs = { id: '2026-12-11', person: 'Anas', updatedAt: '2026-12-09T10:00:30.000Z', updatedBy: 'B' };
+
+    const merged = mergeBoard(board({ rotationOverrides: [mine] }), board({ rotationOverrides: [theirs] }));
+
+    expect(merged.rotationOverrides?.map((o) => o.id).sort()).toEqual(['2026-12-10', '2026-12-11']);
+  });
+
+  test('an override tombstone propagates rather than being resurrected', () => {
+    const live = { id: '2026-12-10', person: 'Lozi', updatedAt: '2026-12-09T10:00:00.000Z', updatedBy: 'A' };
+    const killed = { ...live, deletedAt: '2026-12-09T11:00:00.000Z', updatedAt: '2026-12-09T11:00:00.000Z' };
+
+    expect(mergeBoard(board({ rotationOverrides: [live] }), board({ rotationOverrides: [killed] })).rotationOverrides).toEqual([killed]);
+    expect(mergeBoard(board({ rotationOverrides: [killed] }), board({ rotationOverrides: [live] })).rotationOverrides).toEqual([killed]);
+  });
+});

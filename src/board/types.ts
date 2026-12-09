@@ -547,4 +547,22 @@ export interface BoardState {
    * through lib/columnPerms (absent = everyone edits, nothing hidden).
    */
   columnPerms?: ColumnPerm[];
+  /**
+   * SVT_SOW_Collab channel duty rotation, added 2026-12-09
+   * (_PLAN_rotation.md). TWO keys on purpose — the schedule itself is
+   * GENERATED from the config, so nothing per-day is stored:
+   *
+   *   • `rotation` is ONE object (roster order, cycle start, the hour), merged
+   *     by `updatedAt` alone — the `prefs` contract.
+   *   • `rotationOverrides` is an id-keyed list (id = the ISO date) with
+   *     tombstones — the `columnPerms` contract. Kept SEPARATE because folding
+   *     it into the config object would resolve two people's one-off swaps by
+   *     whole-object last-write-wins and silently drop one of them.
+   *
+   * Both absent on every board written before that date, so every reader must
+   * tolerate `undefined`; read the overrides through lib/rotation.liveOverrides
+   * which drops the tombstones.
+   */
+  rotation?: import('../lib/rotation').RotationConfig;
+  rotationOverrides?: import('../lib/rotation').RotationOverride[];
 }

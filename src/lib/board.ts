@@ -13,6 +13,7 @@ import type {
 } from '../board/types';
 import { flagReasonLabels } from './flagReasons';
 import { renameLegacyNames } from './renames';
+import type { RotationConfig } from './rotation';
 import { sfNotesEqual, sfNotesSummary } from './sfNotes';
 
 // ---- labels -----------------------------------------------------------------
@@ -304,10 +305,28 @@ export function mergeBoard(rawCurrent: BoardState, rawIncoming: Partial<BoardSta
     // Team-defined column definitions (2026-12-01) — same id/updatedAt
     // contract; a removal is a tombstone so it propagates and is undoable.
     fields: mergeById(current.fields ?? [], incoming.fields ?? []),
+    // Channel rotation (2026-12-09). The config is ONE object, so it resolves
+    // by updatedAt alone exactly like `prefs`; the overrides are keyed by
+    // their ISO date, so two people swapping two DIFFERENT days both survive.
+    // Must mirror mergeRotation / mergeStamped in
+    // netlify/functions/lib/boardMerge.ts — if the two disagree, a client and
+    // the server converge on different boards.
+    rotation: newerRotation(current.rotation, incoming.rotation),
+    rotationOverrides: mergeById(current.rotationOverrides ?? [], incoming.rotationOverrides ?? []),
   };
 }
 
 function newerPrefs(a: BoardPrefs | undefined, b: BoardPrefs | undefined): BoardPrefs | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  return b.updatedAt > a.updatedAt ? b : a;
+}
+
+/** `newerPrefs` for the rotation config — one object, newer `updatedAt` wins. */
+function newerRotation(
+  a: RotationConfig | undefined,
+  b: RotationConfig | undefined,
+): RotationConfig | undefined {
   if (!a) return b;
   if (!b) return a;
   return b.updatedAt > a.updatedAt ? b : a;
@@ -337,8 +356,14 @@ export function boardSignature(b: BoardState): string {
     // Team-defined fields (2026-12-01): without this, adding a column would
     // not re-render until some OTHER change moved the signature.
     ids(b.fields),
+    // Channel rotation (2026-12-09): the overrides are an id-keyed list and
+    // the config is one stamped object, same two shapes as above. Without
+    // these, a teammate editing the rotation would not re-render until some
+    // OTHER change moved the signature.
+    ids(b.rotationOverrides),
     `act:${b.activity.length}:${b.activity[0]?.id ?? ''}`,
     `prefs:${b.prefs?.updatedAt ?? ''}`,
+    `rot:${b.rotation?.updatedAt ?? ''}`,
   ].join('|');
 }
 
