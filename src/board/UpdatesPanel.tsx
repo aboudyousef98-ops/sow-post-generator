@@ -10,7 +10,9 @@
 
 import { useEffect, useRef, useState } from 'react';
 import FormatToolbar, { continueList, formatHotkey } from '../components/FormatToolbar';
+import MentionTextarea from '../components/MentionTextarea';
 import RichText from '../components/RichText';
+import { botRequestStates, mentionRoster, mentionsIn, withMentions } from '../lib/mentions';
 import { relativeTime } from '../lib/dates';
 import { newRequest, parseSlackPaste, resolveRequest } from '../lib/requests';
 import { selectSowBotNote } from '../lib/sowBotNotes';
@@ -20,7 +22,7 @@ import type { InstallFeedback } from '../types';
 import InstallFeedbackCard from './InstallFeedbackCard';
 import { AuthorAvatar } from './SowBotAvatar';
 import SowBotCard from './SowBotCard';
-import type { BoardProject, ProjectRequest, ProjectUpdate, UpdateKind } from './types';
+import type { BoardActivity, BoardProject, ProjectRequest, ProjectUpdate, UpdateKind } from './types';
 import { useBodyScrollLock } from './useBodyScrollLock';
 
 const KIND_BADGE: Partial<Record<UpdateKind, string>> = {
@@ -50,7 +52,10 @@ export default function UpdatesPanel({
   onPutRequests,
   onPatchProject,
   onClose,
+  activity,
 }: {
+  /** The board log — where SOW Bot's answers to @bot comments are recorded. */
+  activity?: BoardActivity[];
   project: BoardProject;
   /** The board's status LABEL for this project — the timeline card's verdict
    *  line reads the board, never the note's own prose Status bullet (SOW
@@ -156,14 +161,14 @@ export default function UpdatesPanel({
   const post = () => {
     const text = draft.trim();
     if (!text) return;
-    onPut(newUpdate(project.id, text, me));
+    onPut(withMentions(newUpdate(project.id, text, me), mentionsIn(text, mentionRoster())));
     setDraft('');
   };
 
   const postReply = (root: ProjectUpdate) => {
     const text = replyDraft.trim();
     if (!text) return;
-    onPut(newReply(root, text, me));
+    onPut(withMentions(newReply(root, text, me), mentionsIn(text, mentionRoster())));
     setReplyTo(null);
     setReplyDraft('');
   };
@@ -171,7 +176,7 @@ export default function UpdatesPanel({
   const saveEdit = (u: ProjectUpdate) => {
     const text = editDraft.trim();
     if (!text) return;
-    if (text !== u.text) onPut(editUpdate(u, text, me));
+    if (text !== u.text) onPut(withMentions(editUpdate(u, text, me), mentionsIn(text, mentionRoster(), u)));
     setEditingId(null);
     setEditDraft('');
   };
@@ -223,12 +228,12 @@ export default function UpdatesPanel({
       {editingId === u.id ? (
         <>
           <FormatToolbar taRef={editRef} value={editDraft} onChange={setEditDraft} label="Edit update" />
-          <textarea
+          <MentionTextarea
             ref={editRef}
             value={editDraft}
             aria-label="Edit update"
             rows={3}
-            onChange={(e) => setEditDraft(e.target.value)}
+            onValue={setEditDraft}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
                 e.preventDefault();
@@ -267,7 +272,23 @@ export default function UpdatesPanel({
               SOW Bot notes — shown in full above <span aria-hidden="true">↑</span>
             </p>
           ) : (
-            <RichText text={u.text} linkLabels />
+            <RichText text={u.text} linkLabels mentions={u.mentions?.map((m) => m.label)} />
+          )}
+          {botRequestStates(u, activity).map(({ bot, state }) =>
+            state === 'waiting' ? (
+              <p key={bot.handle} className="mention-chip">
+                Waiting for {bot.name}
+              </p>
+            ) : (
+              <button
+                key={bot.handle}
+                type="button"
+                className="mention-chip answered"
+                onClick={() => document.querySelector('[data-testid="updates-panel"] .upd-panel-scroll')?.scrollTo?.({ top: 0 })}
+              >
+                Answered · see {bot.name} note
+              </button>
+            ),
           )}
           <div className="upd-actions">
             {isPinnedNote(u) && (
@@ -439,14 +460,14 @@ export default function UpdatesPanel({
                   ))}
                   {replyTo === root.id && (
                     <div className="upd-reply upd-reply-compose">
-                      <textarea
+                      <MentionTextarea
                         ref={replyRef}
                         value={replyDraft}
                         aria-label="Reply"
                         rows={2}
                         placeholder={`Reply to ${root.deleted ? 'this update' : root.by}…`}
                         autoFocus
-                        onChange={(e) => setReplyDraft(e.target.value)}
+                        onValue={setReplyDraft}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
                             e.preventDefault();
@@ -498,13 +519,14 @@ export default function UpdatesPanel({
       <div className="pane-foot upd-panel-foot">
         <div className="upd-composer">
           <FormatToolbar taRef={composerRef} value={draft} onChange={setDraft} label="New update" />
-          <textarea
+          <MentionTextarea
+            above
             ref={composerRef}
             value={draft}
             aria-label="New update"
             rows={2}
-            placeholder="Post an update for the team…"
-            onChange={(e) => setDraft(e.target.value)}
+            placeholder="Post an update for the team…  (@ to mention)"
+            onValue={setDraft}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
                 e.preventDefault();

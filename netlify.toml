@@ -5,6 +5,8 @@
 #   OPENAI_API_KEY, ALLOWED_ORIGINS, API_PATH_TOKEN, VITE_API_PATH_TOKEN,
 #   SESSION_SECRET (>= 32 chars; a DIFFERENT value for Production than for previews)
 # Optional (have defaults): OPENAI_MODEL_VISION, OPENAI_MODEL_TEXT
+# Optional (Web Push is off without all three): VAPID_PUBLIC_KEY,
+# VAPID_PRIVATE_KEY, VAPID_SUBJECT
 #
 # Access control (PLAN_server_login.md): server-verified login. Every data
 # function checks Origin/Referer against ALLOWED_ORIGINS, validates the :token
@@ -142,6 +144,29 @@
 [[redirects]]
   from = "/api/:token/me"
   to = "/.netlify/functions/me"
+  status = 200
+
+# Per-user notification inbox + settings (11a). Two blocks: the base path and
+# its sub-routes (read / prefs / defaults).
+[[redirects]]
+  from = "/api/:token/notifications"
+  to = "/.netlify/functions/notifications"
+  status = 200
+
+[[redirects]]
+  from = "/api/:token/notifications/*"
+  to = "/.netlify/functions/notifications"
+  status = 200
+
+# Bot registry (multi-bot handles): the list, and add / remove (admin).
+[[redirects]]
+  from = "/api/:token/bots"
+  to = "/.netlify/functions/bots"
+  status = 200
+
+[[redirects]]
+  from = "/api/:token/bots/*"
+  to = "/.netlify/functions/bots"
   status = 200
 
 # Public API docs page (no token values).

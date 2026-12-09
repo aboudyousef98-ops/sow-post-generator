@@ -488,6 +488,7 @@ export type ProjectPatch = Partial<
     | 'name' | 'coordinator' | 'reviewer' | 'svtPartner' | 'statusId' | 'phaseId' | 'preDesignStatusId'
     | 'flagReasons' | 'designedDate'
     | 'rating' | 'position' | 'sfNotes' | 'sfNotesAt' | 'sourceUrl' | 'requestedBy' | 'archivedAt' | 'deletedAt'
+    | 'waitingOn' | 'waitingSince'
   >
 > & {
   /** Team-defined column values (2026-12-01) — same open f_ keys as the row. */
@@ -586,6 +587,8 @@ const FIELD_LABELS: Record<string, string> = {
   sfNotes: 'Salesforce notes',
   sourceUrl: 'Source',
   requestedBy: 'Requested by',
+  waitingOn: 'Waiting on',
+  waitingSince: 'Waiting since',
 };
 
 export function fieldLabel(key: string): string {
@@ -605,6 +608,7 @@ export function activityForPatch(
     if (key === 'archivedAt' || key === 'deletedAt') continue; // logged as their own actions
     if (key === 'position') continue; // drag-reorders are not activity noise
     if (key === 'sfNotesAt') continue; // rides along with sfNotes — not its own event
+    if (key === 'waitingSince') continue; // rides along with the status change that set it
     if (key === 'sfNotes') {
       // Object compare, and the log carries section names, never the text.
       if (sfNotesEqual(before.sfNotes, patch.sfNotes)) continue;
@@ -654,6 +658,8 @@ function resolveFieldValue(key: string, display: string, labels: BoardLabel[]): 
     return { value: display === DASH ? '' : display };
   if (key === 'name' || key === 'requestedBy' || key === 'sourceUrl') return { value: display === DASH ? '' : display };
   if (key === 'designedDate') return { value: display === DASH ? null : display };
+  // Absent, not '': the field is optional and "nobody" is the missing key.
+  if (key === 'waitingOn') return { value: display === DASH ? undefined : display };
   // sfNotes (summary only), flagReasons (the log holds LABELS, and a label is
   // not a reliable way back to an id once one is renamed in a later build) and
   // anything a newer client logs.

@@ -14,7 +14,15 @@ import {
   updatesCorpus,
   updatesFor,
 } from './updates';
-import { labelRequiresNote, statusGate } from './updates';
+import {
+  MIN_REASON_CHARS,
+  isMeaningfulReason,
+  isStatusGateKind,
+  labelRequiresNote,
+  statusGate,
+  waitingPatch,
+  withWaitingCleared,
+} from './updates';
 import { mergeBoard, emptyBoard } from './board';
 import type { BoardLabel, ProjectUpdate } from '../board/types';
 
@@ -289,5 +297,65 @@ describe('threaded replies', () => {
     const a = newUpdate('p1', 'root', 'A', 'note', {}, T0);
     const r = newReply(a, 'reply', 'B', T1);
     expect(updateCounts([a, r]).get('p1')).toBe(2);
+  });
+});
+
+// Aboud 2026-12-09 — the reason prompt: wider name default, a reason that has
+// to say something, and the wait fields that travel with the status.
+describe('reason prompt rules', () => {
+  const T0 = '2026-12-09T08:00:00.000Z';
+  const T1 = '2026-12-09T09:00:00.000Z';
+
+  it('every "Pending…" status and "Check with design team" need a reason by default — computed, nothing stored', () => {
+    for (const name of ['Pending Update', 'Pending Permit', 'PENDING HOA', ' pending customer ', 'Check with design team', 'check with Design Team']) {
+      expect(labelRequiresNote(label({ name })), name).toBe(true);
+    }
+    for (const name of ['Working on it', 'Hold', 'Design pending', 'Check with engineering']) {
+      expect(labelRequiresNote(label({ name })), name).toBe(false);
+    }
+    // The stored tick still wins both ways, and Done never asks.
+    expect(labelRequiresNote(label({ name: 'Pending Permit', requiresNote: false }))).toBe(false);
+    expect(labelRequiresNote(label({ name: 'Working on it', requiresNote: true }))).toBe(true);
+    expect(labelRequiresNote(label({ name: 'Pending Permit', isDone: true }))).toBe(false);
+  });
+
+  it('isMeaningfulReason wants five letters or digits — punctuation and spaces do not count', () => {
+    for (const weak of ['', '   ', '.....', '-- ?? !!', 'ok', 'n/a', 'a b c d', '🙂🙂🙂🙂🙂🙂']) {
+      expect(isMeaningfulReason(weak), JSON.stringify(weak)).toBe(false);
+    }
+    for (const fine of ['AHJ rev', 'need utility letter', 'wait 2 wks', 'بانتظار العميل']) {
+      expect(isMeaningfulReason(fine), fine).toBe(true);
+    }
+    expect(MIN_REASON_CHARS).toBe(5);
+  });
+
+  it('waitingPatch stamps when the wait began, and drops an empty "waiting on"', () => {
+    expect(waitingPatch('  the   customer ', T0)).toEqual({ waitingOn: 'the customer', waitingSince: T0 });
+    expect(waitingPatch('   ', T0)).toEqual({ waitingOn: undefined, waitingSince: T0 });
+    expect(waitingPatch(undefined, T0)).toEqual({ waitingOn: undefined, waitingSince: T0 });
+  });
+
+  it('withWaitingCleared drops the wait only when the status moves to one that needs no reason', () => {
+    const board = emptyBoard();
+    const labels = [...board.labels, label({ id: 's-pp', name: 'Pending Permit' }), label({ id: 's-work', name: 'Working' })];
+    const waiting = { id: 'p1', statusId: 's-pp', waitingOn: 'the city', waitingSince: T0 } as never;
+    const idle = { id: 'p2', statusId: 's-work' } as never;
+
+    expect(withWaitingCleared(waiting, { statusId: 's-work' }, labels)).toEqual({
+      statusId: 's-work',
+      waitingOn: undefined,
+      waitingSince: undefined,
+    });
+    // Another waiting status: the wait carries over untouched.
+    expect(withWaitingCleared(waiting, { statusId: 's-pp' }, labels)).toEqual({ statusId: 's-pp' });
+    // Not a status change, nothing to clear, or the patch sets the fields itself.
+    expect(withWaitingCleared(waiting, { rating: 3 }, labels)).toEqual({ rating: 3 });
+    expect(withWaitingCleared(idle, { statusId: 's-work' }, labels)).toEqual({ statusId: 's-work' });
+    const own = { statusId: 's-work', waitingOn: 'kept', waitingSince: T1 };
+    expect(withWaitingCleared(waiting, own, labels)).toBe(own);
+  });
+
+  it('isStatusGateKind: the two status kinds ask "waiting on"; rating and plain notes do not', () => {
+    expect(['status', 'pending-info', 'rating', 'note'].map((k) => isStatusGateKind(k as never))).toEqual([true, true, false, false]);
   });
 });

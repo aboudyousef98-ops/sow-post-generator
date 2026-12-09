@@ -12,7 +12,8 @@
 //   #6 moving a project to "Pending additional information" must say WHAT
 //      information is missing. His words: "This is a must".
 
-import type { BoardLabel, NoteGate, ProjectUpdate, UpdateKind } from '../board/types';
+import type { BoardLabel, BoardProject, NoteGate, ProjectUpdate, UpdateKind } from '../board/types';
+import { labelById, type ProjectPatch } from './board';
 
 /** Ratings that oblige the rater to explain themselves (#3). */
 export const RATING_NEEDS_REASON = 4;
@@ -35,15 +36,23 @@ export function isPendingInfoLabel(name: string | undefined): boolean {
 }
 
 /**
- * Status labels that demand an explanation unless someone says otherwise —
- * Aboud 2026-11-05. Both already exist on the live board as team-created
- * labels, so there is nothing to seed and nothing to migrate: the names are
- * matched case-insensitively and the result is only a DEFAULT.
+ * Exact status names (besides the "Pending…" family below) that demand an
+ * explanation unless someone says otherwise. Matched case-insensitively, and
+ * only a DEFAULT — nothing is seeded and nothing is migrated.
  */
-const REQUIRES_NOTE_DEFAULT_NAMES = new Set([
-  PENDING_INFO_LABEL.toLowerCase(),
-  'pending update',
-]);
+const REQUIRES_NOTE_DEFAULT_NAMES = new Set(['check with design team']);
+
+/**
+ * The name default (widened 2026-12-09, Aboud): EVERY status whose name starts
+ * with "Pending", plus "Check with design team". Until then it was two exact
+ * names. Still only a default — an explicit tick or un-tick in Edit labels
+ * wins — and still computed, so labels already stored on the live board pick
+ * it up with no migration.
+ */
+function requiresNoteByName(name: string): boolean {
+  const n = name.trim().toLowerCase();
+  return n.startsWith('pending') || REQUIRES_NOTE_DEFAULT_NAMES.has(n);
+}
 
 /**
  * True when moving a row INTO this status obliges the person doing it to say
@@ -61,7 +70,50 @@ const REQUIRES_NOTE_DEFAULT_NAMES = new Set([
 export function labelRequiresNote(label: BoardLabel | undefined): boolean {
   if (!label || label.columnKey !== 'status' || label.isDone) return false;
   if (typeof label.requiresNote === 'boolean') return label.requiresNote;
-  return REQUIRES_NOTE_DEFAULT_NAMES.has(label.name.trim().toLowerCase());
+  return requiresNoteByName(label.name);
+}
+
+// ---- the reason itself, and "waiting on" (Aboud 2026-12-09) ------------------
+
+/** Letters and digits a reason must contain — "ok", "..." and "?!" do not pass. */
+export const MIN_REASON_CHARS = 5;
+
+/**
+ * Is this a real reason? Counts letters and digits only (any script), so
+ * spaces, punctuation and emoji cannot pad an empty answer past the gate.
+ */
+export function isMeaningfulReason(text: string): boolean {
+  return (text.match(/[\p{L}\p{N}]/gu) ?? []).length >= MIN_REASON_CHARS;
+}
+
+/** The two kinds a STATUS gate writes — the ones that also ask "waiting on". */
+export function isStatusGateKind(kind: UpdateKind): boolean {
+  return kind === 'status' || kind === 'pending-info';
+}
+
+/**
+ * The fields a confirmed status prompt writes next to the status: when the
+ * wait began, and who it is on (absent when the box was left empty — which
+ * also clears a name left over from an earlier wait).
+ */
+export function waitingPatch(waitingOn: string | undefined, now: string = new Date().toISOString()): ProjectPatch {
+  return { waitingOn: (waitingOn ?? '').replace(/\s+/g, ' ').trim() || undefined, waitingSince: now };
+}
+
+/**
+ * Leaving the waiting statuses clears the wait. Applied at the same single
+ * source of mutation as withPredesignDefault, so EVERY route out — a cell
+ * pick, a bulk move, an automation follow-up, an undo — drops `waitingOn` /
+ * `waitingSince` in the same write as the status change. A patch that sets
+ * either field itself (the prompt's own write, an undo putting them back) is
+ * left exactly as it is.
+ */
+export function withWaitingCleared(project: BoardProject, patch: ProjectPatch, labels: BoardLabel[]): ProjectPatch {
+  if (!('statusId' in patch)) return patch;
+  if ('waitingOn' in patch || 'waitingSince' in patch) return patch;
+  if (!project.waitingOn && !project.waitingSince) return patch;
+  if (labelRequiresNote(labelById(labels, patch.statusId ?? null))) return patch;
+  return { ...patch, waitingOn: undefined, waitingSince: undefined };
 }
 
 /**

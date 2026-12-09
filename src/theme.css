@@ -8363,6 +8363,161 @@ span.board-date,
   margin-top: 6px;
 }
 
+/* ---- @mentions (item 10) ------------------------------------------------- */
+
+.mention-box {
+  position: relative;
+  display: block;
+  inline-size: 100%;
+}
+
+.mention-box textarea {
+  inline-size: 100%;
+  box-sizing: border-box;
+}
+
+.mention-list {
+  position: absolute;
+  inset-block-start: 100%;
+  inset-inline-start: 0;
+  min-inline-size: min(260px, 100%);
+  max-block-size: 220px;
+  overflow: auto;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: #fff;
+  border: 1px solid var(--dyn-line);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+  z-index: 80;
+  text-align: start;
+}
+
+.mention-list.above {
+  inset-block-start: auto;
+  inset-block-end: 100%;
+}
+
+.mention-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding-block: 6px;
+  padding-inline: 10px;
+  border-radius: 6px;
+  color: var(--dyn-ink);
+  cursor: pointer;
+}
+
+.mention-list li[aria-selected='true'] {
+  background: var(--dyn-bg);
+}
+
+.mention {
+  font-weight: 700;
+  color: var(--dyn-navy);
+  background: var(--dyn-bg);
+  border-radius: 4px;
+  padding-inline: 3px;
+}
+
+/* A bot is a handle, not a person: dashed outline instead of the filled chip. */
+.mention.mention-bot {
+  background: none;
+  border: 1px dashed var(--dyn-navy);
+  padding-inline: 4px;
+}
+
+.mention-list li {
+  align-items: center;
+}
+
+.mention-badge {
+  margin-inline-end: auto;
+  padding-block: 0;
+  padding-inline: 6px;
+  border: 1px solid var(--dyn-navy);
+  border-radius: 999px;
+  color: var(--dyn-navy);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+/* Admin → Settings → Bots */
+.bots-settings {
+  display: grid;
+  gap: 10px;
+  margin-block-start: 18px;
+}
+
+.bots-settings ul {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bots-settings li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-block: 6px;
+  padding-inline: 10px;
+  border: 1px solid var(--dyn-line);
+  border-radius: 8px;
+}
+
+.bots-settings li > span:first-child {
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.bots-settings form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: end;
+}
+
+.bots-token {
+  padding: 10px;
+  border: 1px solid var(--dyn-navy);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+
+.bots-token code {
+  display: block;
+  margin-block: 6px;
+  user-select: all;
+}
+
+.mention-chip {
+  display: inline-block;
+  margin-block: 4px 0;
+  margin-inline: 0;
+  padding-block: 2px;
+  padding-inline: 10px;
+  border: 1px solid var(--dyn-line);
+  border-radius: 999px;
+  background: none;
+  color: var(--dyn-muted);
+  font: inherit;
+  font-size: 12px;
+}
+
+.mention-chip.answered {
+  color: var(--dyn-navy);
+  font-weight: 700;
+}
+
+button.mention-chip {
+  cursor: pointer;
+}
+
 /* ---- Notification bell (Aboud 2026-10-17 #10) --------------------------- */
 
 .notif {
@@ -8393,8 +8548,8 @@ span.board-date,
 
 .notif-badge {
   position: absolute;
-  top: 0;
-  right: 0;
+  inset-block-start: 0;
+  inset-inline-end: 0;
   min-width: 16px;
   height: 16px;
   padding: 0 4px;
@@ -8409,10 +8564,10 @@ span.board-date,
 
 .notif-panel {
   position: absolute;
-  top: calc(100% + 8px);
-  right: 0;
-  width: 360px;
-  max-width: 92vw;
+  inset-block-start: calc(100% + 8px);
+  inset-inline-end: 0;
+  inline-size: min(480px, 94vw);
+  text-align: start;
   background: #fff;
   border: 1px solid var(--dyn-line);
   border-radius: 12px;
@@ -8430,31 +8585,158 @@ span.board-date,
   color: var(--dyn-ink);
 }
 
+.notif-head-actions {
+  display: inline-flex;
+  gap: 8px;
+}
+
+.notif-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 12px;
+  border-block-end: 1px solid var(--dyn-line);
+}
+
+.notif-filters button {
+  border: 1px solid var(--dyn-line);
+  border-radius: 999px;
+  background: none;
+  color: var(--dyn-ink);
+  font-size: 12px;
+  padding: 3px 10px;
+  cursor: pointer;
+}
+
+.notif-filters button[aria-pressed='true'] {
+  background: var(--dyn-ink);
+  border-color: var(--dyn-ink);
+  color: #fff;
+}
+
 .notif-list {
-  max-height: 60vh;
+  max-block-size: 60vh;
   overflow: auto;
+}
+
+.notif-empty {
+  padding: 14px 12px;
+  margin: 0;
 }
 
 .notif-item {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
-  width: 100%;
-  text-align: left;
-  border: none;
-  border-bottom: 1px solid var(--dyn-line);
-  background: none;
-  padding: 10px 12px;
-  cursor: pointer;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  border-block-end: 1px solid var(--dyn-line);
   color: var(--dyn-ink);
 }
 
-.notif-item:last-child {
-  border-bottom: none;
+div.notif-item:not(:has(.notif-item-main)) {
+  padding: 10px 12px;
 }
 
-.notif-item:hover {
+.notif-item:last-child {
+  border-block-end: none;
+}
+
+.notif-item.unread {
   background: var(--dyn-bg);
+}
+
+.notif-item-main {
+  flex: 1;
+  min-inline-size: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: start;
+  border: none;
+  background: none;
+  padding: 10px 12px;
+  cursor: pointer;
+  color: inherit;
+}
+
+.notif-dot {
+  inline-size: 10px;
+  block-size: 10px;
+  margin: 14px 12px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: var(--dyn-danger, #e2445c);
+  cursor: pointer;
+}
+
+.notif-kind {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.notif-item-note {
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.notif-more {
+  display: block;
+  margin: 8px auto;
+}
+
+.notif-settings {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px;
+  color: var(--dyn-ink);
+  font-size: 13px;
+  text-align: start;
+}
+
+.notif-settings fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  inline-size: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  border: 1px solid var(--dyn-line);
+  border-radius: 8px;
+}
+
+.notif-hint {
+  margin: 0;
+}
+
+.notif-settings-save {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* Phone: the bell is a tab-bar button and the panel a full-width sheet. */
+.notif-tab {
+  flex: 1;
+  display: flex;
+}
+
+.notif-tab > .notif-btn {
+  flex: 1;
+}
+
+.notif-panel.sheet {
+  position: fixed;
+  inset-block-start: auto;
+  inset-block-end: calc(84px + env(safe-area-inset-bottom, 0px));
+  inset-inline: 0;
+  inline-size: auto;
+  border-radius: 14px 14px 0 0;
+  z-index: 70;
 }
 
 .notif-item-top {
@@ -8503,6 +8785,13 @@ span.board-date,
   width: 100%;
   margin-top: 0;
   font-size: 15px; /* ≥16px avoids iOS zoom-on-focus; 15 is the app's scale */
+}
+
+/* The optional "waiting on" box under a status gate's reason (2026-12-09). */
+.m-upd-composer input[type='text'] {
+  inline-size: 100%;
+  margin-block-start: 8px;
+  font-size: 15px;
 }
 
 .m-sheet-primary {

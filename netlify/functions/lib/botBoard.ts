@@ -20,6 +20,22 @@ export interface Label {
   outOfScope?: boolean;
   review?: boolean;
   predesign?: boolean;
+  /** Explicit "needs a reason" tick from Edit labels; absent = name default. */
+  requiresNote?: boolean;
+}
+
+/**
+ * Does moving a row INTO this status require a reason in the app? Server copy
+ * of src/lib/updates.labelRequiresNote (keep the two in step): an explicit
+ * tick wins; otherwise every status whose name starts with "Pending", plus
+ * "Check with design team"; never a Done status. The bot API is NOT held to
+ * the prompt — it reads this only to know when a wait is over.
+ */
+export function labelRequiresReason(label: Label | undefined): boolean {
+  if (!label || label.columnKey !== 'status' || label.isDone) return false;
+  if (typeof label.requiresNote === 'boolean') return label.requiresNote;
+  const n = label.name.trim().toLowerCase();
+  return n.startsWith('pending') || n === 'check with design team';
 }
 
 // ---- Redesign (Aboud 2026-11-29/30) -----------------------------------------
@@ -78,6 +94,19 @@ export interface Project {
   rating?: number | null;
   position?: number;
   sourceUrl?: string;
+  /**
+   * The site address as SALESFORCE has it (item 8, 2026-12-09) — bot-owned,
+   * written only through the bot API. Distinct from the Compose-joined
+   * `address` on a row, which humans own; the two are compared, never merged.
+   */
+  sfAddress?: string;
+  /**
+   * Who/what the project is waiting on and since when — written by the app's
+   * reason prompt (src/lib/updates), cleared when the status moves to one
+   * that does not require a reason. Read-only through the bot API.
+   */
+  waitingOn?: string;
+  waitingSince?: string;
   requestedBy?: string;
   /**
    * Likely/confirmed scope change surfaced after design was already underway
@@ -127,6 +156,12 @@ export interface Activity {
   changes?: Record<string, { old: string; new: string }>;
   batchId?: string;
   source?: string;
+  /** The caller's `X-Bot-Run-Id` — groups every write of one bot run. */
+  runId?: string;
+  /** `bot-request` / `bot-answered`: the comment that asked a bot. */
+  updateId?: string;
+  /** `bot-request` / `bot-answered`: that bot's handle (absent = `sowbot`, from before handles). */
+  bot?: string;
   at: string;
 }
 
@@ -229,6 +264,141 @@ export function daysInStatus(activity: Activity[], project: Project, nowIso: str
   if (at) return { days: daysSince(at, nowIso), source: 'activity' };
   if (project.createdAt) return { days: daysSince(project.createdAt, nowIso), source: 'created' };
   return { days: null, source: null };
+}
+
+// ---- activity index (who set the status, when a HUMAN last touched the row) --
+
+/** A note on the Updates thread, as far as the index needs to read one. */
+export interface NoteLike {
+  projectId?: string;
+  by?: string;
+  at?: string;
+  editedAt?: string;
+  editedBy?: string;
+  deleted?: unknown;
+}
+
+export interface StatusSet {
+  at: string | null;
+  by: string | null;
+  /** 'activity' = a logged status change, 'created' = the creation fallback. */
+  source: 'activity' | 'created' | null;
+}
+
+export interface HumanActivity {
+  at: string | null;
+  by: string | null;
+  /** Where the newest human touch was read from. */
+  source: 'activity' | 'note' | 'row' | 'created' | null;
+}
+
+/**
+ * Everything `serializeRow` needs from the activity log and the Updates
+ * thread, gathered in ONE pass over each (item 5, 2026-12-09). `GET /board`
+ * used to scan the whole 5,000-entry log once PER ROW for `daysInStatus`;
+ * this is built once per request and each row is then a map lookup.
+ */
+export interface ActivityIndex {
+  /** Newest logged status change per project. */
+  statusSet: Map<string, { at: string; by: string | null }>;
+  /** Newest human activity entry or human note per project. */
+  human: Map<string, { at: string; by: string; source: 'activity' | 'note' }>;
+  /** Lower-cased names that are a bot, not a person — see `botNameSet`. */
+  botNames: ReadonlySet<string>;
+}
+
+const nameKey = (s: string | null | undefined) => (s ?? '').trim().toLowerCase();
+
+/**
+ * Who counts as "the bot": every user that owns a LIVE (non-revoked) API
+ * token, under both their display name and their username — rows and log
+ * entries are stamped with the display name, but nothing here should break
+ * if an older writer stamped the username instead.
+ */
+export function botNameSet(
+  tokens: { username: string; revokedAt?: string }[],
+  users: { username: string; displayName?: string }[],
+): Set<string> {
+  const owners = new Set(tokens.filter((t) => !t.revokedAt).map((t) => nameKey(t.username)));
+  const out = new Set<string>();
+  for (const u of users) {
+    if (!owners.has(nameKey(u.username))) continue;
+    out.add(nameKey(u.username));
+    if (nameKey(u.displayName)) out.add(nameKey(u.displayName));
+  }
+  // A token whose user row is gone still names a bot.
+  for (const o of owners) if (o) out.add(o);
+  return out;
+}
+
+/**
+ * Is this log entry something a PERSON did? No when the actor is a bot name,
+ * and no for anything stamped `source: 'api'` — every bearer-lane write
+ * carries it (so a since-revoked token's old entries stay "bot"), and so does
+ * the "Run SOW Bot" button's `sow-bot-run` entry, which names the human who
+ * clicked but is a request for the bot to work, not work on the row (Aboud).
+ */
+export function isHumanEntry(a: Activity, botNames: ReadonlySet<string>): boolean {
+  if (a.source === 'api' || a.action === 'sow-bot-run') return false;
+  const actor = nameKey(a.actor);
+  return !!actor && !botNames.has(actor);
+}
+
+export function buildActivityIndex(
+  activity: Activity[],
+  updates: NoteLike[] = [],
+  botNames: ReadonlySet<string> = new Set(),
+): ActivityIndex {
+  const statusSet: ActivityIndex['statusSet'] = new Map();
+  const human: ActivityIndex['human'] = new Map();
+  const seeHuman = (projectId: string, at: string, by: string, source: 'activity' | 'note') => {
+    const cur = human.get(projectId);
+    if (!cur || at > cur.at) human.set(projectId, { at, by, source });
+  };
+  for (const a of activity) {
+    if (!a.projectId || !a.at) continue;
+    if (a.action === 'update' && a.changes && 'statusId' in a.changes) {
+      const cur = statusSet.get(a.projectId);
+      if (!cur || a.at > cur.at) statusSet.set(a.projectId, { at: a.at, by: a.actor?.trim() || null });
+    }
+    if (isHumanEntry(a, botNames)) seeHuman(a.projectId, a.at, (a.actor ?? '').trim(), 'activity');
+  }
+  for (const u of updates) {
+    // A deleted note is not counted here; the delete itself is in the log.
+    if (!u.projectId || u.deleted) continue;
+    if (u.at && nameKey(u.by) && !botNames.has(nameKey(u.by))) seeHuman(u.projectId, u.at, (u.by ?? '').trim(), 'note');
+    if (u.editedAt && nameKey(u.editedBy) && !botNames.has(nameKey(u.editedBy))) {
+      seeHuman(u.projectId, u.editedAt, (u.editedBy ?? '').trim(), 'note');
+    }
+  }
+  return { statusSet, human, botNames };
+}
+
+/** Who put the row in its current status, and when — creation as fallback. */
+export function statusSetOf(index: ActivityIndex, project: Project): StatusSet {
+  const hit = index.statusSet.get(project.id);
+  if (hit) return { at: hit.at, by: hit.by, source: 'activity' };
+  if (project.createdAt) return { at: project.createdAt, by: project.createdBy?.trim() || null, source: 'created' };
+  return { at: null, by: null, source: null };
+}
+
+/**
+ * The newest thing a person did to the row: a human log entry, a human note,
+ * the row's own `updatedAt` when a human wrote it last, and — only when none
+ * of those exist (the log is capped) — its creation by a human.
+ */
+export function lastHumanActivityOf(index: ActivityIndex, project: Project): HumanActivity {
+  let best: HumanActivity = { at: null, by: null, source: null };
+  const hit = index.human.get(project.id);
+  if (hit) best = { ...hit };
+  const isHuman = (name: string | undefined) => !!nameKey(name) && !index.botNames.has(nameKey(name));
+  if (project.updatedAt && isHuman(project.updatedBy) && (!best.at || project.updatedAt > best.at)) {
+    best = { at: project.updatedAt, by: (project.updatedBy ?? '').trim(), source: 'row' };
+  }
+  if (!best.at && project.createdAt && isHuman(project.createdBy)) {
+    best = { at: project.createdAt, by: (project.createdBy ?? '').trim(), source: 'created' };
+  }
+  return best;
 }
 
 // ---- Compose records join (install date + address are NOT on board rows) ----
@@ -405,10 +575,31 @@ export function coordinatorLoads(projects: Project[], labels: Label[], cap: numb
 export interface BoardRow {
   id: string;
   name: string;
+  /** Joined read-only from the Compose record (human-owned). */
   address: string | null;
+  /** The address as Salesforce has it — bot-owned, set through this API. */
+  sfAddress: string | null;
+  /** True when both addresses exist and disagree — see `addressMismatch`. */
+  addressMismatch: boolean;
   section: Section;
   status: string | null;
   preDesignStatus: string | null;
+  /**
+   * The ONE status a reader should act on (item 6, 2026-12-09): the
+   * Pre-Design sub-status label when `section` is `predesign` (falling back
+   * to `status` if the row has none), otherwise `status`. A Pre-Design "Done"
+   * here means the pre-design work is done — NOT that the project is
+   * complete; only `section: "completed"` means that.
+   */
+  effectiveStatus: string | null;
+  /**
+   * Who or what the project is waiting on, and since when (item 9,
+   * 2026-12-09) — set by a person in the app when they move a row into a
+   * status that requires a reason; both null otherwise. `waitingOn` is free
+   * text and may be null while `waitingSince` is set (they left it blank).
+   */
+  waitingOn: string | null;
+  waitingSince: string | null;
   /**
    * Which half of the pipeline the row sits in — the label NAME, "Design" or
    * "Schedule", or null for a row nobody has placed yet (SOW Bot request,
@@ -451,6 +642,22 @@ export interface BoardRow {
   installFeedbackOutcome: string | null;
   daysInStatus: number | null;
   daysInStatusSource: 'activity' | 'created' | null;
+  /**
+   * Who put the row in its current status and when (item 5, 2026-12-09) —
+   * the newest logged status change, creation as the fallback, and
+   * `statusSetSource` says which, exactly like `daysInStatusSource`.
+   */
+  statusSetBy: string | null;
+  statusSetAt: string | null;
+  statusSetSource: 'activity' | 'created' | null;
+  /**
+   * The newest thing a PERSON did to the row — never the bot, never a "Run
+   * SOW Bot" click. `null` when no human touch is on record. See
+   * `lastHumanActivityOf` for the four sources.
+   */
+  lastHumanActivityAt: string | null;
+  lastHumanActivityBy: string | null;
+  lastHumanActivitySource: 'activity' | 'note' | 'row' | 'created' | null;
   stale: AgingState;
   coordinatorLoad: number | null;
   coordinatorCap: number | null;
@@ -487,12 +694,17 @@ export interface BoardRow {
 export function serializeRow(
   p: Project,
   labels: Label[],
-  activity: Activity[],
+  /** A prebuilt index (every route that serializes more than one row should
+   *  pass one), or a raw log, indexed here with no bot names known. */
+  activity: Activity[] | ActivityIndex,
   link: Partial<RecordLink> & { installDate: string | null; address: string | null },
   nowIso: string,
   load?: CoordinatorLoad,
 ): BoardRow {
-  const dis = daysInStatus(activity, p, nowIso);
+  const index = Array.isArray(activity) ? buildActivityIndex(activity) : activity;
+  const set = statusSetOf(index, p);
+  const dis: DaysInStatus = { days: set.at ? daysSince(set.at, nowIso) : null, source: set.source };
+  const human = lastHumanActivityOf(index, p);
   const section = sectionOf(labels, p.statusId);
   // SOW Bot asked (Slack 2026-11-27) that stale/overdue read 'none' once a
   // row is Done or out-of-scope (Hold/Sonnen/ENPHASE/Cancelled all land in
@@ -505,9 +717,15 @@ export function serializeRow(
     id: p.id,
     name: p.name,
     address: link.address,
+    sfAddress: p.sfAddress || null,
+    addressMismatch: addressMismatch(link.address, p.sfAddress),
     section,
     status: labelName(labels, p.statusId),
     preDesignStatus: labelName(labels, p.preDesignStatusId),
+    effectiveStatus:
+      (section === 'predesign' ? labelName(labels, p.preDesignStatusId) : null) ?? labelName(labels, p.statusId),
+    waitingOn: p.waitingOn || null,
+    waitingSince: p.waitingSince || null,
     // labelName already answers null for a missing/absent/dangling id, so a
     // label a human deleted from the board never leaks its id onto a row.
     phase: labelName(labels, p.phaseId),
@@ -525,6 +743,12 @@ export function serializeRow(
     installFeedbackOutcome: link.installFeedbackOutcome ?? null,
     daysInStatus: dis.days,
     daysInStatusSource: dis.source,
+    statusSetBy: set.by,
+    statusSetAt: set.at,
+    statusSetSource: set.source,
+    lastHumanActivityAt: human.at,
+    lastHumanActivityBy: human.by,
+    lastHumanActivitySource: human.source,
     stale: staleEligible ? agingState(p, link.installDate, nowIso) : 'none',
     coordinatorLoad: load?.load ?? null,
     coordinatorCap: load?.cap ?? null,
@@ -593,13 +817,201 @@ export function nameSimilarity(a: string, b: string): number {
 
 export const DUPLICATE_THRESHOLD = 0.82;
 
-export function findSimilar(projects: Project[], name: string, threshold = DUPLICATE_THRESHOLD) {
-  if (!nameTokens(name).length) return [];
-  return projects
-    .filter((p) => !p.deletedAt && !p.archivedAt)
-    .map((p) => ({ id: p.id, name: p.name, score: Number(nameSimilarity(name, p.name).toFixed(3)) }))
-    .filter((m) => m.score >= threshold)
-    .sort((a, b) => b.score - a.score);
+// ---- sourceUrl (2026-12-09) -------------------------------------------------
+//
+// The link back to where a project came from — for SOW Bot, the Slack message
+// or Salesforce record it parsed. It is rendered as an href on the board, so
+// the SAME rule as a timeline event's `url` (lib/botEvents): https:// only,
+// checked on the STORED value, so `javascript:` / `data:` never reach the blob.
+
+export const SOURCE_URL_MAX = 500;
+
+/**
+ * Validate a `sourceUrl` body value. `null` and `''` both mean CLEAR and come
+ * back as `url: ''`; anything else must be an https:// link within the cap.
+ */
+export function parseSourceUrl(raw: unknown): { ok: true; url: string } | { ok: false; error: string } {
+  if (raw === null) return { ok: true, url: '' };
+  if (typeof raw !== 'string') return { ok: false, error: 'sourceUrl must be a string (an https:// link), or null to clear it' };
+  const url = raw.trim();
+  if (!url) return { ok: true, url: '' };
+  if (!/^https:\/\//i.test(url)) return { ok: false, error: 'sourceUrl must be an https:// link' };
+  if (url.length > SOURCE_URL_MAX) {
+    return { ok: false, error: `sourceUrl is ${url.length} characters — the cap is ${SOURCE_URL_MAX}` };
+  }
+  return { ok: true, url };
+}
+
+/**
+ * The form two source links are compared in: scheme + host lowercased, the
+ * fragment and one trailing slash dropped. The query STAYS — on a Slack
+ * permalink it is what tells a thread reply from its parent.
+ */
+export function sourceUrlKey(raw: string | null | undefined): string {
+  const s = (raw ?? '').trim();
+  if (!s) return '';
+  try {
+    const u = new URL(s);
+    return `${u.protocol}//${u.host.toLowerCase()}${u.pathname.replace(/\/$/, '')}${u.search}`;
+  } catch {
+    return s.replace(/\/$/, '');
+  }
+}
+
+// ---- sfAddress + addressMismatch (item 8, 2026-12-09) ------------------------
+
+export const SF_ADDRESS_MAX = 300;
+
+/**
+ * Validate an `sfAddress` body value. `null` and `''` both mean CLEAR and come
+ * back as `address: ''`; anything else is one line of text within the cap
+ * (line breaks and runs of spaces are collapsed to single spaces).
+ */
+export function parseSfAddress(raw: unknown): { ok: true; address: string } | { ok: false; error: string } {
+  if (raw === null) return { ok: true, address: '' };
+  if (typeof raw !== 'string') return { ok: false, error: 'sfAddress must be a string, or null to clear it' };
+  const address = raw.replace(/\s+/g, ' ').trim();
+  if (address.length > SF_ADDRESS_MAX) {
+    return { ok: false, error: `sfAddress is ${address.length} characters — the cap is ${SF_ADDRESS_MAX}` };
+  }
+  return { ok: true, address };
+}
+
+/** Street-suffix, direction and unit words → one spelling each. */
+const ADDRESS_WORDS: Record<string, string> = {
+  street: 'st', str: 'st',
+  avenue: 'ave', av: 'ave',
+  drive: 'dr', drv: 'dr',
+  road: 'rd',
+  lane: 'ln',
+  boulevard: 'blvd', boul: 'blvd',
+  court: 'ct',
+  circle: 'cir', circ: 'cir',
+  place: 'pl',
+  terrace: 'ter', terr: 'ter',
+  trail: 'trl', tr: 'trl',
+  parkway: 'pkwy', pky: 'pkwy', pkway: 'pkwy',
+  highway: 'hwy', hiway: 'hwy',
+  way: 'wy',
+  square: 'sq',
+  cove: 'cv',
+  crossing: 'xing',
+  point: 'pt',
+  north: 'n', south: 's', east: 'e', west: 'w',
+  northeast: 'ne', northwest: 'nw', southeast: 'se', southwest: 'sw',
+  apartment: 'apt', suite: 'ste', unit: 'apt',
+};
+
+function addressTokens(s: string): string[] {
+  return s
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/#/g, ' apt ')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((t) => ADDRESS_WORDS[t] ?? t);
+}
+
+/**
+ * The comparable form of an address's STREET LINE (everything before the
+ * first comma): lower-cased, punctuation dropped, whitespace collapsed, and
+ * suffix/direction words reduced to one spelling — "123 North Main Street."
+ * and "123 n main st" are the same key.
+ */
+export function streetLineKey(raw: string | null | undefined): string {
+  return addressTokens((raw ?? '').split(',')[0]).join(' ');
+}
+
+/** The last 5-digit ZIP after the street line (after the house number when
+ *  the address has no commas), or null. */
+function zipOf(s: string): string | null {
+  const comma = s.indexOf(',');
+  const tail = comma >= 0 ? s.slice(comma + 1) : s.replace(/^\s*\S+/, '');
+  const all = tail.match(/\b\d{5}(?:-\d{4})?\b/g);
+  return all ? all[all.length - 1].slice(0, 5) : null;
+}
+
+/**
+ * Do two addresses for the same project DISAGREE? False unless both exist.
+ * Compared on the street line; when both also carry a 5-digit ZIP after the
+ * street line, a different ZIP is a mismatch too. City/state spelling is
+ * deliberately not compared — it varies too much to be a signal. An address
+ * written without commas matches one whose street line it starts with.
+ */
+export function addressMismatch(a: string | null | undefined, b: string | null | undefined): boolean {
+  const sa = (a ?? '').trim();
+  const sb = (b ?? '').trim();
+  if (!sa || !sb) return false;
+  const ka = streetLineKey(sa);
+  const kb = streetLineKey(sb);
+  if (!ka || !kb) return false;
+  const startsWith = (long: string, short: string) => long === short || long.startsWith(`${short} `);
+  const sameStreet =
+    ka === kb || (!sa.includes(',') && startsWith(ka, kb)) || (!sb.includes(',') && startsWith(kb, ka));
+  if (!sameStreet) return true;
+  const za = zipOf(sa);
+  const zb = zipOf(sb);
+  return !!za && !!zb && za !== zb;
+}
+
+/** One entry of the 409 `duplicates` list on `POST /projects`. */
+export interface DuplicateMatch {
+  id: string;
+  name: string;
+  /** Name similarity, 0–1 — reported on a sourceUrl match too, where it may be low. */
+  score: number;
+  /**
+   * WHY it matched. `sourceUrl` = the same source link, a CERTAIN duplicate
+   * whatever the names say; `name` = a fuzzy name match, a POSSIBLE one.
+   */
+  matchedOn: 'sourceUrl' | 'name';
+  sourceUrl: string | null;
+  /** From the Compose record, when the caller supplies `addressOf`; else null. */
+  address: string | null;
+  /** The bot-owned Salesforce address stored on the row, or null. */
+  sfAddress: string | null;
+}
+
+export interface FindSimilarOptions {
+  /** The new project's source link — an exact match is a certain duplicate. */
+  sourceUrl?: string | null;
+  /** Site-address lookup (the address lives on the Compose record, not the row). */
+  addressOf?: (projectId: string) => string | null;
+}
+
+/**
+ * Live rows that look like the project about to be created. Source-link
+ * matches first (certain), then fuzzy name matches by score. Archived and
+ * deleted rows never count — re-creating something the bot archived as a
+ * mis-parse, from the same message, is the legitimate retry.
+ */
+export function findSimilar(
+  projects: Project[],
+  name: string,
+  threshold = DUPLICATE_THRESHOLD,
+  opts: FindSimilarOptions = {},
+): DuplicateMatch[] {
+  const wantUrl = sourceUrlKey(opts.sourceUrl);
+  const hasName = nameTokens(name).length > 0;
+  if (!hasName && !wantUrl) return [];
+  const out: DuplicateMatch[] = [];
+  for (const p of projects) {
+    if (p.deletedAt || p.archivedAt) continue;
+    const score = hasName ? Number(nameSimilarity(name, p.name).toFixed(3)) : 0;
+    const sameUrl = !!wantUrl && sourceUrlKey(p.sourceUrl) === wantUrl;
+    if (!sameUrl && !(hasName && score >= threshold)) continue;
+    out.push({
+      id: p.id,
+      name: p.name,
+      score,
+      matchedOn: sameUrl ? 'sourceUrl' : 'name',
+      sourceUrl: p.sourceUrl || null,
+      address: opts.addressOf?.(p.id) ?? null,
+      sfAddress: p.sfAddress || null,
+    });
+  }
+  return out.sort((a, b) => Number(b.matchedOn === 'sourceUrl') - Number(a.matchedOn === 'sourceUrl') || b.score - a.score);
 }
 
 // ---- removal eligibility (Aboud 2026-11-30) ---------------------------------
@@ -618,6 +1030,66 @@ export function findSimilar(projects: Project[], name: string, threshold = DUPLI
 // have fallen off the tail becomes un-removable rather than removable-by-
 // default. For a destructive operation that is the right direction to fail,
 // and a human can always archive the row in the browser.
+
+// ---- row-state guard: what a bot may still write to (2026-12-09) -----------
+//
+// ONE rule for every write route in bot.mts, decided on the row as it is
+// BEFORE the write:
+//
+//   permanently deleted (`deletedAt`)  → gone. 404 on every route.
+//   archived (`archivedAt`)            → locked for everything: fields, DELETE,
+//                                        revert, and notes.
+//   Done (status label has isDone)     → locked for fields, DELETE and revert.
+//                                        Notes are still allowed — the thread
+//                                        on a finished job stays open.
+//
+// There is NO override flag (Aboud, 2026-12-09): a bot that needs to write to
+// a closed row asks a human to reopen it. Because the check is on the
+// pre-write state, moving a card INTO Done is an ordinary allowed write; it is
+// the NEXT field write that is refused.
+//
+// Why it exists: the bot patches by project id from its own cache, so a row a
+// human archived or completed in the meantime kept being silently rewritten —
+// statuses flipped on finished jobs, archived rows quietly collecting edits
+// nobody could see.
+
+/** `field` = PATCH /projects/:id, DELETE, revert. `note` = POST/PATCH updates. */
+export type RowWriteKind = 'field' | 'note';
+
+/** Which lock applies — returned to the client as `rowState`. */
+export type RowLockState = 'archived' | 'done';
+
+export type RowWriteVerdict =
+  | { ok: true }
+  | { ok: false; status: 404; error: string }
+  | { ok: false; status: 409; code: 'row_locked'; rowState: RowLockState; error: string };
+
+/** The stable `code` on the 409 — clients branch on this, never on the text. */
+export const ROW_LOCKED = 'row_locked';
+
+export function rowWriteGuard(project: Project | undefined, labels: Label[], kind: RowWriteKind): RowWriteVerdict {
+  if (!project || project.deletedAt) return { ok: false, status: 404, error: 'no such project' };
+  // Archived is checked first: an archived Done row is locked for notes too.
+  if (project.archivedAt) {
+    return {
+      ok: false,
+      status: 409,
+      code: ROW_LOCKED,
+      rowState: 'archived',
+      error: 'this project is archived — it is read-only through the API until someone restores it on the board',
+    };
+  }
+  if (kind === 'field' && isDone(labelById(labels, project.statusId))) {
+    return {
+      ok: false,
+      status: 409,
+      code: ROW_LOCKED,
+      rowState: 'done',
+      error: 'this project is Done — its fields are read-only through the API (notes can still be posted); ask a coordinator to reopen it on the board',
+    };
+  }
+  return { ok: true };
+}
 
 /** The `updates` thread rows this check reads — only the fields it needs. */
 export interface UpdateLike {
@@ -723,7 +1195,7 @@ function resolveOld(key: string, display: string, labels: Label[]): { value: unk
   if (key === 'coordinator' || key === 'reviewer' || key === 'svtPartner') {
     return { value: display === DASH ? '' : display };
   }
-  if (key === 'name' || key === 'requestedBy' || key === 'sourceUrl') return { value: display === DASH ? '' : display };
+  if (key === 'name' || key === 'requestedBy' || key === 'sourceUrl' || key === 'sfAddress') return { value: display === DASH ? '' : display };
   if (key === 'redesignTypes') {
     if (display === DASH) return { value: undefined };
     return { value: display.split(',').map((s) => s.trim()).filter(Boolean) };
@@ -735,7 +1207,8 @@ function resolveOld(key: string, display: string, labels: Label[]): { value: unk
     key === 'redesignDriver' ||
     key === 'redesignWaitingOn' ||
     key === 'redesignHcoSigned' ||
-    key === 'redesignConflict'
+    key === 'redesignConflict' ||
+    key === 'waitingOn'
   ) {
     return { value: display === DASH ? undefined : display };
   }

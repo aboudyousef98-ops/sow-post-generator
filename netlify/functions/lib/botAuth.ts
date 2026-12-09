@@ -133,6 +133,8 @@ export interface BotIdentity {
   role: 'admin' | 'member';
   /** The token record that authenticated the request (for lastUsedAt touch). */
   token: TokenRecord;
+  /** The request's validated `X-Bot-Run-Id`, when it sent one (bot.mts). */
+  runId?: string;
 }
 
 interface AnyUser {

@@ -794,6 +794,8 @@ export interface TeamUser {
    * directly.
    */
   team?: Team;
+  /** A bot's account (made by Admin → Settings → Bots); nobody signs in as it. */
+  bot?: boolean;
   role: UserRole;
   // Password material (scrypt `pw`, legacy salt/passHash) lives ONLY on the
   // server (netlify/functions/lib/users.ts). The browser never receives or

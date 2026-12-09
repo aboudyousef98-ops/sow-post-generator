@@ -6,6 +6,7 @@ import Login from './components/Login';
 import { UNAUTHORIZED_EVENT, logout, me } from './lib/api';
 import { clearSession, loadSession, saveSession } from './lib/auth';
 import { installStaleChunkAutoReload } from './lib/staleChunk';
+import { disablePush } from './lib/webPush';
 import type { Session } from './types';
 import './theme.css';
 
@@ -65,12 +66,20 @@ function AuthGate() {
     setSession(s);
   }, []);
 
+  // A signed-out device must stop receiving this person's notifications (11b).
+  // disablePush is browser-first — it unsubscribes locally before telling the
+  // server — so the server DELETE is only housekeeping. It still goes out
+  // BEFORE `logout()` invalidates the session, or it would come back 401 and
+  // leave an orphaned row in `push-subs:*`.
   const onLogout = useCallback(() => {
-    void logout();
+    const done = session
+      ? disablePush(session.username).catch(() => {})
+      : Promise.resolve();
+    void done.finally(() => void logout());
     clearSession();
     setAuthLost(false);
     setSession(null);
-  }, []);
+  }, [session]);
 
   if (!session) {
     return (

@@ -14,6 +14,7 @@ import { jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
 import { hashPassword, MAX_PASSWORD_LENGTH } from './lib/password';
 import { applyRosterPut, createUser, publicUser, setUserPassword, MIN_PASSWORD_LENGTH } from './lib/users';
 import { TEAMS, type StoredUser } from './lib/sessionGuard';
+import { type Bot, DEFAULT_BOTS, isReservedName } from './lib/bots';
 import { getSowpostStoreStrong } from './lib/store';
 
 const RosterUser = z
@@ -61,6 +62,38 @@ async function readRoster(store: Store): Promise<{ data: StoredUser[]; etag?: st
   return got ? { data: got.data ?? [], etag: got.etag } : null;
 }
 
+/**
+ * "@sowbot" must always mean the bot, so no person may take a bot's handle (or
+ * the "bot" alias). Only a NEW or CHANGED name is refused, so a roster that
+ * somehow already holds one can still be saved.
+ *
+ * Used by BOTH write paths on purpose: item 10 only guarded PUT, because back
+ * then PUT was also how accounts were created. sec/0 moved creation to
+ * POST {action:'create'}, so guarding PUT alone would let a bot-named account
+ * in through the front door.
+ */
+function reservedNameHit(
+  rows: { username: string; displayName?: string }[],
+  before: Map<string, StoredUser>,
+  bots: Bot[],
+): { value: string; field: 'username' | 'displayName' } | null {
+  for (const row of rows) {
+    const prev = before.get(row.username);
+    for (const field of ['username', 'displayName'] as const) {
+      const value = row[field];
+      if (typeof value === 'string' && isReservedName(value, bots) && prev?.[field] !== value) return { value, field };
+    }
+  }
+  return null;
+}
+
+/** The bot registry + the stored roster keyed by username, for the check above. */
+async function nameContext(store: Store): Promise<{ bots: Bot[]; before: Map<string, StoredUser> }> {
+  const bots = ((await store.get('bots', { type: 'json' })) as Bot[] | null) ?? DEFAULT_BOTS;
+  const before = new Map(((await readRoster(store))?.data ?? []).map((u) => [u.username, u] as const));
+  return { bots, before };
+}
+
 /** Read-modify-write with compare-and-swap. `apply` returns the value to answer with, or an error. */
 async function casUsers<T>(
   store: Store,
@@ -96,6 +129,12 @@ export default async (req: Request): Promise<Response> => {
     if (body === 'too-large') return jsonResponse(413, { error: 'payload too large' }, cors);
     const parsed = PutSchema.safeParse(body);
     if (!parsed.success) return jsonResponse(400, { error: 'bad payload' }, cors);
+    const { bots, before } = await nameContext(store);
+    const hit = reservedNameHit(parsed.data.users, before, bots);
+    if (hit) {
+      return jsonResponse(400, { error: `"${hit.value}" is reserved for a bot`, code: 'reserved_name', field: hit.field }, cors);
+    }
+
     const now = new Date().toISOString();
     const out = await casUsers(store, (current) => {
       const r = applyRosterPut(current, parsed.data.users, guard.user.username, now);
@@ -112,6 +151,16 @@ export default async (req: Request): Promise<Response> => {
     const parsed = PostSchema.safeParse(body);
     if (!parsed.success) return jsonResponse(400, { error: 'bad payload' }, cors);
     const input = parsed.data;
+
+    // Creating an account is the other way a person could end up bot-named.
+    if (input.action === 'create') {
+      const { bots, before } = await nameContext(store);
+      const hit = reservedNameHit([{ username: input.username, displayName: input.displayName }], before, bots);
+      if (hit) {
+        return jsonResponse(400, { error: `"${hit.value}" is reserved for a bot`, code: 'reserved_name', field: hit.field }, cors);
+      }
+    }
+
     const now = new Date().toISOString();
     const pw = await hashPassword(input.password);
 

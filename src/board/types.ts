@@ -188,6 +188,16 @@ export interface BoardProject {
    */
   requestedBy?: string;
   /**
+   * Who or what the project is waiting on, and since when (Aboud 2026-12-09).
+   * Written together with the status and the reason note when someone moves a
+   * row into a status that requires a reason (lib/updates.labelRequiresNote);
+   * both are cleared when the row moves to a status that does not. `waitingOn`
+   * is free text (a roster name is offered, not required); `waitingSince` is
+   * an ISO timestamp. OPTIONAL, same no-migration contract as `sourceUrl`.
+   */
+  waitingOn?: string;
+  waitingSince?: string;
+  /**
    * Salesforce notes (Scheduling Alerts! + AHJ/utility requirements), mirrored
    * from the .xlsx export by Import from Salesforce and shown read-only on
    * Compose (Aboud 2026-10-21). OPTIONAL on purpose — rows written before this
@@ -249,7 +259,14 @@ export interface BoardActivity {
    * detailed activity log, whatever action we take on a project it must be
    * recorded". Readers must tolerate an unknown action from a newer client.
    */
-  action: 'create' | 'update' | 'archive' | 'restore' | 'delete' | 'update-post' | 'update-edit' | 'update-delete';
+  action:
+    | 'create' | 'update' | 'archive' | 'restore' | 'delete' | 'update-post' | 'update-edit' | 'update-delete'
+    // Server-written (item 10): a comment asked @bot, and SOW Bot answered it.
+    | 'bot-request' | 'bot-answered';
+  /** `bot-request` / `bot-answered`: the comment concerned. */
+  updateId?: string;
+  /** `bot-request` / `bot-answered`: the bot's handle (absent = `sowbot`). */
+  bot?: string;
   /** key → old/new. Label/person values are stored as display strings. */
   changes?: Record<string, { old: string; new: string }>;
   /**
@@ -297,7 +314,14 @@ export interface NoteGate {
  * Separate from BoardActivity on purpose: activity is machine-written field
  * history, this is human prose. Both are merged the same way.
  */
+/** Someone named with "@" in a comment; `label` is what the text says, so a rename keeps highlighting. */
+export interface Mention {
+  username: string;
+  label: string;
+}
+
 export interface ProjectUpdate {
+  mentions?: Mention[];
   id: string; // uuid — merge/dedup key
   projectId: string;
   /**

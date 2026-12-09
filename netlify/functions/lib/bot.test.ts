@@ -16,6 +16,8 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { generateTokenValue, newTokenRecord, type TokenRecord } from './botAuth';
+import { addressMismatch, labelRequiresReason, streetLineKey } from './botBoard';
+import { checkRosterNames } from './botRoster';
 import handler from '../bot.mts';
 
 class FakeStore {
@@ -719,15 +721,46 @@ describe('phase on the read routes, create and PATCH', () => {
     expect(board.activity).toEqual([]);
   });
 
-  it('PATCH 400s on phase: null — there is no clearing a phase through this API', async () => {
+  it('PATCH phase: null on a row with no phase is a noop — nothing logged', async () => {
     const res = await patch('/projects/p1', { phase: null });
-    expect(res.status).toBe(400);
-    const json = await res.json();
-    expect(json.code).toBe('bad_request');
-    expect(json.error).toContain('null');
+    expect(res.status).toBe(200);
+    expect((await res.json()).noop).toBe(true);
+    expect((await readBoard()).activity).toEqual([]);
+  });
+
+  it('PATCH phase: null clears the phase, logs it, and the batch reverts back to the old phase', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      expect((await patch('/projects/p1', { phase: 'Schedule' })).status).toBe(200);
+      tick(2);
+      const res = await patch('/projects/p1', { phase: null });
+      expect(res.status).toBe(200);
+      const json = await res.json();
+      expect(json.project.phase).toBeNull();
+      expect((await readBoard()).projects.find((p) => p.id === 'p1')!.phaseId).toBeNull();
+      const entry = (await updateEntries()).find((a) => a.batchId === json.batchId);
+      expect(entry?.changes).toEqual({ phaseId: { old: 'Schedule', new: '—' } });
+
+      tick(3);
+      const reverted = await (await post(`/changes/${json.batchId}/revert`, {})).json();
+      expect(reverted.reverted).toEqual(['p1']);
+      expect((await readBoard()).projects.find((p) => p.id === 'p1')!.phaseId).toBe('phase-schedule');
+    });
+  });
+
+  it('PATCH phase: null respects the row lock, and a non-string phase is a 400', async () => {
     const board = await readBoard();
-    expect(board.projects.find((p) => p.id === 'p1')!.phaseId).toBeUndefined();
-    expect(board.activity).toEqual([]);
+    Object.assign(board.projects.find((p) => p.id === 'p1')!, { phaseId: 'phase-design', archivedAt: NOW });
+    await store.setJSON('board', board);
+    const locked = await patch('/projects/p1', { phase: null });
+    expect(locked.status).toBe(409);
+    expect((await locked.json()).code).toBe('row_locked');
+
+    seed();
+    await seedPhases();
+    const bad = await patch('/projects/p1', { phase: 7 });
+    expect(bad.status).toBe(400);
+    expect((await bad.json()).error).toBe('phase must be "Design", "Schedule", or null to clear it');
   });
 
   it('a phase PATCH never fires project.status_changed — that event stays status-only', async () => {
@@ -783,9 +816,17 @@ describe('phase on the read routes, create and PATCH', () => {
     expect(sendWebhookMock).not.toHaveBeenCalled();
   });
 
-  it('dryRun still 400s on an unknown phase and on a null phase', async () => {
+  it('dryRun still 400s on an unknown phase, and rehearses a null phase without writing', async () => {
     expect((await patch('/projects/p1', { phase: 'Permitting', dryRun: true })).status).toBe(400);
-    expect((await patch('/projects/p1', { phase: null, dryRun: true })).status).toBe(400);
+    const board = await readBoard();
+    Object.assign(board.projects.find((p) => p.id === 'p1')!, { phaseId: 'phase-design' });
+    await store.setJSON('board', board);
+    const res = await patch('/projects/p1', { phase: null, dryRun: true });
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.wouldChange).toEqual({ phaseId: { old: 'Design', new: '—' } });
+    expect(json.project.phase).toBeNull();
+    expect((await readBoard()).projects.find((p) => p.id === 'p1')!.phaseId).toBe('phase-design');
   });
 
   it('is permission-scoped by the `phase` column, exactly as the browser scopes it', async () => {
@@ -1484,15 +1525,24 @@ describe('DELETE /projects/:id', () => {
     });
   });
 
-  it('a second DELETE is a 200 noop, not a double write', async () => {
+  // Was "a 200 noop" until the row lock (2026-12-09): an archived row is closed
+  // on every route, so the bare retry is told so. Still never a double write.
+  it('a second DELETE is 409 row_locked (rowState archived), not a double write', async () => {
     await seedBotProject('pb9');
     await del('/projects/pb9');
     const res = await del('/projects/pb9');
-    expect(res.status).toBe(200);
-    const json = await res.json();
-    expect(json.noop).toBe(true);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ code: 'row_locked', rowState: 'archived' });
     const board = await readBoard();
     expect(board.activity.filter((a) => a.action === 'archive')).toHaveLength(1);
+  });
+
+  it('a retried DELETE with the SAME Idempotency-Key is still answered from the key', async () => {
+    await seedBotProject('pb9k');
+    const first = await (await del('/projects/pb9k', BOT_TOKEN, { 'Idempotency-Key': 'del-pb9k' })).json();
+    const again = await del('/projects/pb9k', BOT_TOKEN, { 'Idempotency-Key': 'del-pb9k' });
+    expect(again.status).toBe(200);
+    expect(await again.json()).toEqual({ idempotent: true, batchId: first.batchId });
   });
 
   it('once a HUMAN restores it, the bot can no longer re-archive it', async () => {
@@ -1866,7 +1916,7 @@ describe('POST /projects/:id/updates — headline and events', () => {
   it('refuses appendEvents on create — there is nothing to append to yet', async () => {
     const res = await post('/projects/p1/updates', { text: 'x', appendEvents: [EV.ta] });
     expect(res.status).toBe(400);
-    expect((await res.json()).error).toBe('appendEvents is for PATCH only — on create, send the events list as "events"');
+    expect((await res.json()).error).toContain('on a plain create, send the events list as "events"');
   });
 });
 
@@ -2125,8 +2175,31 @@ describe('event validation — every rule its own 400, and nothing written', () 
 
   it('channel: optional, a string, starts with #, max 60', async () => {
     await bad(one({ channel: 7 }), 'events[0].channel must be a string');
-    await bad(one({ channel: 'design-sow-team' }), 'events[0].channel must start with "#" — e.g. "#design-sow-team"');
+    // Not a bare channel name (capitals, a space, 60 chars) — still needs its own #.
+    await bad(one({ channel: 'Design Team' }), 'events[0].channel must start with "#" — e.g. "#design-sow-team"');
+    await bad(one({ channel: 'Design-sow-team' }), 'events[0].channel must start with "#" — e.g. "#design-sow-team"');
+    await bad(one({ channel: 'x'.repeat(60) }), 'events[0].channel must start with "#" — e.g. "#design-sow-team"');
     await bad(one({ channel: `#${'x'.repeat(60)}` }), 'events[0].channel is 61 characters — the cap is 60');
+  });
+
+  it('channel: a bare channel name is stored with the # added; one that has it is untouched', async () => {
+    const stored = async (channel: string) => {
+      const res = await patch('/projects/p1/updates/u-bot', one({ channel }));
+      expect(res.status).toBe(200);
+      return (await res.json()).update.events[0].channel;
+    };
+    await onTicks(async (tick) => {
+      tick(1);
+      expect(await stored('design-sow-team')).toBe('#design-sow-team');
+      tick(2);
+      expect(await stored('  sow_svt-collab2 ')).toBe('#sow_svt-collab2');
+      tick(3);
+      expect(await stored('x'.repeat(59))).toBe(`#${'x'.repeat(59)}`);
+      tick(4);
+      expect(await stored('#design-sow-team')).toBe('#design-sow-team');
+      tick(5);
+      expect(await stored('#Design Team')).toBe('#Design Team');
+    });
   });
 
   it('url: optional, https:// only, max 500', async () => {
@@ -2727,5 +2800,1658 @@ describe('the last-used touch can never undo a revoke', () => {
       getSpy.mockRestore();
       setSpy.mockRestore();
     }
+  });
+});
+// ---- sourceUrl on PATCH + the duplicate check (2026-12-09) -----------------
+describe('sourceUrl', () => {
+  const SLACK = 'https://dynamicecohome.slack.com/archives/C0123/p1765000000000100';
+  const project = async (id: string) => (await readBoard()).projects.find((p) => p.id === id)!;
+
+  describe('PATCH /projects/:id', () => {
+    it('sets it, logs it in changes, and returns it on the row', async () => {
+      const res = await patch('/projects/p1', { sourceUrl: `  ${SLACK}  ` });
+      expect(res.status).toBe(200);
+      expect((await res.json()).project.sourceUrl).toBe(SLACK);
+      expect((await project('p1')).sourceUrl).toBe(SLACK);
+      const entry = (await readBoard()).activity.find((a) => a.action === 'update')!;
+      expect(entry.changes).toEqual({ sourceUrl: { old: '—', new: SLACK } });
+    });
+
+    it('null clears it by dropping the key; so does an empty string', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        await patch('/projects/p1', { sourceUrl: SLACK });
+        tick(2);
+        const res = await patch('/projects/p1', { sourceUrl: null });
+        expect(res.status).toBe(200);
+        expect((await res.json()).project.sourceUrl).toBeNull();
+        // `undefined`, so the key is gone once the blob is serialised (this
+        // in-memory fake keeps the object as-is) — how the browser clears it.
+        expect(JSON.parse(JSON.stringify(await project('p1')))).not.toHaveProperty('sourceUrl');
+        tick(3);
+        await patch('/projects/p1', { sourceUrl: SLACK });
+        tick(4);
+        expect((await patch('/projects/p1', { sourceUrl: '' })).status).toBe(200);
+        expect(JSON.parse(JSON.stringify(await project('p1')))).not.toHaveProperty('sourceUrl');
+      });
+    });
+
+    it('clearing a row that has no link is a noop, not a logged "— → —" change', async () => {
+      const res = await patch('/projects/p1', { sourceUrl: null });
+      expect(res.status).toBe(200);
+      expect((await res.json()).noop).toBe(true);
+      expect((await readBoard()).activity).toEqual([]);
+    });
+
+    it('re-sending the same link is a noop', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        await patch('/projects/p1', { sourceUrl: SLACK });
+        tick(2);
+        expect((await (await patch('/projects/p1', { sourceUrl: SLACK })).json()).noop).toBe(true);
+      });
+    });
+
+    it.each([
+      ['http://example.com/x', 'https://'],
+      ['javascript:alert(1)', 'https://'],
+      ['data:text/html,hi', 'https://'],
+      ['not a url', 'https://'],
+      [`https://example.com/${'a'.repeat(500)}`, 'cap'],
+    ])('400s %s and writes nothing', async (bad, hint) => {
+      const res = await patch('/projects/p1', { sourceUrl: bad });
+      expect(res.status).toBe(400);
+      expect((await res.json()).error).toContain(hint);
+      expect('sourceUrl' in (await project('p1'))).toBe(false);
+    });
+
+    it('400s a non-string', async () => {
+      expect((await patch('/projects/p1', { sourceUrl: 42 })).status).toBe(400);
+    });
+
+    it('dryRun shows the change and writes nothing', async () => {
+      const json = await (await patch('/projects/p1', { sourceUrl: SLACK, dryRun: true })).json();
+      expect(json.dryRun).toBe(true);
+      expect(json.wouldChange).toEqual({ sourceUrl: { old: '—', new: SLACK } });
+      expect('sourceUrl' in (await project('p1'))).toBe(false);
+    });
+
+    it('is revertable: set → revert drops it; change → revert restores the old link', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        const first = await (await patch('/projects/p1', { sourceUrl: SLACK })).json();
+        tick(2);
+        const second = await (await patch('/projects/p1', { sourceUrl: 'https://example.com/other' })).json();
+        tick(3);
+        expect((await (await post(`/changes/${second.batchId}/revert`, {})).json()).reverted).toEqual(['p1']);
+        expect((await project('p1')).sourceUrl).toBe(SLACK);
+        tick(4);
+        expect((await (await post(`/changes/${first.batchId}/revert`, {})).json()).reverted).toEqual(['p1']);
+        expect((await project('p1')).sourceUrl || '').toBe('');
+      });
+    });
+  });
+
+  describe('POST /projects', () => {
+    it('now validates: a non-https sourceUrl is a 400 and creates nothing', async () => {
+      const res = await post('/projects', { name: 'Bad Link Row', sourceUrl: 'javascript:alert(1)' });
+      expect(res.status).toBe(400);
+      expect((await readBoard()).projects.some((p) => p.name === 'Bad Link Row')).toBe(false);
+    });
+
+    it('an empty or null sourceUrl creates the row with no key', async () => {
+      const { project: made } = await (await post('/projects', { name: 'No Link Row', sourceUrl: '' })).json();
+      expect('sourceUrl' in (await project(made.id))).toBe(false);
+      expect((await post('/projects', { name: 'Zeta Quartz Household', sourceUrl: null })).status).toBe(201);
+    });
+
+    it('the same sourceUrl is a CERTAIN duplicate even under a completely different name', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        const first = await (await post('/projects', { name: 'Maria Gonzalez', sourceUrl: SLACK })).json();
+        tick(2);
+        const res = await post('/projects', { name: 'Totally Different Household', sourceUrl: SLACK });
+        expect(res.status).toBe(409);
+        const json = await res.json();
+        expect(json.code).toBe('conflict');
+        expect(json.certain).toBe(true);
+        expect(json.duplicates).toEqual([
+          { id: first.project.id, name: 'Maria Gonzalez', score: expect.any(Number), matchedOn: 'sourceUrl', sourceUrl: SLACK, address: null, sfAddress: null },
+        ]);
+        expect(json.duplicates[0].score).toBeLessThan(0.82);
+      });
+    });
+
+    it('matches through a trailing slash, host case and a #fragment — but not a different query', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        await post('/projects', { name: 'Maria Gonzalez', sourceUrl: 'https://Example.com/deal/42/' });
+        tick(2);
+        expect((await post('/projects', { name: 'Unrelated One', sourceUrl: 'https://example.com/deal/42#top' })).status).toBe(409);
+        tick(3);
+        expect((await post('/projects', { name: 'Unrelated Two', sourceUrl: 'https://example.com/deal/42?thread_ts=1' })).status).toBe(201);
+      });
+    });
+
+    it('a fuzzy NAME match says matchedOn name, certain false, and carries sourceUrl + address', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        const first = await (await post('/projects', { name: 'Anthony S Torres', sourceUrl: SLACK })).json();
+        store.data.set('records', [
+          { id: 'r1', projectId: first.project.id, status: 'posted', updatedAt: NOW, sf: { siteAddress: '12 Oak St, Austin TX' } },
+        ]);
+        tick(2);
+        const res = await post('/projects', { name: 'Antony Torres' });
+        expect(res.status).toBe(409);
+        const json = await res.json();
+        expect(json.certain).toBe(false);
+        expect(json.error).toBe('possible duplicate');
+        expect(json.duplicates[0]).toMatchObject({
+          id: first.project.id,
+          matchedOn: 'name',
+          sourceUrl: SLACK,
+          address: '12 Oak St, Austin TX',
+          sfAddress: null,
+        });
+      });
+    });
+
+    it('sourceUrl matches sort first, ahead of a higher-scoring name match', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        await post('/projects', { name: 'Anthony S Torres' });
+        tick(2);
+        await post('/projects', { name: 'Completely Other Person', sourceUrl: SLACK });
+        tick(3);
+        const json = await (await post('/projects', { name: 'Antony Torres', sourceUrl: SLACK })).json();
+        expect(json.duplicates.map((d: { matchedOn: string }) => d.matchedOn)).toEqual(['sourceUrl', 'name']);
+      });
+    });
+
+    it('an ARCHIVED row with the same link does not block — re-creating after a mis-parse is the legitimate retry', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        const first = await (await post('/projects', { name: 'Mis Parsed Name', sourceUrl: SLACK })).json();
+        tick(2);
+        expect((await del(`/projects/${first.project.id}`)).status).toBe(200);
+        tick(3);
+        expect((await post('/projects', { name: 'Correct Household Name', sourceUrl: SLACK })).status).toBe(201);
+      });
+    });
+
+    it('force: true still creates, and dryRun reports the same 409', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        await post('/projects', { name: 'Maria Gonzalez', sourceUrl: SLACK });
+        tick(2);
+        const dry = await post('/projects', { name: 'Someone Else Entirely', sourceUrl: SLACK, dryRun: true });
+        expect(dry.status).toBe(409);
+        expect((await dry.json()).certain).toBe(true);
+        tick(3);
+        expect((await post('/projects', { name: 'Someone Else Entirely', sourceUrl: SLACK, force: true })).status).toBe(201);
+      });
+    });
+
+    it('a link set later by PATCH is seen by the duplicate check', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        await patch('/projects/p1', { sourceUrl: SLACK });
+        tick(2);
+        const json = await (await post('/projects', { name: 'Brand New Household', sourceUrl: SLACK })).json();
+        expect(json.duplicates).toEqual([expect.objectContaining({ id: 'p1', matchedOn: 'sourceUrl' })]);
+      });
+    });
+  });
+});
+
+// ---- POST /projects/:id/updates with upsert: true (2026-12-09) -------------
+describe('note upsert', () => {
+  const liveBotNotes = async (projectId: string) =>
+    (await readBoard()).updates.filter((u) => u.projectId === projectId && u.by === 'SOW Bot - Aboud' && !u.deleted);
+  const note = async (id: string) => (await readBoard()).updates.find((u) => u.id === id)!;
+
+  it('edits my existing note instead of adding a second one: 200, result updated', async () => {
+    const res = await post('/projects/p1/updates', { text: 'Today: permit submitted.', upsert: true });
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json).toMatchObject({ result: 'updated', created: false });
+    expect(json.update).toMatchObject({ id: 'u-bot', text: 'Today: permit submitted.', editedBy: 'SOW Bot - Aboud' });
+    expect(json.duplicatesFound).toBeUndefined();
+    expect(await liveBotNotes('p1')).toHaveLength(1);
+    const acts = (await readBoard()).activity;
+    expect(acts.filter((a) => a.action === 'update-edit')).toHaveLength(1);
+    expect(acts.filter((a) => a.action === 'update-post')).toHaveLength(0);
+  });
+
+  it('creates when I have no live note there: 201, result created', async () => {
+    await seedBotProject('pu-empty');
+    const res = await post('/projects/pu-empty/updates', { text: 'First note.', upsert: true });
+    expect(res.status).toBe(201);
+    const json = await res.json();
+    expect(json).toMatchObject({ result: 'created', created: true });
+    expect(await liveBotNotes('pu-empty')).toHaveLength(1);
+  });
+
+  it('never touches a human note, and a DELETED note of mine does not count', async () => {
+    const board = await readBoard();
+    board.updates = board.updates.filter((u) => u.id !== 'u-bot'); // leaves u-human + u-deleted
+    await store.setJSON('board', board);
+    const res = await post('/projects/p1/updates', { text: 'Fresh start.', upsert: true });
+    expect(res.status).toBe(201);
+    expect((await note('u-human')).text).toBe('A human wrote this');
+    expect((await note('u-deleted')).text).toBe('Gone');
+  });
+
+  it('each token edits its OWN note — the human token upserts the human note', async () => {
+    const res = await post('/projects/p1/updates', { text: 'Human edit via API', upsert: true }, HUMAN_TOKEN);
+    expect((await res.json()).update.id).toBe('u-human');
+    expect((await note('u-bot')).text).toBe('Original bot text');
+  });
+
+  it('with 2+ live notes of mine: updates the NEWEST, reports the others in duplicatesFound, deletes nothing', async () => {
+    const board = await readBoard();
+    board.updates.push(
+      { id: 'u-bot-new', projectId: 'p1', text: 'Newest', by: 'SOW Bot - Aboud', at: '2026-03-01T00:00:00.000Z', kind: 'note', updatedAt: '2026-03-01T00:00:00.000Z' },
+      { id: 'u-bot-mid', projectId: 'p1', text: 'Middle', by: 'SOW Bot - Aboud', at: '2026-02-01T00:00:00.000Z', kind: 'note', updatedAt: '2026-02-01T00:00:00.000Z' },
+    );
+    await store.setJSON('board', board);
+    const total = (await readBoard()).updates.length;
+
+    const json = await (await post('/projects/p1/updates', { text: 'Current state.', upsert: true })).json();
+    expect(json.update.id).toBe('u-bot-new');
+    expect(json.duplicatesFound).toEqual(['u-bot-mid', 'u-bot']);
+    expect((await readBoard()).updates).toHaveLength(total);
+    expect((await note('u-bot-mid')).text).toBe('Middle');
+    expect((await note('u-bot')).text).toBe('Original bot text');
+    expect(await liveBotNotes('p1')).toHaveLength(3);
+  });
+
+  it('the same content again is result unchanged / noop — no edit stamp, no activity', async () => {
+    const res = await post('/projects/p1/updates', { text: 'Original bot text', upsert: true });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ result: 'unchanged', created: false, noop: true });
+    expect((await note('u-bot')).editedAt).toBeUndefined();
+    expect((await readBoard()).activity).toEqual([]);
+  });
+
+  it('headline and events are only changed when sent; events replaces, appendEvents appends', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      await post('/projects/p1/updates', { text: 'v1', headline: 'Waiting on HOA', events: [EV.svt], upsert: true });
+      expect(await note('u-bot')).toMatchObject({ headline: 'Waiting on HOA', events: [expect.objectContaining({ id: 'e-svt' })] });
+      tick(2);
+      await post('/projects/p1/updates', { text: 'v2', upsert: true });
+      expect(await note('u-bot')).toMatchObject({ text: 'v2', headline: 'Waiting on HOA' });
+      expect((await note('u-bot')).events as unknown[]).toHaveLength(1);
+      tick(3);
+      const json = await (await post('/projects/p1/updates', { text: 'v2', appendEvents: [EV.svt, EV.ta], upsert: true })).json();
+      expect(json).toMatchObject({ result: 'updated', appendedIds: ['e-ta'], skippedIds: ['e-svt'] });
+      expect((await note('u-bot')).events as unknown[]).toHaveLength(2);
+    });
+  });
+
+  it('appendEvents on an upsert that CREATES becomes the first events; events + appendEvents together is a 400', async () => {
+    await seedBotProject('pu-append');
+    const json = await (await post('/projects/pu-append/updates', { text: 'x', appendEvents: [EV.ta], upsert: true })).json();
+    expect(json.result).toBe('created');
+    expect(json.update.events).toHaveLength(1);
+    expect((await post('/projects/p1/updates', { text: 'x', events: [EV.ta], appendEvents: [EV.svt], upsert: true })).status).toBe(400);
+  });
+
+  it('400s a non-boolean upsert or dryRun', async () => {
+    expect((await post('/projects/p1/updates', { text: 'x', upsert: 'yes' })).status).toBe(400);
+    expect((await post('/projects/p1/updates', { text: 'x', dryRun: 1 })).status).toBe(400);
+  });
+
+  it('without upsert nothing changed: a post still adds a new note and answers the old body', async () => {
+    const res = await post('/projects/p1/updates', { text: 'Another one' });
+    expect(res.status).toBe(201);
+    const json = await res.json();
+    expect(Object.keys(json)).toEqual(['update']);
+    expect(await liveBotNotes('p1')).toHaveLength(2);
+  });
+
+  describe('row lock', () => {
+    it('works on a Done project, is 409 row_locked on an archived one, 404 on a deleted one', async () => {
+      const board = await readBoard();
+      board.labels.push({ id: 'st-done', columnKey: 'status', name: 'Completed', isDone: true });
+      board.projects.push(
+        { id: 'pu-done', name: 'Done Job', statusId: 'st-done', updatedAt: NOW },
+        { id: 'pu-arch', name: 'Archived Job', statusId: null, archivedAt: NOW, updatedAt: NOW },
+        { id: 'pu-gone', name: 'Deleted Job', statusId: null, deletedAt: NOW, updatedAt: NOW },
+      );
+      for (const id of ['pu-done', 'pu-arch']) {
+        board.updates.push({ id: `u-${id}`, projectId: id, text: 'Old', by: 'SOW Bot - Aboud', at: NOW, kind: 'note', updatedAt: NOW });
+      }
+      await store.setJSON('board', board);
+
+      const done = await post('/projects/pu-done/updates', { text: 'Closed out.', upsert: true });
+      expect(done.status).toBe(200);
+      expect((await done.json()).update.id).toBe('u-pu-done');
+
+      const arch = await post('/projects/pu-arch/updates', { text: 'x', upsert: true });
+      expect(arch.status).toBe(409);
+      expect((await arch.json()).code).toBe('row_locked');
+      expect((await note('u-pu-arch')).text).toBe('Old');
+
+      expect((await post('/projects/pu-gone/updates', { text: 'x', upsert: true })).status).toBe(404);
+    });
+  });
+
+  describe('dryRun', () => {
+    it('reports what an upsert WOULD do and writes nothing', async () => {
+      const snapshot = JSON.stringify(await readBoard());
+      const upd = await (await post('/projects/p1/updates', { text: 'Rehearsal', upsert: true, dryRun: true })).json();
+      expect(upd).toMatchObject({ dryRun: true, result: 'updated', created: false });
+      expect(upd.update).toMatchObject({ id: 'u-bot', text: 'Rehearsal' });
+
+      await seedBotProject('pu-dry');
+      const snapshot2 = JSON.stringify(await readBoard());
+      const cre = await (await post('/projects/pu-dry/updates', { text: 'Rehearsal', upsert: true, dryRun: true })).json();
+      expect(cre).toMatchObject({ dryRun: true, result: 'created', created: true });
+      expect(JSON.stringify(await readBoard())).toBe(snapshot2);
+      expect(snapshot2).toContain(JSON.parse(snapshot).updates[0].text);
+      expect(await store.get('idempotency')).toBeNull();
+    });
+
+    it('a plain post has dryRun too, and it reports the lock', async () => {
+      const before = (await readBoard()).updates.length;
+      const res = await post('/projects/p1/updates', { text: 'Not really', dryRun: true });
+      expect(res.status).toBe(200);
+      expect((await res.json()).dryRun).toBe(true);
+      expect((await readBoard()).updates).toHaveLength(before);
+    });
+
+    it('does not consume the Idempotency-Key', async () => {
+      await post('/projects/p1/updates', { text: 'Keyed', upsert: true, dryRun: true }, BOT_TOKEN, { 'Idempotency-Key': 'ups-dry' });
+      const real = await post('/projects/p1/updates', { text: 'Keyed', upsert: true }, BOT_TOKEN, { 'Idempotency-Key': 'ups-dry' });
+      expect((await real.json()).idempotent).toBeUndefined();
+    });
+  });
+
+  describe('Idempotency-Key', () => {
+    const key = { 'Idempotency-Key': 'ups-1' };
+
+    it('a replayed upsert returns the same note and logs no second edit', async () => {
+      await post('/projects/p1/updates', { text: 'Keyed upsert', upsert: true }, BOT_TOKEN, key);
+      const again = await post('/projects/p1/updates', { text: 'Keyed upsert', upsert: true }, BOT_TOKEN, key);
+      expect(again.status).toBe(200);
+      const json = await again.json();
+      expect(json.idempotent).toBe(true);
+      expect(json.update.id).toBe('u-bot');
+      expect((await readBoard()).activity.filter((a) => a.action === 'update-edit')).toHaveLength(1);
+    });
+
+    it('a replayed upsert that CREATED does not then edit — still one note, one post', async () => {
+      await seedBotProject('pu-key');
+      const first = await (await post('/projects/pu-key/updates', { text: 'Keyed create', upsert: true }, BOT_TOKEN, key)).json();
+      const again = await (await post('/projects/pu-key/updates', { text: 'Keyed create', upsert: true }, BOT_TOKEN, key)).json();
+      expect(again).toEqual({ idempotent: true, update: first.update });
+      expect(await liveBotNotes('pu-key')).toHaveLength(1);
+    });
+
+    it('the same key with different text is 422', async () => {
+      await post('/projects/p1/updates', { text: 'Keyed upsert', upsert: true }, BOT_TOKEN, key);
+      const res = await post('/projects/p1/updates', { text: 'Other text', upsert: true }, BOT_TOKEN, key);
+      expect(res.status).toBe(422);
+    });
+  });
+});
+
+// ---- Idempotency-Key: note routes + scoping (2026-12-09) -------------------
+describe('Idempotency-Key', () => {
+  const key = (k: string) => ({ 'Idempotency-Key': k });
+  const notesOn = async (projectId: string) => (await readBoard()).updates.filter((u) => u.projectId === projectId);
+  const idemEntries = () => (store.data.get('idempotency') as Record<string, unknown>[] | undefined) ?? [];
+  const expectReused = async (res: Response) => {
+    expect(res.status).toBe(422);
+    expect((await res.json()).code).toBe('idempotency_key_reused');
+  };
+
+  describe('POST /projects/:id/updates', () => {
+    it('a replay returns the ORIGINAL update with idempotent: true and posts nothing new', async () => {
+      const before = (await notesOn('p1')).length;
+      const first = await post('/projects/p1/updates', { text: 'Called the homeowner.' }, BOT_TOKEN, key('note-1'));
+      expect(first.status).toBe(201);
+      const made = (await first.json()).update;
+
+      const again = await post('/projects/p1/updates', { text: 'Called the homeowner.' }, BOT_TOKEN, key('note-1'));
+      expect(again.status).toBe(200);
+      expect(await again.json()).toEqual({ idempotent: true, update: made });
+      expect(await notesOn('p1')).toHaveLength(before + 1);
+      expect((await readBoard()).activity.filter((a) => a.action === 'update-post')).toHaveLength(1);
+    });
+
+    it('body key order and whitespace do not matter — it is the same request', async () => {
+      await post('/projects/p1/updates', { text: 'T', headline: 'H' }, BOT_TOKEN, key('note-order'));
+      const again = await post('/projects/p1/updates', { headline: 'H', text: 'T' }, BOT_TOKEN, key('note-order'));
+      expect((await again.json()).idempotent).toBe(true);
+    });
+
+    it('the same key with a DIFFERENT body is 422 idempotency_key_reused, and nothing is posted', async () => {
+      await post('/projects/p1/updates', { text: 'First note' }, BOT_TOKEN, key('note-2'));
+      const n = (await notesOn('p1')).length;
+      await expectReused(await post('/projects/p1/updates', { text: 'A different note' }, BOT_TOKEN, key('note-2')));
+      expect(await notesOn('p1')).toHaveLength(n);
+    });
+
+    it('the same key on a DIFFERENT project is 422, not a silent skip', async () => {
+      await seedBotProject('pi-other');
+      await post('/projects/p1/updates', { text: 'Same text' }, BOT_TOKEN, key('note-3'));
+      await expectReused(await post('/projects/pi-other/updates', { text: 'Same text' }, BOT_TOKEN, key('note-3')));
+      expect(await notesOn('pi-other')).toHaveLength(0);
+    });
+
+    it('without a key nothing changes: the same text twice is two notes', async () => {
+      const before = (await notesOn('p1')).length;
+      await post('/projects/p1/updates', { text: 'Twice' });
+      await post('/projects/p1/updates', { text: 'Twice' });
+      expect(await notesOn('p1')).toHaveLength(before + 2);
+      expect(idemEntries()).toEqual([]);
+    });
+
+    it('a replay is answered even if the project was archived in between', async () => {
+      const made = (await (await post('/projects/p1/updates', { text: 'Before archive' }, BOT_TOKEN, key('note-arch'))).json()).update;
+      const board = await readBoard();
+      board.projects.find((p) => p.id === 'p1')!.archivedAt = NOW;
+      await store.setJSON('board', board);
+      const again = await post('/projects/p1/updates', { text: 'Before archive' }, BOT_TOKEN, key('note-arch'));
+      expect(again.status).toBe(200);
+      expect((await again.json()).update.id).toBe(made.id);
+    });
+
+    it('race: a copy that arrives before the key was recorded still creates only ONE note', async () => {
+      const before = (await notesOn('p1')).length;
+      const made = (await (await post('/projects/p1/updates', { text: 'Racing' }, BOT_TOKEN, key('note-race'))).json()).update;
+      // The other copy read the idempotency store before this one recorded.
+      store.data.delete('idempotency');
+      const again = await post('/projects/p1/updates', { text: 'Racing' }, BOT_TOKEN, key('note-race'));
+      expect(again.status).toBe(200);
+      expect(await again.json()).toEqual({ idempotent: true, update: made });
+      expect(await notesOn('p1')).toHaveLength(before + 1);
+    });
+
+    it('a failed post (400 / 404) does not consume the key', async () => {
+      expect((await post('/projects/nope/updates', { text: 'x' }, BOT_TOKEN, key('note-404'))).status).toBe(404);
+      expect(idemEntries()).toEqual([]);
+      expect((await post('/projects/p1/updates', { text: 'x' }, BOT_TOKEN, key('note-404'))).status).toBe(201);
+    });
+  });
+
+  describe('PATCH /projects/:id/updates/:updateId', () => {
+    it('a replay returns the update with idempotent: true and logs no second edit', async () => {
+      const first = await patch('/projects/p1/updates/u-bot', { text: 'Edited once' }, BOT_TOKEN, key('edit-1'));
+      expect(first.status).toBe(200);
+      const again = await patch('/projects/p1/updates/u-bot', { text: 'Edited once' }, BOT_TOKEN, key('edit-1'));
+      expect(again.status).toBe(200);
+      const json = await again.json();
+      expect(json.idempotent).toBe(true);
+      expect(json.update).toMatchObject({ id: 'u-bot', text: 'Edited once' });
+      expect((await readBoard()).activity.filter((a) => a.action === 'update-edit')).toHaveLength(1);
+    });
+
+    it('the same key with a different body, or on a different update, is 422', async () => {
+      await patch('/projects/p1/updates/u-bot', { text: 'Edited once' }, BOT_TOKEN, key('edit-2'));
+      await expectReused(await patch('/projects/p1/updates/u-bot', { text: 'Something else' }, BOT_TOKEN, key('edit-2')));
+      await expectReused(await patch('/projects/p1/updates/u-human', { text: 'Edited once' }, BOT_TOKEN, key('edit-2')));
+      expect((await readBoard()).updates.find((u) => u.id === 'u-bot')!.text).toBe('Edited once');
+    });
+
+    it('a dryRun neither consumes nor records the key', async () => {
+      await patch('/projects/p1/updates/u-bot', { text: 'Rehearsed', dryRun: true }, BOT_TOKEN, key('edit-dry'));
+      expect(idemEntries()).toEqual([]);
+      const real = await patch('/projects/p1/updates/u-bot', { text: 'Rehearsed' }, BOT_TOKEN, key('edit-dry'));
+      expect((await real.json()).idempotent).toBeUndefined();
+    });
+  });
+
+  describe('scope on the project routes — the silent skip is gone', () => {
+    it('PATCH: same key + same body replays; same key + different body is 422 and writes nothing', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        const first = await (await patch('/projects/p1', { stars: 4 }, BOT_TOKEN, key('patch-1'))).json();
+        tick(2);
+        expect(await (await patch('/projects/p1', { stars: 4 }, BOT_TOKEN, key('patch-1'))).json()).toEqual({ idempotent: true, batchId: first.batchId });
+        tick(3);
+        // Before 2026-12-09 this answered 200 {idempotent:true} and the bot
+        // believed stars had been set to 2.
+        await expectReused(await patch('/projects/p1', { stars: 2 }, BOT_TOKEN, key('patch-1')));
+        expect((await readBoard()).projects.find((p) => p.id === 'p1')!.rating).toBe(4);
+      });
+    });
+
+    it('PATCH: the same key on a different project is 422', async () => {
+      await seedBotProject('pi-two');
+      await patch('/projects/p1', { stars: 4 }, BOT_TOKEN, key('patch-2'));
+      await expectReused(await patch('/projects/pi-two', { stars: 4 }, BOT_TOKEN, key('patch-2')));
+      expect((await readBoard()).projects.find((p) => p.id === 'pi-two')!.rating).toBeUndefined();
+    });
+
+    it('POST /projects: replay by same key + body; a different body under the same key is 422', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        const first = await (await post('/projects', { name: 'Keyed Household' }, BOT_TOKEN, key('create-1'))).json();
+        tick(2);
+        expect(await (await post('/projects', { name: 'Keyed Household' }, BOT_TOKEN, key('create-1'))).json()).toEqual({ idempotent: true, batchId: first.batchId });
+        tick(3);
+        await expectReused(await post('/projects', { name: 'Another Household Entirely' }, BOT_TOKEN, key('create-1')));
+        expect((await readBoard()).projects.some((p) => p.name === 'Another Household Entirely')).toBe(false);
+      });
+    });
+
+    it('POST /projects race: a copy that beats the key record still creates only ONE row, same batchId', async () => {
+      const first = await (await post('/projects', { name: 'Raced Household' }, BOT_TOKEN, key('create-race'))).json();
+      store.data.delete('idempotency');
+      const again = await post('/projects', { name: 'Raced Household' }, BOT_TOKEN, key('create-race'));
+      expect(again.status).toBe(200);
+      expect(await again.json()).toEqual({ idempotent: true, batchId: first.batchId });
+      expect((await readBoard()).projects.filter((p) => p.name === 'Raced Household')).toHaveLength(1);
+    });
+
+    it('DELETE: the same key on another project, or reused on a PATCH, is 422', async () => {
+      await seedBotProject('pi-d1');
+      await seedBotProject('pi-d2');
+      await del('/projects/pi-d1', BOT_TOKEN, key('del-1'));
+      await expectReused(await del('/projects/pi-d2', BOT_TOKEN, key('del-1')));
+      expect((await readBoard()).projects.find((p) => p.id === 'pi-d2')!.archivedAt).toBeUndefined();
+      await expectReused(await patch('/projects/p1', { stars: 3 }, BOT_TOKEN, key('del-1')));
+    });
+
+    it('a key used on a note route cannot be replayed on a project route', async () => {
+      await post('/projects/p1/updates', { text: 'note' }, BOT_TOKEN, key('cross-1'));
+      await expectReused(await patch('/projects/p1', { stars: 3 }, BOT_TOKEN, key('cross-1')));
+    });
+
+    it('the entry records scope + body hash, never the body itself', async () => {
+      await patch('/projects/p1', { coordinator: 'Omar Rajab' }, BOT_TOKEN, key('patch-shape'));
+      const [entry] = idemEntries();
+      expect(entry).toMatchObject({ key: 'patch-shape', scope: 'PATCH /api/bot/v1/projects/p1', batchId: expect.any(String) });
+      expect(entry.bodyHash).toMatch(/^[0-9a-f]{64}$/);
+      expect(JSON.stringify(entry)).not.toContain('Omar Rajab');
+    });
+  });
+
+  describe('legacy entries (written before scoping) keep the old behaviour until they age out', () => {
+    const legacy = (k: string, at = new Date().toISOString()) => store.data.set('idempotency', [{ key: k, batchId: 'legacy-batch', at }]);
+
+    it('project routes: a legacy hit still replays by key alone, whatever the body', async () => {
+      legacy('old-key');
+      const res = await patch('/projects/p1', { stars: 5 }, BOT_TOKEN, key('old-key'));
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ idempotent: true, batchId: 'legacy-batch' });
+    });
+
+    it('note routes: a legacy hit is ignored — those routes never honoured keys', async () => {
+      legacy('old-key');
+      const res = await post('/projects/p1/updates', { text: 'Posted as before' }, BOT_TOKEN, key('old-key'));
+      expect(res.status).toBe(201);
+      // …and the key is now a scoped entry for this note.
+      expect(idemEntries()).toEqual([expect.objectContaining({ key: 'old-key', scope: 'POST /api/bot/v1/projects/p1/updates' })]);
+    });
+
+    it('an entry older than 24 hours is not replayed (it used to linger until the next write pruned it)', async () => {
+      legacy('stale-key', new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString());
+      const res = await patch('/projects/p1', { stars: 5 }, BOT_TOKEN, key('stale-key'));
+      expect((await res.json()).idempotent).toBeUndefined();
+      expect((await readBoard()).projects.find((p) => p.id === 'p1')!.rating).toBe(5);
+    });
+  });
+});
+
+// ---- Row-state lock (2026-12-09) -------------------------------------------
+// One rule, lib/botBoard.rowWriteGuard: deleted → 404 everywhere; archived →
+// 409 row_locked for everything; Done → 409 row_locked for fields, DELETE and
+// revert, notes still allowed. No override flag exists.
+describe('row-state lock', () => {
+  const DONE = { id: 'st-done', columnKey: 'status', name: 'Completed', isDone: true };
+  const DESIGN = { id: 'st-design', columnKey: 'status', name: 'In Design' };
+
+  /** p1 plus one row in each closed state, each with a bot note on it. */
+  async function seedStates() {
+    const board = await readBoard();
+    board.labels.push(DONE, DESIGN);
+    board.projects.push(
+      { id: 'p-done', name: 'Finished Job', coordinator: '', statusId: 'st-done', updatedAt: NOW },
+      { id: 'p-arch', name: 'Filed Away', coordinator: '', statusId: 'st-design', archivedAt: NOW, updatedAt: NOW },
+      { id: 'p-arch-done', name: 'Filed And Finished', coordinator: '', statusId: 'st-done', archivedAt: NOW, updatedAt: NOW },
+      { id: 'p-gone', name: 'Deleted Forever', coordinator: '', statusId: 'st-design', deletedAt: NOW, updatedAt: NOW },
+    );
+    for (const id of ['p-done', 'p-arch', 'p-arch-done', 'p-gone']) {
+      board.updates.push({ id: `u-${id}`, projectId: id, text: 'Bot note', by: 'SOW Bot - Aboud', at: NOW, kind: 'note', updatedAt: NOW });
+    }
+    await store.setJSON('board', board);
+  }
+
+  const project = async (id: string) => (await readBoard()).projects.find((p) => p.id === id)!;
+  const expectLocked = async (res: Response, rowState: 'archived' | 'done') => {
+    expect(res.status).toBe(409);
+    const json = await res.json();
+    expect(json).toMatchObject({ code: 'row_locked', rowState });
+    expect(typeof json.error).toBe('string');
+  };
+  const expectGone = async (res: Response) => {
+    expect(res.status).toBe(404);
+    expect((await res.json()).code).toBe('not_found');
+  };
+
+  beforeEach(seedStates);
+
+  describe('a permanently-deleted row is 404 on every write route', () => {
+    it('PATCH (and its dryRun)', async () => {
+      await expectGone(await patch('/projects/p-gone', { coordinator: 'Omar Rajab' }));
+      await expectGone(await patch('/projects/p-gone', { coordinator: 'Omar Rajab', dryRun: true }));
+      expect((await project('p-gone')).coordinator).toBe('');
+    });
+
+    it('DELETE', async () => {
+      await expectGone(await del('/projects/p-gone'));
+    });
+
+    it('POST /updates — it used to accept a note nobody could ever see', async () => {
+      const before = (await readBoard()).updates.length;
+      await expectGone(await post('/projects/p-gone/updates', { text: 'hello?' }));
+      expect((await readBoard()).updates).toHaveLength(before);
+    });
+
+    it('PATCH /updates/:id (and its dryRun)', async () => {
+      await expectGone(await patch('/projects/p-gone/updates/u-p-gone', { text: 'edited' }));
+      await expectGone(await patch('/projects/p-gone/updates/u-p-gone', { text: 'edited', dryRun: true }));
+      expect((await readBoard()).updates.find((u) => u.id === 'u-p-gone')!.text).toBe('Bot note');
+    });
+
+    it('revert skips it — nothing is written to a tombstone', async () => {
+      const board = await readBoard();
+      board.activity.push({
+        id: 'act-gone', projectId: 'p-gone', actor: 'SOW Bot - Aboud', action: 'update',
+        changes: { coordinator: { old: 'Omar Rajab', new: '—' } }, batchId: 'batch-gone', source: 'api', at: NOW,
+      });
+      await store.setJSON('board', board);
+      const json = await (await post('/changes/batch-gone/revert', {})).json();
+      expect(json.reverted).toEqual([]);
+      expect((await project('p-gone')).coordinator).toBe('');
+    });
+  });
+
+  describe('an archived row is locked for everything', () => {
+    it('PATCH → 409 row_locked, nothing written, no activity', async () => {
+      await expectLocked(await patch('/projects/p-arch', { coordinator: 'Omar Rajab' }), 'archived');
+      expect((await project('p-arch')).coordinator).toBe('');
+      expect((await readBoard()).activity).toEqual([]);
+    });
+
+    it('PATCH dryRun reports the lock instead of a rehearsal that would then fail for real', async () => {
+      await expectLocked(await patch('/projects/p-arch', { coordinator: 'Omar Rajab', dryRun: true }), 'archived');
+    });
+
+    it('the lock is reported before body validation — a bad body on a closed row is still 409', async () => {
+      await expectLocked(await patch('/projects/p-arch', { status: 'No Such Status' }), 'archived');
+    });
+
+    it('there is no override: force / override keys change nothing', async () => {
+      await expectLocked(await patch('/projects/p-arch', { coordinator: 'Omar Rajab', force: true, override: true }), 'archived');
+    });
+
+    it('DELETE → 409 row_locked', async () => {
+      await expectLocked(await del('/projects/p-arch'), 'archived');
+    });
+
+    it('POST /updates → 409 row_locked, no note stored', async () => {
+      const before = (await readBoard()).updates.length;
+      await expectLocked(await post('/projects/p-arch/updates', { text: 'still writing' }), 'archived');
+      expect((await readBoard()).updates).toHaveLength(before);
+    });
+
+    it('PATCH /updates/:id → 409 row_locked (and for a dryRun)', async () => {
+      await expectLocked(await patch('/projects/p-arch/updates/u-p-arch', { text: 'edited' }), 'archived');
+      await expectLocked(await patch('/projects/p-arch/updates/u-p-arch', { text: 'edited', dryRun: true }), 'archived');
+      expect((await readBoard()).updates.find((u) => u.id === 'u-p-arch')!.text).toBe('Bot note');
+    });
+
+    it('archived wins over Done: an archived Done row refuses notes too', async () => {
+      await expectLocked(await post('/projects/p-arch-done/updates', { text: 'note' }), 'archived');
+      await expectLocked(await patch('/projects/p-arch-done', { coordinator: 'Omar Rajab' }), 'archived');
+    });
+
+    it('revert of a field change lists the row in `blocked` with reason row_locked', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        const { batchId } = await (await patch('/projects/p1', { coordinator: 'Omar Rajab' })).json();
+        tick(2);
+        const board = await readBoard();
+        board.projects.find((p) => p.id === 'p1')!.archivedAt = new Date().toISOString();
+        await store.setJSON('board', board);
+        tick(3);
+        const res = await post(`/changes/${batchId}/revert`, {});
+        expect(res.status).toBe(200);
+        const json = await res.json();
+        expect(json.reverted).toEqual([]);
+        expect(json.blocked).toEqual([{ projectId: 'p1', action: 'update', reason: 'row_locked', detail: expect.stringContaining('archived') }]);
+        expect(json.note).toContain('blocked');
+        expect((await project('p1')).coordinator).toBe('Omar Rajab');
+      });
+    });
+
+    it('the ONE way out stays open: reverting the bot\'s own archive still restores the row', async () => {
+      await onTicks(async (tick) => {
+        await seedBotProject('pl-restore');
+        tick(1);
+        const { batchId } = await (await del('/projects/pl-restore')).json();
+        tick(2);
+        const json = await (await post(`/changes/${batchId}/revert`, {})).json();
+        expect(json.reverted).toEqual(['pl-restore']);
+        expect(json.blocked).toEqual([]);
+        expect((await project('pl-restore')).archivedAt).toBeUndefined();
+      });
+    });
+  });
+
+  describe('a Done row is locked for fields, DELETE and revert — notes stay open', () => {
+    it('PATCH → 409 row_locked (rowState done), nothing written', async () => {
+      await expectLocked(await patch('/projects/p-done', { coordinator: 'Omar Rajab' }), 'done');
+      expect((await project('p-done')).coordinator).toBe('');
+    });
+
+    it('PATCH dryRun reports the lock', async () => {
+      await expectLocked(await patch('/projects/p-done', { coordinator: 'Omar Rajab', dryRun: true }), 'done');
+    });
+
+    it('a bot cannot reopen it either: a status PATCH on a Done row is refused', async () => {
+      await expectLocked(await patch('/projects/p-done', { status: 'In Design' }), 'done');
+      expect((await project('p-done')).statusId).toBe('st-done');
+    });
+
+    it('DELETE → 409 row_locked, even for a row the bot created itself', async () => {
+      await seedBotProject('pl-own-done', { project: { statusId: 'st-done' } });
+      await expectLocked(await del('/projects/pl-own-done'), 'done');
+      expect((await project('pl-own-done')).archivedAt).toBeUndefined();
+    });
+
+    it('POST /updates is ALLOWED on Done', async () => {
+      const res = await post('/projects/p-done/updates', { text: 'Install photos received.' });
+      expect(res.status).toBe(201);
+      expect((await readBoard()).updates.some((u) => u.projectId === 'p-done' && u.text === 'Install photos received.')).toBe(true);
+    });
+
+    it('PATCH /updates/:id is ALLOWED on Done', async () => {
+      const res = await patch('/projects/p-done/updates/u-p-done', { text: 'Corrected note' });
+      expect(res.status).toBe(200);
+      expect((await readBoard()).updates.find((u) => u.id === 'u-p-done')!.text).toBe('Corrected note');
+    });
+
+    it('moving a card INTO Done is allowed — the check is on the pre-write state; the NEXT write is refused', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        const into = await patch('/projects/p1', { status: 'Completed' });
+        expect(into.status).toBe(200);
+        expect((await project('p1')).statusId).toBe('st-done');
+        tick(2);
+        await expectLocked(await patch('/projects/p1', { coordinator: 'Omar Rajab' }), 'done');
+      });
+    });
+
+    it('a dryRun of the move into Done succeeds too — it rehearses the same rule', async () => {
+      const res = await patch('/projects/p1', { status: 'Completed', dryRun: true });
+      expect(res.status).toBe(200);
+      expect((await res.json()).dryRun).toBe(true);
+      expect((await project('p1')).statusId).toBeNull();
+    });
+
+    it('revert of a field change on a row that is now Done is `blocked` row_locked — including the move into Done itself', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        const { batchId } = await (await patch('/projects/p1', { status: 'Completed' })).json();
+        tick(2);
+        const json = await (await post(`/changes/${batchId}/revert`, {})).json();
+        expect(json.reverted).toEqual([]);
+        expect(json.blocked).toEqual([{ projectId: 'p1', action: 'update', reason: 'row_locked', detail: expect.stringContaining('Done') }]);
+        expect((await project('p1')).statusId).toBe('st-done');
+      });
+    });
+
+    it('revert of a bot `create` on a row that is now Done is blocked — it is DELETE by another name', async () => {
+      await onTicks(async (tick) => {
+        tick(1);
+        const { project: made, batchId } = await (await post('/projects', { name: 'Created Then Finished', status: 'Completed' })).json();
+        tick(2);
+        const json = await (await post(`/changes/${batchId}/revert`, {})).json();
+        expect(json.reverted).toEqual([]);
+        expect(json.blocked).toEqual([{ projectId: made.id, action: 'create', reason: 'row_locked', detail: expect.stringContaining('Done') }]);
+        expect((await project(made.id)).archivedAt).toBeUndefined();
+      });
+    });
+
+    it('a mixed batch reverts the open rows and blocks only the locked one', async () => {
+      await onTicks(async (tick) => {
+        const board = await readBoard();
+        board.projects.push({ id: 'p-open', name: 'Open Job', coordinator: 'Omar Rajab', statusId: 'st-design', updatedAt: NOW });
+        board.projects.find((p) => p.id === 'p-done')!.coordinator = 'Omar Rajab';
+        for (const id of ['p-open', 'p-done']) {
+          board.activity.push({
+            id: `act-mix-${id}`, projectId: id, actor: 'SOW Bot - Aboud', action: 'update',
+            changes: { coordinator: { old: '—', new: 'Omar Rajab' } }, batchId: 'batch-mix', source: 'api', at: NOW,
+          });
+        }
+        await store.setJSON('board', board);
+        tick(5);
+        const json = await (await post('/changes/batch-mix/revert', {})).json();
+        expect(json.reverted).toEqual(['p-open']);
+        expect(json.blocked).toEqual([{ projectId: 'p-done', action: 'update', reason: 'row_locked', detail: expect.any(String) }]);
+        expect((await project('p-open')).coordinator).toBe('');
+        expect((await project('p-done')).coordinator).toBe('Omar Rajab');
+      });
+    });
+  });
+
+  it('an open row is untouched by any of this', async () => {
+    expect((await patch('/projects/p1', { coordinator: 'Omar Rajab' })).status).toBe(200);
+    expect((await post('/projects/p1/updates', { text: 'note' })).status).toBe(201);
+  });
+
+  it('409 has two codes now: a duplicate create is still `conflict`, a closed row is `row_locked`', async () => {
+    const dup = await post('/projects', { name: 'Finished Job' });
+    expect(dup.status).toBe(409);
+    const dupJson = await dup.json();
+    expect(dupJson.code).toBe('conflict');
+    expect(Array.isArray(dupJson.duplicates)).toBe(true);
+    const locked = await patch('/projects/p-done', { coordinator: 'Omar Rajab' });
+    expect((await locked.json()).code).toBe('row_locked');
+  });
+});
+
+// ---- item 5: statusSetBy/At + lastHumanActivity* ----------------------------
+
+describe('statusSet* and lastHumanActivity* on rows', () => {
+  type Row = Record<string, unknown>;
+  const rowOf = async (id: string, query = ''): Promise<Row | undefined> => {
+    const json = (await (await get(`/board${query}`)).json()) as { projects: Row[] };
+    return json.projects.find((r) => r.id === id);
+  };
+  const addActivity = async (...entries: Record<string, unknown>[]) => {
+    const board = await readBoard();
+    board.activity.push(...entries);
+    await store.setJSON('board', board);
+  };
+  const T1 = '2026-02-01T10:00:00.000Z';
+  const T2 = '2026-02-05T10:00:00.000Z';
+  const T3 = '2026-02-09T10:00:00.000Z';
+  const statusChange = (id: string, actor: string, at: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    projectId: 'p1',
+    actor,
+    action: 'update',
+    changes: { statusId: { old: 'A', new: 'B' } },
+    at,
+    ...extra,
+  });
+
+  it('statusSet*: the newest logged status change wins, whoever made it', async () => {
+    await addActivity(
+      statusChange('s1', 'Dana Field', T1),
+      statusChange('s2', 'SOW Bot - Aboud', T2, { source: 'api' }),
+      // Newer, but not a status change — must not move statusSet*.
+      { id: 's3', projectId: 'p1', actor: 'Dana Field', action: 'update', changes: { coordinator: { old: '', new: 'X' } }, at: T3 },
+      // Another project's entry must never leak across.
+      { ...statusChange('s4', 'Someone Else', T3), projectId: 'p-other' },
+    );
+    const row = await rowOf('p1');
+    expect(row).toMatchObject({
+      statusSetBy: 'SOW Bot - Aboud',
+      statusSetAt: T2,
+      statusSetSource: 'activity',
+      daysInStatusSource: 'activity',
+    });
+    expect(typeof row?.daysInStatus).toBe('number');
+  });
+
+  it('statusSet*: falls back to createdBy/createdAt, and to nulls when neither is known', async () => {
+    await seedBotProject('p-new');
+    expect(await rowOf('p-new')).toMatchObject({
+      statusSetBy: 'SOW Bot - Aboud',
+      statusSetAt: NOW,
+      statusSetSource: 'created',
+      daysInStatusSource: 'created',
+    });
+    // p1 has no createdAt and no status entry.
+    expect(await rowOf('p1')).toMatchObject({ statusSetBy: null, statusSetAt: null, statusSetSource: null, daysInStatus: null });
+  });
+
+  it('lastHumanActivity*: null when only token owners have touched the row', async () => {
+    // p1's "human" note is by Omar Rajab, who owns a LIVE token in this seed —
+    // so by the rule (bot = owner of a live token) nobody human is on record.
+    expect(await rowOf('p1')).toMatchObject({
+      lastHumanActivityAt: null,
+      lastHumanActivityBy: null,
+      lastHumanActivitySource: null,
+    });
+  });
+
+  it('lastHumanActivity*: bot entries, api-lane entries and "Run SOW Bot" clicks are not human', async () => {
+    await addActivity(
+      { id: 'h1', projectId: 'p1', actor: 'Dana Field', action: 'update', changes: { rating: { old: '', new: '3' } }, at: T1 },
+      // All newer than the hand edit, none of them a person working the row:
+      statusChange('b1', 'SOW Bot - Aboud', T2, { source: 'api' }),
+      { id: 'b2', projectId: 'p1', actor: 'Dana Field', action: 'sow-bot-run', source: 'api', batchId: 'req-1', at: T3 },
+      { id: 'b3', projectId: 'p1', actor: 'Dana Field', action: 'update', source: 'api', changes: { name: { old: 'a', new: 'b' } }, at: T3 },
+      { id: 'b4', projectId: 'p1', actor: 'sow_bot', action: 'update', changes: { name: { old: 'b', new: 'c' } }, at: T3 },
+    );
+    expect(await rowOf('p1')).toMatchObject({
+      lastHumanActivityAt: T1,
+      lastHumanActivityBy: 'Dana Field',
+      lastHumanActivitySource: 'activity',
+    });
+  });
+
+  it('lastHumanActivity*: a newer human note wins, a deleted or bot note never counts', async () => {
+    await addActivity({ id: 'h1', projectId: 'p1', actor: 'Dana Field', action: 'update', changes: {}, at: T1 });
+    const board = await readBoard();
+    board.updates.push(
+      { id: 'n1', projectId: 'p1', text: 'called the customer', by: 'Lena Site', at: T2, kind: 'note', updatedAt: T2 },
+      { id: 'n2', projectId: 'p1', text: 'gone', by: 'Lena Site', at: T3, kind: 'note', updatedAt: T3, deleted: { at: T3, by: 'Lena Site' } },
+      { id: 'n3', projectId: 'p1', text: 'bot', by: 'SOW Bot - Aboud', at: T3, kind: 'note', updatedAt: T3 },
+    );
+    await store.setJSON('board', board);
+    expect(await rowOf('p1')).toMatchObject({
+      lastHumanActivityAt: T2,
+      lastHumanActivityBy: 'Lena Site',
+      lastHumanActivitySource: 'note',
+    });
+
+    // A human EDIT of a note counts at its editedAt.
+    const again = await readBoard();
+    Object.assign(again.updates.find((u) => u.id === 'n1')!, { editedAt: T3, editedBy: 'Lena Site' });
+    await store.setJSON('board', again);
+    expect(await rowOf('p1')).toMatchObject({ lastHumanActivityAt: T3, lastHumanActivitySource: 'note' });
+  });
+
+  it('lastHumanActivity*: the row\'s own updatedAt counts only when a human wrote it last', async () => {
+    const board = await readBoard();
+    board.projects.push(
+      { id: 'p-h', name: 'Human Row', coordinator: '', statusId: null, updatedAt: T2, updatedBy: 'Dana Field' },
+      { id: 'p-b', name: 'Bot Row', coordinator: '', statusId: null, updatedAt: T2, updatedBy: 'SOW Bot - Aboud' },
+      { id: 'p-c', name: 'Old Row', coordinator: '', statusId: null, createdAt: T1, createdBy: 'Dana Field', updatedAt: T2, updatedBy: 'SOW Bot - Aboud' },
+    );
+    await store.setJSON('board', board);
+    expect(await rowOf('p-h')).toMatchObject({ lastHumanActivityAt: T2, lastHumanActivityBy: 'Dana Field', lastHumanActivitySource: 'row' });
+    expect(await rowOf('p-b')).toMatchObject({ lastHumanActivityAt: null, lastHumanActivitySource: null });
+    // Nothing else on record: creation by a human is the last resort.
+    expect(await rowOf('p-c')).toMatchObject({ lastHumanActivityAt: T1, lastHumanActivityBy: 'Dana Field', lastHumanActivitySource: 'created' });
+  });
+
+  it('"bot" follows the LIVE tokens: revoking a token makes its owner a person again', async () => {
+    const tokens = (await store.get('tokens')) as TokenRecord[];
+    await store.setJSON(
+      'tokens',
+      tokens.map((t) => (t.username === 'orajab' ? { ...t, revokedAt: T1, updatedAt: T1 } : t)),
+    );
+    // u-human (by Omar Rajab, at NOW) now reads as a human note.
+    expect(await rowOf('p1')).toMatchObject({
+      lastHumanActivityAt: NOW,
+      lastHumanActivityBy: 'Omar Rajab',
+      lastHumanActivitySource: 'note',
+    });
+  });
+
+  it('a bot PATCH moves statusSet* but never lastHumanActivity*, on the response row and on the board', async () => {
+    const board = await readBoard();
+    board.labels.push(
+      { id: 'st-a', columnKey: 'status', name: 'Working on it', updatedAt: NOW },
+      { id: 'st-b', columnKey: 'status', name: 'Stuck', updatedAt: NOW },
+    );
+    Object.assign(board.projects.find((p) => p.id === 'p1')!, { statusId: 'st-a' });
+    board.activity.push({ id: 'h1', projectId: 'p1', actor: 'Dana Field', action: 'update', changes: { rating: { old: '', new: '3' } }, at: T1 });
+    await store.setJSON('board', board);
+
+    const res = await patch('/projects/p1', { status: 'Stuck' });
+    expect(res.status).toBe(200);
+    const { project } = (await res.json()) as { project: Row };
+    expect(project).toMatchObject({
+      status: 'Stuck',
+      statusSetBy: 'SOW Bot - Aboud',
+      statusSetSource: 'activity',
+      lastHumanActivityAt: T1,
+      lastHumanActivityBy: 'Dana Field',
+      lastHumanActivitySource: 'activity',
+    });
+    expect(project.statusSetAt).toBe(project.lastUpdatedAt);
+    expect(await rowOf('p1')).toMatchObject({ statusSetBy: 'SOW Bot - Aboud', lastHumanActivityAt: T1 });
+  });
+
+  it('GET /projects/:id and GET /projects?ids= carry the same fields as the board row', async () => {
+    await addActivity(statusChange('s1', 'Dana Field', T1));
+    const boardRow = await rowOf('p1');
+    const one = (await (await get('/projects/p1')).json()) as { project: Row };
+    const many = (await (await get('/projects?ids=p1')).json()) as { projects: { project: Row }[] };
+    for (const key of ['statusSetBy', 'statusSetAt', 'statusSetSource', 'lastHumanActivityAt', 'lastHumanActivityBy', 'lastHumanActivitySource']) {
+      expect(one.project[key]).toEqual(boardRow?.[key]);
+      expect(many.projects[0].project[key]).toEqual(boardRow?.[key]);
+    }
+    expect(one.project).toMatchObject({ statusSetBy: 'Dana Field', lastHumanActivityBy: 'Dana Field' });
+  });
+
+  it('?humanIdleDays= keeps rows idle that long plus rows with no human touch on record', async () => {
+    const fresh = new Date().toISOString();
+    const board = await readBoard();
+    board.projects.push(
+      { id: 'p-fresh', name: 'Fresh', coordinator: '', statusId: null, updatedAt: fresh, updatedBy: 'Dana Field' },
+      { id: 'p-old', name: 'Old', coordinator: '', statusId: null, updatedAt: T1, updatedBy: 'Dana Field' },
+    );
+    await store.setJSON('board', board);
+    const ids = async (q: string) =>
+      ((await (await get(`/board${q}`)).json()) as { projects: Row[] }).projects.map((r) => r.id).sort();
+    expect(await ids('')).toEqual(['p-fresh', 'p-old', 'p1']);
+    expect(await ids('?humanIdleDays=0')).toEqual(['p-fresh', 'p-old', 'p1']);
+    expect(await ids('?humanIdleDays=7')).toEqual(['p-old', 'p1']);
+    for (const bad of ['-1', '1.5', 'soon', '']) {
+      const res = await get(`/board?humanIdleDays=${bad}`);
+      expect(res.status).toBe(400);
+      expect((await res.json()).error).toContain('humanIdleDays');
+    }
+  });
+});
+
+// ---- item 6: effectiveStatus, ?preDesignStatus=, coordinator roster check ----
+
+describe('effectiveStatus and ?preDesignStatus=', () => {
+  type Row = Record<string, unknown>;
+  const rows = async (q = '') => ((await (await get(`/board${q}`)).json()) as { projects: Row[] }).projects;
+
+  beforeEach(async () => {
+    const board = await readBoard();
+    board.labels.push(
+      { id: 'st-work', columnKey: 'status', name: 'Working on it', updatedAt: NOW },
+      { id: 'st-pre', columnKey: 'status', name: 'Pre-Design', updatedAt: NOW },
+      { id: 'pd-wait', columnKey: 'predesign', name: 'Waiting on SVT', updatedAt: NOW },
+      { id: 'pd-done', columnKey: 'predesign', name: 'Done', updatedAt: NOW },
+    );
+    board.projects.push(
+      { id: 'p-pre-wait', name: 'Pre Waiting', coordinator: '', statusId: 'st-pre', preDesignStatusId: 'pd-wait', updatedAt: NOW },
+      { id: 'p-pre-done', name: 'Pre Done', coordinator: '', statusId: 'st-pre', preDesignStatusId: 'pd-done', updatedAt: NOW },
+      { id: 'p-pre-none', name: 'Pre Unset', coordinator: '', statusId: 'st-pre', updatedAt: NOW },
+      // Left Pre-Design but still carries its old sub-status.
+      { id: 'p-active', name: 'Active Now', coordinator: '', statusId: 'st-work', preDesignStatusId: 'pd-done', updatedAt: NOW },
+    );
+    await store.setJSON('board', board);
+  });
+
+  it('effectiveStatus is the Pre-Design sub-status on a predesign row, the main status everywhere else', async () => {
+    const byId = new Map((await rows()).map((r) => [r.id, r]));
+    expect(byId.get('p-pre-wait')).toMatchObject({ section: 'predesign', status: 'Pre-Design', effectiveStatus: 'Waiting on SVT' });
+    // A Pre-Design "Done" is NOT project completion: the section says so.
+    expect(byId.get('p-pre-done')).toMatchObject({ section: 'predesign', effectiveStatus: 'Done' });
+    expect(byId.get('p-pre-none')).toMatchObject({ section: 'predesign', preDesignStatus: null, effectiveStatus: 'Pre-Design' });
+    expect(byId.get('p-active')).toMatchObject({ section: 'active', preDesignStatus: 'Done', effectiveStatus: 'Working on it' });
+    expect(byId.get('p1')).toMatchObject({ status: null, effectiveStatus: null });
+  });
+
+  it('?preDesignStatus= filters by the sub-status name, case-insensitively, and combines with ?section=', async () => {
+    const ids = async (q: string) => (await rows(q)).map((r) => r.id).sort();
+    expect(await ids('?preDesignStatus=waiting%20on%20svt')).toEqual(['p-pre-wait']);
+    expect(await ids('?preDesignStatus=Done')).toEqual(['p-active', 'p-pre-done']);
+    expect(await ids('?preDesignStatus=Done&section=predesign')).toEqual(['p-pre-done']);
+    expect(await ids('?preDesignStatus=Nope')).toEqual([]);
+  });
+
+  it('GET /projects/:id carries effectiveStatus too', async () => {
+    const json = await (await get('/projects/p-pre-wait')).json();
+    expect(json.project.effectiveStatus).toBe('Waiting on SVT');
+  });
+});
+
+describe('coordinator is checked against the live roster', () => {
+  beforeEach(async () => {
+    const users = (await store.get('users')) as Record<string, unknown>[];
+    users.push(
+      { username: 'osalem', displayName: 'Omar Salem', role: 'member' },
+      { username: 'gone', displayName: 'Former Person', role: 'member', deletedAt: NOW },
+    );
+    await store.setJSON('users', users);
+  });
+
+  it('PATCH stores the roster spelling whatever casing was sent, and null or "" unassigns', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      const res = await patch('/projects/p1', { coordinator: '  omar RAJAB ' });
+      expect(res.status).toBe(200);
+      expect((await res.json()).project.coordinator).toBe('Omar Rajab');
+      tick(2);
+      expect((await (await patch('/projects/p1', { coordinator: null })).json()).project.coordinator).toBe('');
+      tick(3);
+      await patch('/projects/p1', { coordinator: 'Omar Salem' });
+      tick(4);
+      expect((await (await patch('/projects/p1', { coordinator: '' })).json()).project.coordinator).toBe('');
+    });
+  });
+
+  it('PATCH 400s on an unknown or removed name, lists the closest live names, and writes nothing', async () => {
+    const snapshot = JSON.stringify(await readBoard());
+    const res = await patch('/projects/p1', { coordinator: 'Omar Rajib' });
+    expect(res.status).toBe(400);
+    const json = await res.json();
+    expect(json.code).toBe('bad_request');
+    expect(json.error).toBe(
+      'unknown coordinator "Omar Rajib" — it must be a live team member\'s display name. Closest: Omar Rajab, Omar Salem. Roster: SOW Bot - Aboud, Omar Rajab, Omar Salem',
+    );
+    const removed = await patch('/projects/p1', { coordinator: 'Former Person' });
+    expect(removed.status).toBe(400);
+    expect((await removed.json()).error).not.toContain('Closest');
+    expect((await patch('/projects/p1', { coordinator: 7 })).status).toBe(400);
+    // dryRun reports the same refusal.
+    expect((await patch('/projects/p1', { coordinator: 'Nobody Here', dryRun: true })).status).toBe(400);
+    expect(JSON.stringify(await readBoard())).toBe(snapshot);
+  });
+
+  it('POST /projects applies the same rule', async () => {
+    const bad = await post('/projects', { name: 'Unknown Coordinator Job', coordinator: 'Nobody Here' });
+    expect(bad.status).toBe(400);
+    expect((await bad.json()).error).toContain('unknown coordinator "Nobody Here"');
+    expect((await readBoard()).projects.some((p) => p.name === 'Unknown Coordinator Job')).toBe(false);
+
+    const ok = await post('/projects', { name: 'Known Coordinator Job', coordinator: 'omar salem' });
+    expect(ok.status).toBe(201);
+    expect((await ok.json()).project.coordinator).toBe('Omar Salem');
+    const none = await post('/projects', { name: 'Nobody Assigned Job', coordinator: null });
+    expect(none.status).toBe(201);
+    expect((await none.json()).project.coordinator).toBe('');
+  });
+
+  it('checkRosterNames vets a list the way the API will', () => {
+    const users = [
+      { username: 'a', displayName: 'Omar Rajab' },
+      { username: 'b', displayName: 'Omar Salem' },
+      { username: 'c', displayName: 'Former Person', deletedAt: NOW },
+    ];
+    expect(checkRosterNames(users, ['omar rajab', 'Omar Rajib', 'Former Person', ' '])).toEqual({
+      ok: [
+        { input: 'omar rajab', resolved: 'Omar Rajab' },
+        { input: ' ', resolved: '' },
+      ],
+      unknown: [
+        { input: 'Omar Rajib', closest: ['Omar Rajab', 'Omar Salem'] },
+        { input: 'Former Person', closest: [] },
+      ],
+    });
+  });
+});
+
+// ---- item 7: X-Bot-Run-Id, ?runId=, revert-by-run ----------------------------
+
+describe('X-Bot-Run-Id and POST /changes/runs/:runId/revert', () => {
+  const RUN = 'run-2026-12-09.morning:1';
+  const run = (id = RUN) => ({ 'X-Bot-Run-Id': id });
+  const project = async (id: string) => (await readBoard()).projects.find((p) => p.id === id)!;
+  const entriesOf = async (runId: string) => (await readBoard()).activity.filter((a) => a.runId === runId);
+
+  beforeEach(async () => {
+    const board = await readBoard();
+    board.labels.push(
+      { id: 'phase-design', columnKey: 'phase', name: 'Design', sortOrder: 10 },
+      { id: 'phase-schedule', columnKey: 'phase', name: 'Schedule', sortOrder: 20 },
+      { id: 'st-work', columnKey: 'status', name: 'Working on it', updatedAt: NOW },
+      { id: 'st-done', columnKey: 'status', name: 'Done', isDone: true, updatedAt: NOW },
+    );
+    board.projects.push({ id: 'p2', name: 'Second Project', coordinator: '', statusId: null, updatedAt: NOW });
+    await store.setJSON('board', board);
+  });
+
+  it('a malformed X-Bot-Run-Id is a 400 on any route, and nothing is written', async () => {
+    for (const bad of ['has space', 'x'.repeat(81), 'slash/y', '']) {
+      const res = await patch('/projects/p1', { coordinator: 'Omar Rajab' }, BOT_TOKEN, run(bad));
+      expect(res.status).toBe(400);
+      expect((await res.json()).error).toContain('X-Bot-Run-Id must be 1 to 80 characters');
+    }
+    expect((await readBoard()).activity).toEqual([]);
+    expect((await patch('/projects/p1', { coordinator: 'Omar Rajab' }, BOT_TOKEN, run('x'.repeat(80)))).status).toBe(200);
+  });
+
+  it('every bot writer stamps runId on its activity entry; without the header there is none', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      const created = await (await post('/projects', { name: 'Run Stamped Job' }, BOT_TOKEN, run())).json();
+      const id = created.project.id as string;
+      tick(2);
+      const patched = await (await patch(`/projects/${id}`, { coordinator: 'Omar Rajab' }, BOT_TOKEN, run())).json();
+      tick(3);
+      const note = await (await post(`/projects/${id}/updates`, { text: 'run note' }, BOT_TOKEN, run())).json();
+      tick(4);
+      await patch(`/projects/${id}/updates/${note.update.id}`, { text: 'run note, edited' }, BOT_TOKEN, run());
+      tick(5);
+      await post(`/changes/${patched.batchId}/revert`, {}, BOT_TOKEN, run());
+      tick(6);
+      await del(`/projects/${id}`, BOT_TOKEN, run());
+      tick(7);
+      await patch('/projects/p1', { coordinator: 'Omar Rajab' });
+
+      const actions = (await entriesOf(RUN)).map((a) => a.action).sort();
+      expect(actions).toEqual(['archive', 'create', 'update', 'update', 'update-edit', 'update-post']);
+      const unstamped = (await readBoard()).activity.filter((a) => a.projectId === 'p1');
+      expect(unstamped).toHaveLength(1);
+      expect('runId' in unstamped[0]).toBe(false);
+    });
+  });
+
+  it('GET /changes?runId= returns exactly that run, and combines with the other filters', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      await patch('/projects/p1', { coordinator: 'Omar Rajab' }, BOT_TOKEN, run());
+      tick(2);
+      await patch('/projects/p2', { coordinator: 'Omar Rajab' }, BOT_TOKEN, run());
+      tick(3);
+      await patch('/projects/p2', { phase: 'Design' }, BOT_TOKEN, run('other-run'));
+      const all = await (await get(`/changes?runId=${encodeURIComponent(RUN)}`)).json();
+      expect(all.changes.map((c: { projectId: string }) => c.projectId).sort()).toEqual(['p1', 'p2']);
+      expect(all.changes.every((c: { runId: string }) => c.runId === RUN)).toBe(true);
+      const one = await (await get(`/changes?runId=${encodeURIComponent(RUN)}&projectId=p2`)).json();
+      expect(one.changes).toHaveLength(1);
+      expect((await (await get('/changes?runId=nope')).json()).changes).toEqual([]);
+    });
+  });
+
+  it('reverts a whole run newest-first: chained patches unwind, the created row is archived, one board write', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      await patch('/projects/p1', { coordinator: 'Omar Rajab' }, BOT_TOKEN, run());
+      tick(2);
+      await patch('/projects/p1', { phase: 'Design' }, BOT_TOKEN, run());
+      tick(3);
+      await patch('/projects/p1', { phase: 'Schedule', coordinator: null }, BOT_TOKEN, run());
+      tick(4);
+      const created = await (await post('/projects', { name: 'Run Made Job' }, BOT_TOKEN, run())).json();
+      const newId = created.project.id as string;
+      tick(5);
+      await patch(`/projects/${newId}`, { phase: 'Design' }, BOT_TOKEN, run());
+      sendWebhookMock.mockReset();
+      const setSpy = vi.spyOn(store, 'setJSON');
+
+      tick(10);
+      const res = await post(`/changes/runs/${RUN}/revert`, {});
+      expect(res.status).toBe(200);
+      const json = await res.json();
+      expect(setSpy.mock.calls.filter(([key]) => key === 'board')).toHaveLength(1);
+      setSpy.mockRestore();
+
+      expect(json.runId).toBe(RUN);
+      expect([...json.reverted].sort()).toEqual([newId, 'p1'].sort());
+      expect(json.conflicts).toEqual([]);
+      expect(json.skipped).toEqual([]);
+      expect(json.blocked).toEqual([]);
+      expect(json.entries).toEqual({ considered: 5, ignoredOtherActors: 0 });
+      expect(json.webhooks).toEqual({ sent: 1, suppressed: 0 });
+
+      const p1 = await project('p1');
+      expect(p1.coordinator).toBe('');
+      expect(p1.phaseId ?? null).toBeNull();
+      const made = await project(newId);
+      expect(made.archivedAt).toBeTruthy();
+      expect(made.phaseId ?? null).toBeNull();
+
+      // One NET entry per row for the fields, one lifecycle entry for the archive.
+      const written = (await readBoard()).activity.filter((a) => a.batchId === json.batchId);
+      expect(written.filter((a) => a.projectId === 'p1')).toMatchObject([
+        { action: 'update', actor: 'SOW Bot - Aboud', source: 'api', changes: { phaseId: { old: 'Schedule', new: '—' } } },
+      ]);
+      expect(written.filter((a) => a.projectId === newId).map((a) => a.action).sort()).toEqual(['archive', 'update']);
+      expect(written.every((a) => !('runId' in a))).toBe(true);
+      expect(sendWebhookMock).toHaveBeenCalledTimes(1);
+      expect(sendWebhookMock.mock.calls[0][1]).toBe('project.archived');
+    });
+  });
+
+  it('only the calling token\'s own entries are reverted; another actor\'s entries under the run are counted and left', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      await patch('/projects/p1', { coordinator: 'Omar Rajab' }, BOT_TOKEN, run());
+      tick(2);
+      await patch('/projects/p2', { phase: 'Design' }, HUMAN_TOKEN, run());
+      tick(3);
+      const json = await (await post(`/changes/runs/${RUN}/revert`, {})).json();
+      expect(json.reverted).toEqual(['p1']);
+      expect(json.entries).toEqual({ considered: 1, ignoredOtherActors: 1 });
+      expect((await project('p2')).phaseId).toBe('phase-design');
+
+      // The other token has nothing of its own left to confuse: its view is its one entry.
+      tick(4);
+      const theirs = await (await post(`/changes/runs/${RUN}/revert`, {}, HUMAN_TOKEN)).json();
+      expect(theirs.reverted).toEqual(['p2']);
+      expect(theirs.entries).toEqual({ considered: 1, ignoredOtherActors: 1 });
+    });
+  });
+
+  it('respects the row lock per row: a row since moved to Done or archived is blocked, the rest revert', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      await patch('/projects/p1', { coordinator: 'Omar Rajab' }, BOT_TOKEN, run());
+      tick(2);
+      await patch('/projects/p1', { phase: 'Design' }, BOT_TOKEN, run());
+      tick(3);
+      await patch('/projects/p2', { coordinator: 'Omar Rajab' }, BOT_TOKEN, run());
+      const board = await readBoard();
+      Object.assign(board.projects.find((p) => p.id === 'p1')!, { statusId: 'st-done' });
+      await store.setJSON('board', board);
+
+      tick(4);
+      const json = await (await post(`/changes/runs/${RUN}/revert`, {})).json();
+      expect(json.reverted).toEqual(['p2']);
+      // Two locked entries on one row are reported once.
+      expect(json.blocked).toEqual([{ projectId: 'p1', action: 'update', reason: 'row_locked', detail: expect.any(String) }]);
+      expect((await project('p1')).coordinator).toBe('Omar Rajab');
+      expect((await project('p2')).coordinator).toBe('');
+    });
+  });
+
+  it('undoing the run\'s own DELETE restores the row first, which re-opens it for the run\'s older field changes', async () => {
+    await onTicks(async (tick) => {
+      await seedBotProject('p-bot');
+      tick(1);
+      await patch('/projects/p-bot', { phase: 'Design' }, BOT_TOKEN, run());
+      tick(2);
+      expect((await del('/projects/p-bot', BOT_TOKEN, run())).status).toBe(200);
+      tick(3);
+      const json = await (await post(`/changes/runs/${RUN}/revert`, {})).json();
+      expect(json.reverted).toEqual(['p-bot']);
+      expect(json.blocked).toEqual([]);
+      const row = await project('p-bot');
+      expect(row.archivedAt).toBeUndefined();
+      expect(row.phaseId ?? null).toBeNull();
+      expect(json.webhooks).toEqual({ sent: 0, suppressed: 0 });
+    });
+  });
+
+  it('a field somebody changed since is a conflict, never clobbered', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      await patch('/projects/p1', { coordinator: 'Omar Rajab', phase: 'Design' }, BOT_TOKEN, run());
+      const board = await readBoard();
+      Object.assign(board.projects.find((p) => p.id === 'p1')!, { phaseId: 'phase-schedule' });
+      await store.setJSON('board', board);
+      tick(2);
+      const json = await (await post(`/changes/runs/${RUN}/revert`, {})).json();
+      expect(json.reverted).toEqual(['p1']);
+      expect(json.conflicts).toEqual([{ projectId: 'p1', fields: ['phaseId'] }]);
+      const p1 = await project('p1');
+      expect(p1.coordinator).toBe('');
+      expect(p1.phaseId).toBe('phase-schedule');
+    });
+  });
+
+  it('dryRun reports the same result and writes nothing', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      await patch('/projects/p1', { coordinator: 'Omar Rajab' }, BOT_TOKEN, run());
+      const snapshot = JSON.stringify(await readBoard());
+      sendWebhookMock.mockReset();
+      tick(2);
+      const res = await post(`/changes/runs/${RUN}/revert`, { dryRun: true });
+      expect(res.status).toBe(200);
+      const json = await res.json();
+      expect(json).toMatchObject({ dryRun: true, runId: RUN, reverted: ['p1'], conflicts: [], skipped: [], blocked: [] });
+      expect('batchId' in json).toBe(false);
+      expect(JSON.stringify(await readBoard())).toBe(snapshot);
+      expect(sendWebhookMock).not.toHaveBeenCalled();
+      expect((await post(`/changes/runs/${RUN}/revert`, { dryRun: 'yes' })).status).toBe(400);
+    });
+  });
+
+  it('a run over the cap is a 422 run_too_large, dry run included, and nothing is reverted', async () => {
+    const board = await readBoard();
+    for (let i = 0; i < 201; i++) {
+      board.activity.push({
+        id: `big-${i}`, projectId: 'p1', actor: 'SOW Bot - Aboud', action: 'update',
+        changes: { coordinator: { old: '—', new: 'Omar Rajab' } }, batchId: `b-${i}`, source: 'api', runId: 'big-run', at: NOW,
+      });
+    }
+    await store.setJSON('board', board);
+    const snapshot = JSON.stringify(await readBoard());
+    for (const body of [{}, { dryRun: true }]) {
+      const res = await post('/changes/runs/big-run/revert', body);
+      expect(res.status).toBe(422);
+      const json = await res.json();
+      expect(json.code).toBe('run_too_large');
+      expect(json.error).toContain('201');
+    }
+    expect(JSON.stringify(await readBoard())).toBe(snapshot);
+  });
+
+  it('refusals: unknown run 404, malformed run id 400, and the run\'s own id as X-Bot-Run-Id 400', async () => {
+    await patch('/projects/p1', { coordinator: 'Omar Rajab' }, BOT_TOKEN, run());
+    const none = await post('/changes/runs/never-ran/revert', {});
+    expect(none.status).toBe(404);
+    expect((await none.json()).code).toBe('not_found');
+    expect((await post('/changes/runs/bad%20id/revert', {})).status).toBe(400);
+    const same = await post(`/changes/runs/${RUN}/revert`, {}, BOT_TOKEN, run());
+    expect(same.status).toBe(400);
+    expect((await same.json()).error).toContain('must not be the run being reverted');
+    expect((await project('p1')).coordinator).toBe('Omar Rajab');
+  });
+
+  it('a second revert of the same run changes nothing more', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      await patch('/projects/p1', { coordinator: 'Omar Rajab' }, BOT_TOKEN, run());
+      tick(2);
+      expect((await (await post(`/changes/runs/${RUN}/revert`, {})).json()).reverted).toEqual(['p1']);
+      tick(3);
+      const again = await (await post(`/changes/runs/${RUN}/revert`, {})).json();
+      expect(again.reverted).toEqual([]);
+      expect(again.conflicts).toEqual([{ projectId: 'p1', fields: ['coordinator'] }]);
+      expect(again.note).toContain('nothing reverted');
+    });
+  });
+});
+
+// ---- item 8: sfAddress + addressMismatch -------------------------------------
+
+describe('sfAddress and addressMismatch', () => {
+  const composeAddress = (projectId: string, siteAddress: string) =>
+    store.data.set('records', [{ id: 'r1', projectId, status: 'posted', postedAt: NOW, updatedAt: NOW, sf: { siteAddress } }]);
+  const rowOf = async (id: string) =>
+    ((await (await get('/board')).json()) as { projects: Record<string, unknown>[] }).projects.find((r) => r.id === id);
+
+  it('addressMismatch ignores case, punctuation, spacing and suffix/direction spellings', () => {
+    const same: [string, string][] = [
+      ['123 Main Street, Tampa, FL 33601', '123 main st., Tampa FL'],
+      ['45 North Oak Avenue', '45 N. Oak Ave'],
+      ['9 Elm Drive', '9  ELM   DR'],
+      ['77 Sunset Boulevard, Austin, TX', '77 Sunset Blvd, Austin, Texas'],
+      ['12 Mill Road', '12 Mill Rd'],
+      ['3 Cedar Lane', '3 Cedar Ln'],
+      ['8 Kings Court', '8 Kings Ct'],
+      ['500 Lake Parkway, Apartment 4', '500 Lake Pkwy'],
+      ['21 Pine St Unit 5', '21 Pine Street #5'],
+      // Written without commas: matches the street line it starts with.
+      ['123 Main St Tampa FL 33601', '123 Main Street, Tampa, FL 33601'],
+    ];
+    for (const [a, b] of same) {
+      expect(addressMismatch(a, b), `${a} vs ${b}`).toBe(false);
+      expect(addressMismatch(b, a), `${b} vs ${a}`).toBe(false);
+    }
+    const different: [string, string][] = [
+      ['123 Main St, Tampa, FL', '125 Main St, Tampa, FL'],
+      ['123 Main St, Tampa, FL', '123 Maple St, Tampa, FL'],
+      ['123 Main St, Tampa, FL', '123 Main Ave, Tampa, FL'],
+      ['21 Pine St Unit 5', '21 Pine St Unit 6'],
+      // Same street line, different ZIP.
+      ['123 Main St, Tampa, FL 33601', '123 Main St, Tampa, FL 33719'],
+    ];
+    for (const [a, b] of different) expect(addressMismatch(a, b), `${a} vs ${b}`).toBe(true);
+    // Never a mismatch unless BOTH exist.
+    expect(addressMismatch('123 Main St', null)).toBe(false);
+    expect(addressMismatch('', '123 Main St')).toBe(false);
+    expect(addressMismatch(undefined, undefined)).toBe(false);
+    expect(streetLineKey(' 45 North Oak Avenue., Suite 2 ')).toBe('45 n oak ave');
+  });
+
+  it('PATCH sets sfAddress (logged), the row returns address, sfAddress and addressMismatch', async () => {
+    composeAddress('p1', '123 Main Street, Tampa, FL 33601');
+    expect(await rowOf('p1')).toMatchObject({ address: '123 Main Street, Tampa, FL 33601', sfAddress: null, addressMismatch: false });
+
+    await onTicks(async (tick) => {
+      tick(1);
+      const res = await patch('/projects/p1', { sfAddress: '  123 main st,\n Tampa FL ' });
+      expect(res.status).toBe(200);
+      const json = await res.json();
+      expect(json.project).toMatchObject({ sfAddress: '123 main st, Tampa FL', addressMismatch: false });
+      const entry = (await readBoard()).activity.find((a) => a.batchId === json.batchId)!;
+      expect(entry.changes).toEqual({ sfAddress: { old: '—', new: '123 main st, Tampa FL' } });
+
+      tick(2);
+      const moved = await (await patch('/projects/p1', { sfAddress: '99 Other Rd, Tampa, FL' })).json();
+      expect(moved.project.addressMismatch).toBe(true);
+      expect(await rowOf('p1')).toMatchObject({ sfAddress: '99 Other Rd, Tampa, FL', addressMismatch: true });
+      const one = await (await get('/projects/p1')).json();
+      expect(one.project).toMatchObject({ address: '123 Main Street, Tampa, FL 33601', sfAddress: '99 Other Rd, Tampa, FL', addressMismatch: true });
+
+      // Re-asserting the same value is a noop; the revert puts the old one back.
+      tick(3);
+      expect((await (await patch('/projects/p1', { sfAddress: '99 Other Rd, Tampa, FL' })).json()).noop).toBe(true);
+      tick(4);
+      const reverted = await (await post(`/changes/${moved.batchId}/revert`, {})).json();
+      expect(reverted.reverted).toEqual(['p1']);
+      expect((await rowOf('p1'))!.sfAddress).toBe('123 main st, Tampa FL');
+
+      // null clears it (the key is dropped), and clearing an empty one is a noop.
+      tick(5);
+      expect((await (await patch('/projects/p1', { sfAddress: null })).json()).project.sfAddress).toBeNull();
+      const stored = JSON.parse(JSON.stringify((await readBoard()).projects.find((p) => p.id === 'p1')));
+      expect('sfAddress' in stored).toBe(false);
+      tick(6);
+      expect((await (await patch('/projects/p1', { sfAddress: '' })).json()).noop).toBe(true);
+    });
+    // The Compose record's own address was never written.
+    expect(await store.get('records')).toEqual([
+      { id: 'r1', projectId: 'p1', status: 'posted', postedAt: NOW, updatedAt: NOW, sf: { siteAddress: '123 Main Street, Tampa, FL 33601' } },
+    ]);
+  });
+
+  it('validation and row lock: a non-string or over-long value is a 400, a closed row is 409 row_locked', async () => {
+    const snapshot = JSON.stringify(await readBoard());
+    const notString = await patch('/projects/p1', { sfAddress: 12 });
+    expect(notString.status).toBe(400);
+    expect((await notString.json()).error).toBe('sfAddress must be a string, or null to clear it');
+    const long = await patch('/projects/p1', { sfAddress: 'x'.repeat(301) });
+    expect(long.status).toBe(400);
+    expect((await long.json()).error).toBe('sfAddress is 301 characters — the cap is 300');
+    expect((await post('/projects', { name: 'Bad Address Job', sfAddress: ['a'] })).status).toBe(400);
+    expect(JSON.stringify(await readBoard())).toBe(snapshot);
+
+    const board = await readBoard();
+    Object.assign(board.projects.find((p) => p.id === 'p1')!, { archivedAt: NOW });
+    await store.setJSON('board', board);
+    const locked = await patch('/projects/p1', { sfAddress: '1 Any St' });
+    expect(locked.status).toBe(409);
+    expect((await locked.json()).code).toBe('row_locked');
+  });
+
+  it('POST /projects stores sfAddress, dryRun shows it, and a 409 duplicate entry carries it', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      const dry = await (await post('/projects', { name: 'Address Carrying Job', sfAddress: '5 Palm Ct, Miami, FL', dryRun: true })).json();
+      expect(dry.project.sfAddress).toBe('5 Palm Ct, Miami, FL');
+      tick(2);
+      const res = await post('/projects', { name: 'Address Carrying Job', sfAddress: '5 Palm Ct, Miami, FL' });
+      expect(res.status).toBe(201);
+      const made = await res.json();
+      expect(made.project).toMatchObject({ sfAddress: '5 Palm Ct, Miami, FL', address: null, addressMismatch: false });
+      tick(3);
+      const dup = await post('/projects', { name: 'Address Carrying Job' });
+      expect(dup.status).toBe(409);
+      expect((await dup.json()).duplicates[0]).toMatchObject({ id: made.project.id, sfAddress: '5 Palm Ct, Miami, FL', address: null });
+      tick(4);
+      const none = await post('/projects', { name: 'No Address Job', sfAddress: null });
+      expect(none.status).toBe(201);
+      expect((await none.json()).project.sfAddress).toBeNull();
+    });
+  });
+});
+
+// ---- item 9: waitingOn / waitingSince on rows ---------------------------------
+
+describe('waitingOn / waitingSince', () => {
+  const SINCE = '2026-02-01T10:00:00.000Z';
+  const rowOf = async (id: string) =>
+    ((await (await get('/board')).json()) as { projects: Record<string, unknown>[] }).projects.find((r) => r.id === id);
+
+  beforeEach(async () => {
+    const board = await readBoard();
+    board.labels.push(
+      { id: 'st-work', columnKey: 'status', name: 'Working on it', updatedAt: NOW },
+      { id: 'st-pp', columnKey: 'status', name: 'Pending Permit', updatedAt: NOW },
+      { id: 'st-pu', columnKey: 'status', name: 'Pending Update', updatedAt: NOW },
+      { id: 'st-cd', columnKey: 'status', name: 'Check with design team', updatedAt: NOW },
+      { id: 'st-off', columnKey: 'status', name: 'Pending Review', requiresNote: false, updatedAt: NOW },
+      { id: 'st-on', columnKey: 'status', name: 'Overtime', requiresNote: true, updatedAt: NOW },
+    );
+    Object.assign(board.projects.find((p) => p.id === 'p1')!, { statusId: 'st-pp', waitingOn: 'the city', waitingSince: SINCE });
+    await store.setJSON('board', board);
+  });
+
+  it('labelRequiresReason mirrors the app: Pending*, "Check with design team", the stored tick wins, never Done', () => {
+    const l = (name: string, over: Record<string, unknown> = {}) => ({ id: 'x', columnKey: 'status', name, ...over });
+    expect(['Pending Permit', ' pending hoa', 'Check with Design Team'].map((n) => labelRequiresReason(l(n)))).toEqual([true, true, true]);
+    expect(['Working on it', 'Hold', 'Design pending'].map((n) => labelRequiresReason(l(n)))).toEqual([false, false, false]);
+    expect(labelRequiresReason(l('Pending Permit', { requiresNote: false }))).toBe(false);
+    expect(labelRequiresReason(l('Overtime', { requiresNote: true }))).toBe(true);
+    expect(labelRequiresReason(l('Pending Permit', { isDone: true }))).toBe(false);
+    expect(labelRequiresReason(l('Pending Permit', { columnKey: 'predesign' }))).toBe(false);
+    expect(labelRequiresReason(undefined)).toBe(false);
+  });
+
+  it('rows and the project payload expose both fields, null when unset', async () => {
+    expect(await rowOf('p1')).toMatchObject({ waitingOn: 'the city', waitingSince: SINCE });
+    expect((await (await get('/projects/p1')).json()).project).toMatchObject({ waitingOn: 'the city', waitingSince: SINCE });
+    await seedBotProject('p-plain');
+    expect(await rowOf('p-plain')).toMatchObject({ waitingOn: null, waitingSince: null });
+  });
+
+  it('a status PATCH to one that needs no reason clears both, logged with the status change and revertable', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      const res = await patch('/projects/p1', { status: 'Working on it' });
+      expect(res.status).toBe(200);
+      const json = await res.json();
+      expect(json.project).toMatchObject({ status: 'Working on it', waitingOn: null, waitingSince: null });
+      const entry = (await readBoard()).activity.find((a) => a.batchId === json.batchId)!;
+      expect(entry.changes).toEqual({
+        statusId: { old: 'Pending Permit', new: 'Working on it' },
+        waitingOn: { old: 'the city', new: '—' },
+      });
+      const stored = JSON.parse(JSON.stringify((await readBoard()).projects.find((p) => p.id === 'p1')));
+      expect('waitingOn' in stored || 'waitingSince' in stored).toBe(false);
+
+      tick(2);
+      const reverted = await (await post(`/changes/${json.batchId}/revert`, {})).json();
+      expect(reverted.reverted).toEqual(['p1']);
+      expect(await rowOf('p1')).toMatchObject({ status: 'Pending Permit', waitingOn: 'the city' });
+    });
+  });
+
+  it('an explicitly un-ticked "Pending…" status clears too; a dry run shows the clear without writing', async () => {
+    const dry = await (await patch('/projects/p1', { status: 'Pending Review', dryRun: true })).json();
+    expect(dry.project).toMatchObject({ waitingOn: null, waitingSince: null });
+    expect(dry.wouldChange.waitingOn).toEqual({ old: 'the city', new: '—' });
+    expect(await rowOf('p1')).toMatchObject({ waitingOn: 'the city', waitingSince: SINCE });
+  });
+
+  it('moving between statuses that DO need a reason keeps the wait, as does a PATCH that is not a status change', async () => {
+    await onTicks(async (tick) => {
+      let n = 0;
+      for (const status of ['Pending Update', 'Check with design team', 'Overtime']) {
+        tick(++n);
+        const json = await (await patch('/projects/p1', { status })).json();
+        expect(json.project, status).toMatchObject({ status, waitingOn: 'the city', waitingSince: SINCE });
+      }
+      tick(++n);
+      const other = await (await patch('/projects/p1', { coordinator: 'Omar Rajab' })).json();
+      expect(other.project).toMatchObject({ waitingOn: 'the city', waitingSince: SINCE });
+    });
+  });
+
+  it('the bot cannot set either field — they are written by the app\'s reason prompt only', async () => {
+    // On their own they are not writable fields at all: nothing to change → 400.
+    const only = await patch('/projects/p1', { waitingOn: 'someone else', waitingSince: NOW });
+    expect(only.status).toBe(400);
+    // Alongside a real field they are ignored.
+    const res = await patch('/projects/p1', { coordinator: 'Omar Rajab', waitingOn: 'someone else', waitingSince: NOW });
+    expect(res.status).toBe(200);
+    expect(await rowOf('p1')).toMatchObject({ waitingOn: 'the city', waitingSince: SINCE });
   });
 });

@@ -5,6 +5,7 @@
 
 import { useState } from 'react';
 import type { BoardState } from '../board/types';
+import NotificationBell from '../components/NotificationBell';
 import type { ExtraWorkState } from '../extrawork/types';
 import type { Ahj, PostRecord, Session, Settings } from '../types';
 import MobileAdmin from './MobileAdmin';
@@ -48,6 +49,7 @@ export default function MobileApp(props: Props) {
   const canSeeHours = canSeeExtraWork(session);
   const [screen, setScreen] = useState<MobileScreen>('board');
   const [draftOpenId, setDraftOpenId] = useState<string | null>(null);
+  const [boardOpen, setBoardOpen] = useState<{ id: string; target: 'thread' | 'activity' } | null>(null);
 
   const openDraftFromBoard = (recordId: string) => {
     setDraftOpenId(recordId);
@@ -76,6 +78,8 @@ export default function MobileApp(props: Props) {
           authors={props.settings.authors}
           toast={props.toast}
           onOpenDraft={openDraftFromBoard}
+          openRequest={boardOpen}
+          onOpenHandled={() => setBoardOpen(null)}
         />
       )}
       {screen === 'drafts' && (
@@ -143,6 +147,15 @@ export default function MobileApp(props: Props) {
             )}
           </button>
         ))}
+        <NotificationBell
+          variant="tab"
+          user={session.username}
+          projects={props.board.projects}
+          onOpen={(id, target) => {
+            setBoardOpen({ id, target });
+            setScreen('board');
+          }}
+        />
       </nav>
     </div>
   );

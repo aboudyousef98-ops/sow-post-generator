@@ -11,8 +11,13 @@
 // (lib/boardMerge) — no storage rewrite. Bulk/write calls return a `batchId`;
 // POST /changes/:batchId/revert reverses it, conflict-safe.
 
+import { createHash } from 'node:crypto';
 import { jsonResponse, readJsonBody } from './lib/guard';
 import { type BoardBlob, mergeBoard } from './lib/boardMerge';
+import { botOfUser } from './lib/bots';
+import { currentRequests, loadBots, loadRequests, syncBotRequests } from './lib/mentions';
+import { emitNotifications } from './lib/notify';
+import { pushAfterWrite } from './lib/push';
 import { getSowpostStore, getSowpostStoreStrong } from './lib/store';
 import { authenticate, parseBearer, touchTokenUsed, type BotIdentity, type TokenRecord } from './lib/botAuth';
 import { sendWebhook } from './lib/webhook';
@@ -25,19 +30,30 @@ import {
   REDESIGN_HCO_SIGNED,
   REDESIGN_TYPES,
   REDESIGN_WAITING_ON,
+  type RowWriteVerdict,
   type UpdateLike,
+  type ActivityIndex,
+  type NoteLike,
+  botNameSet,
   botRemovable,
+  buildActivityIndex,
   coordinatorLoads,
+  daysSince,
   findSimilar,
   installFeedbackOf,
   isIsoDate,
   labelName,
+  labelRequiresReason,
   linkFromRecords,
+  parseSfAddress,
+  parseSourceUrl,
   resolveLabelName,
   reverseFromActivity,
+  rowWriteGuard,
   sectionOf,
   serializeRow,
 } from './lib/botBoard';
+import { type RosterUser, resolveRosterName, rosterNames, unknownRosterName } from './lib/botRoster';
 import { type AhjLike, type RecordLike as MatchRecord, matchReport } from './lib/botMatch';
 import { flagReasonsSummary, parseFlagReasons, sameFlagReasons } from './lib/botFlagReasons';
 import { type SfNotes, type SfNotesFill, fillEmptySfNotes, parseSfNotes, sfNotesSummary } from './lib/botSfNotes';
@@ -52,6 +68,16 @@ import {
 type Store = ReturnType<typeof getSowpostStore>;
 
 const uuid = () => crypto.randomUUID();
+
+// ---- X-Bot-Run-Id (item 7, 2026-12-09) --------------------------------------
+//
+// One id the bot picks per run and sends on every write of that run. Stored as
+// `runId` on each activity entry, so a whole run can be listed
+// (`GET /changes?runId=`) and undone (`POST /changes/runs/:runId/revert`)
+// without the bot keeping its own list of batch ids.
+const RUN_ID = /^[A-Za-z0-9._:-]{1,80}$/;
+const RUN_ID_RULE = (what: string) => `${what} must be 1 to 80 characters of letters, digits, ".", "_", ":" or "-"`;
+const runTag = (who: BotIdentity): { runId?: string } => (who.runId ? { runId: who.runId } : {});
 
 // Every field a redesign-touching PATCH can set — drives both the
 // redesignUpdatedAt stamp and the redesignHistory append (2026-11-30).
@@ -80,11 +106,24 @@ const STATUS_CODE: Record<number, string> = {
   404: 'not_found',
   409: 'conflict',
   413: 'payload_too_large',
+  422: 'unprocessable',
   500: 'internal_error',
   503: 'unavailable',
 };
 const err = (status: number, error: string, code?: string) =>
   jsonResponse(status, { error, code: code ?? STATUS_CODE[status] ?? 'error' });
+
+/**
+ * The response for a refused rowWriteGuard verdict (lib/botBoard): 404 for a
+ * permanently-deleted row, 409 `row_locked` for an archived or Done one.
+ * `rowState` says WHICH lock, so a client need not parse the message. The same
+ * answer is given to a `dryRun` — a rehearsal that passed on a row the real
+ * call would refuse would be worse than no rehearsal.
+ */
+function rowRefusal(verdict: Exclude<RowWriteVerdict, { ok: true }>): Response {
+  if (verdict.status === 404) return err(404, verdict.error);
+  return jsonResponse(409, { error: verdict.error, code: verdict.code, rowState: verdict.rowState }, undefined);
+}
 
 // ---- board read / write (CAS merge, mirrors board.mts) ----------------------
 
@@ -114,7 +153,11 @@ async function applyToBoard(store: Store, incoming: Partial<BoardBlob>): Promise
     const merged = mergeBoard(existing?.data ?? null, full);
     const cond = existing ? (existing.etag ? { onlyIfMatch: existing.etag } : {}) : { onlyIfNew: true };
     const res = await store.setJSON('board', merged, cond);
-    if (res.modified || (existing && !existing.etag)) return merged;
+    if (res.modified || (existing && !existing.etag)) {
+      await syncBotRequests(store, existing?.data ?? null, merged);
+      await pushAfterWrite(await emitNotifications(store, existing?.data ?? null, merged));
+      return merged;
+    }
   }
   return null;
 }
@@ -175,28 +218,115 @@ const FIELD_COLUMN: Record<string, string> = {
 
 // ---- idempotency (retry-safe writes) ----------------------------------------
 
+//
+// An `Idempotency-Key` is remembered for 24 hours together with WHAT it was
+// used for (2026-12-09): the method + path, and a hash of the body. Replaying
+// the same key on the same request returns the original result. The same key
+// on a DIFFERENT route or with a DIFFERENT body is a caller bug — until now it
+// was answered `200 {idempotent:true}` and the new write was silently skipped;
+// it is now `422 idempotency_key_reused`.
+//
+// Entries written before that date carry no scope. They are LEGACY and keep
+// the old behaviour for the 24 hours they have left: on the three project
+// routes a legacy hit still replays by key alone; on the two note routes,
+// which ignored keys entirely until now, a legacy hit is ignored.
+
 interface IdemEntry {
   key: string;
-  batchId: string;
+  /** Project routes — the batch the original write was logged under. */
+  batchId?: string;
+  /** Note routes — the update the original call created or edited. */
+  updateId?: string;
   at: string;
+  /** `METHOD /path`. Absent on a legacy entry. */
+  scope?: string;
+  /** sha256 of the canonical JSON body. Absent on a legacy entry. */
+  bodyHash?: string;
 }
 const IDEM_TTL_MS = 24 * 60 * 60 * 1000;
+export const IDEMPOTENCY_KEY_REUSED = 'idempotency_key_reused';
 
-async function idempotentBatch(store: Store, key: string | null): Promise<string | null> {
-  if (!key) return null;
-  const list = ((await store.get('idempotency', { type: 'json' })) as IdemEntry[] | null) ?? [];
-  const hit = list.find((e) => e.key === key);
-  return hit?.batchId ?? null;
+/** One keyed request: the key plus everything it is scoped to. */
+interface IdemRequest {
+  key: string;
+  scope: string;
+  bodyHash: string;
 }
 
-async function recordIdempotency(store: Store, key: string | null, batchId: string, nowMs: number): Promise<void> {
-  if (!key) return;
+/** JSON with object keys sorted, so `{a,b}` and `{b,a}` hash the same. */
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const o = value as Record<string, unknown>;
+    return `{${Object.keys(o)
+      .filter((k) => o[k] !== undefined)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canonicalJson(o[k])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value ?? null);
+}
+
+const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
+
+/** The keyed-request descriptor, or null when no `Idempotency-Key` was sent. */
+function idemRequest(req: Request, body: unknown): IdemRequest | null {
+  const key = req.headers.get('idempotency-key')?.trim();
+  if (!key) return null;
+  const path = new URL(req.url).pathname.replace(/\/$/, '');
+  return { key, scope: `${req.method.toUpperCase()} ${path}`, bodyHash: sha256(canonicalJson(body)) };
+}
+
+/**
+ * A stable id derived from a keyed request, so two COPIES of it racing each
+ * other (both pass the lookup below before either records) write the SAME row
+ * and merge into one instead of creating two. Used for the two routes that
+ * create something. The UTC date is mixed in so this never stretches the
+ * 24-hour contract: the same key + body tomorrow, after the entry has expired,
+ * is a new request with new ids.
+ */
+function idemId(r: IdemRequest, part: string, day: string): string {
+  const h = sha256(`${r.key}\n${r.scope}\n${r.bodyHash}\n${day}\n${part}`);
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
+}
+
+type IdemLookup = { kind: 'new' } | { kind: 'replay'; entry: IdemEntry } | { kind: 'reused' };
+
+/**
+ * `notes: true` = the two note routes, where a LEGACY (unscoped) entry is
+ * ignored because those routes never honoured keys before.
+ */
+async function idempotencyLookup(store: Store, r: IdemRequest | null, opts: { notes?: boolean } = {}): Promise<IdemLookup> {
+  if (!r) return { kind: 'new' };
+  const list = ((await store.get('idempotency', { type: 'json' })) as IdemEntry[] | null) ?? [];
+  const nowMs = Date.now();
+  const hit = list.find((e) => e.key === r.key && nowMs - Date.parse(e.at) < IDEM_TTL_MS);
+  if (!hit) return { kind: 'new' };
+  if (!hit.scope || !hit.bodyHash) return opts.notes ? { kind: 'new' } : { kind: 'replay', entry: hit };
+  return hit.scope === r.scope && hit.bodyHash === r.bodyHash ? { kind: 'replay', entry: hit } : { kind: 'reused' };
+}
+
+function idempotencyKeyReused(): Response {
+  return err(
+    422,
+    'this Idempotency-Key was already used for a different request (another route, or a different body) in the last 24 hours — use a new key for a new request',
+    IDEMPOTENCY_KEY_REUSED,
+  );
+}
+
+async function recordIdempotency(
+  store: Store,
+  r: IdemRequest | null,
+  result: { batchId?: string; updateId?: string },
+  nowMs: number,
+): Promise<void> {
+  if (!r) return;
   for (let attempt = 0; attempt < 5; attempt++) {
     const existing = (await store.getWithMetadata('idempotency', { type: 'json' })) as
       | { data: IdemEntry[] | null; etag?: string }
       | null;
-    const kept = (existing?.data ?? []).filter((e) => nowMs - Date.parse(e.at) < IDEM_TTL_MS && e.key !== key);
-    const next = [...kept, { key, batchId, at: new Date(nowMs).toISOString() }];
+    const kept = (existing?.data ?? []).filter((e) => nowMs - Date.parse(e.at) < IDEM_TTL_MS && e.key !== r.key);
+    const next: IdemEntry[] = [...kept, { key: r.key, ...result, at: new Date(nowMs).toISOString(), scope: r.scope, bodyHash: r.bodyHash }];
     const cond = existing ? (existing.etag ? { onlyIfMatch: existing.etag } : {}) : { onlyIfNew: true };
     const res = await store.setJSON('idempotency', next, cond);
     if (res.modified || (existing && !existing.etag)) return;
@@ -234,6 +364,15 @@ function changesFor(before: Project, patch: Record<string, unknown>, labels: Lab
       changes[key] = { old: displayValue(key, before[key], labels), new: displayValue(key, patch[key], labels) };
       continue;
     }
+    // sourceUrl: absent and '' are the same "no link" (the browser clears it by
+    // dropping the key), so clearing a row that has none is not a change.
+    if ((key === 'sourceUrl' || key === 'sfAddress' || key === 'waitingOn') && (before[key] ?? '') === (patch[key] ?? '')) continue;
+    // Rides along with the status change that set or cleared it — not its own
+    // event, same as the browser's activityForPatch.
+    if (key === 'waitingSince') continue;
+    // phaseId: absent and null are the same "not placed" — clearing a row that
+    // has no phase is not a change.
+    if (key === 'phaseId' && (before[key] ?? null) === (patch[key] ?? null)) continue;
     if (before[key] === patch[key]) continue;
     changes[key] = { old: displayValue(key, before[key], labels), new: displayValue(key, patch[key], labels) };
   }
@@ -256,47 +395,10 @@ function archivedPayload(p: Project, labels: Label[], actor: string, archivedAt:
   return { project: { id: p.id, name: p.name, status: labelName(labels, p.statusId) }, archivedAt, actor };
 }
 
-// ---- roster resolution (svtPartner) ----------------------------------------
-
-/** The roster rows this file reads — the same shape `authenticate` is given. */
-export interface RosterUser {
-  username: string;
-  displayName?: string;
-  role?: string;
-  deletedAt?: string;
-}
-
-/**
- * Resolve a people-field value against the LIVE roster (Aboud 2026-12-07,
- * `svtPartner`). Returns the roster's own spelling of the name, `''` for a
- * clear, or `null` when nobody live answers to it.
- *
- * Validated, unlike `coordinator`, which this API has always taken as free
- * text. That is NOT an oversight being inherited: `svtPartner` is the thing
- * that grants an SVT member their edit on a pre-design row (src/lib/teamPerms
- * pairs by display name), so a typo does not merely mislabel a row — it pairs
- * the row to nobody, and the SVT side then cannot touch a project the board
- * says is theirs. `coordinator` is left exactly as it was: tightening a field
- * SOW Bot already writes every morning is a separate decision with its own
- * blast radius, and this change is additive by design.
- *
- * Matched case-insensitively and canonicalised to the roster's spelling —
- * the same courtesy `resolveLabelName` extends to status/phase names, and the
- * same rule `?coordinator=`/`?actor=` already filter by. One spelling reaches
- * the blob whatever the bot sent, so teamPerms' exact-match pairing holds.
- */
-export function resolveRosterName(users: RosterUser[], raw: string): string | null {
-  const want = raw.trim().toLowerCase();
-  if (!want) return '';
-  const hit = users.find((u) => !u.deletedAt && (u.displayName ?? '').trim().toLowerCase() === want);
-  return hit?.displayName?.trim() ?? null;
-}
-
-/** The live roster display names, for the error message. */
-function rosterNames(users: RosterUser[]): string {
-  const names = users.filter((u) => !u.deletedAt && (u.displayName ?? '').trim()).map((u) => (u.displayName ?? '').trim());
-  return names.length ? names.join(', ') : '(the roster is empty)';
-}
+// Roster resolution (coordinator, svtPartner) lives in lib/botRoster — pure,
+// so the same check can be run against any list of names. Re-exported here
+// because this file was its first home.
+export { type RosterUser, resolveRosterName };
 
 function defaultStatusId(labels: Label[]): string | null {
   const status = labels.filter((l) => l.columnKey === 'status' && !l.archived);
@@ -325,6 +427,17 @@ export default async (req: Request): Promise<Response> => {
   // Best-effort lastUsedAt touch — never blocks or fails the request.
   void touchLastUsed(store, who.token).catch(() => {});
 
+  // X-Bot-Run-Id (item 7): optional; when sent it must be well-formed, and it
+  // is then stamped as `runId` on every activity entry this request writes.
+  const runHeader = req.headers.get('x-bot-run-id');
+  if (runHeader !== null) {
+    if (!RUN_ID.test(runHeader)) return err(400, RUN_ID_RULE('X-Bot-Run-Id'));
+    who.runId = runHeader;
+  }
+
+  // Who is "the bot" for lastHumanActivity* — owners of a live token.
+  const bots = botNameSet(tokens ?? [], roster);
+
   const url = new URL(req.url);
   const rest = url.pathname.replace(/^\/api\/bot\/v1\/?/, '').replace(/\/$/, '');
   const seg = rest ? rest.split('/') : [];
@@ -333,7 +446,7 @@ export default async (req: Request): Promise<Response> => {
   try {
     // GET /board
     if ((seg.length === 0 || (seg.length === 1 && seg[0] === 'board')) && method === 'GET') {
-      return await getBoard(store, url);
+      return await getBoard(store, url, bots);
     }
     // GET /requirements
     if (seg.length === 1 && seg[0] === 'requirements' && method === 'GET') {
@@ -348,26 +461,38 @@ export default async (req: Request): Promise<Response> => {
     if (seg.length === 1 && seg[0] === 'changes' && method === 'GET') {
       return await getChanges(store, url);
     }
+    // GET /mentions — the @bot request feed
+    if (seg.length === 1 && seg[0] === 'mentions' && method === 'GET') {
+      return await getMentions(store, url, who);
+    }
+    // POST /mentions/:updateId/answer
+    if (seg.length === 3 && seg[0] === 'mentions' && seg[2] === 'answer' && method === 'POST') {
+      return await answerMention(store, req, seg[1], who);
+    }
+    // POST /changes/runs/:runId/revert
+    if (seg.length === 4 && seg[0] === 'changes' && seg[1] === 'runs' && seg[3] === 'revert' && method === 'POST') {
+      return await revertRun(store, req, seg[2], who);
+    }
     // POST /changes/:batchId/revert
     if (seg.length === 3 && seg[0] === 'changes' && seg[2] === 'revert' && method === 'POST') {
       return await revertBatch(store, seg[1], who);
     }
     // POST /projects
     if (seg.length === 1 && seg[0] === 'projects' && method === 'POST') {
-      return await createProject(store, req, who, roster);
+      return await createProject(store, req, who, roster, bots);
     }
     // GET /projects?ids=a,b,c — the batch read. Distinct from GET /board,
     // which returns light rows for everything.
     if (seg.length === 1 && seg[0] === 'projects' && method === 'GET') {
-      return await getProjects(store, url);
+      return await getProjects(store, url, bots);
     }
     // PATCH /projects/:id
     if (seg.length === 2 && seg[0] === 'projects' && method === 'PATCH') {
-      return await patchProject(store, req, seg[1], who, roster);
+      return await patchProject(store, req, seg[1], who, roster, bots);
     }
     // GET /projects/:id
     if (seg.length === 2 && seg[0] === 'projects' && method === 'GET') {
-      return await getProject(store, seg[1]);
+      return await getProject(store, seg[1], bots);
     }
     // DELETE /projects/:id
     if (seg.length === 2 && seg[0] === 'projects' && method === 'DELETE') {
@@ -404,17 +529,32 @@ async function touchLastUsed(store: Store, token: TokenRecord): Promise<void> {
 
 // ---- GET /board -------------------------------------------------------------
 
-async function getBoard(store: Store, url: URL): Promise<Response> {
-  const board = await readBoard(store);
-  const records = ((await store.get('records', { type: 'json' })) as Parameters<typeof linkFromRecords>[0] | null) ?? [];
-  const labels = board.labels as unknown as Label[];
-  const activity = board.activity as unknown as Activity[];
-  const now = new Date().toISOString();
+type BotNames = ReadonlySet<string>;
 
+/** The activity log + Updates thread, indexed ONCE for a whole response. */
+function indexBoard(board: BoardBlob, bots: BotNames): ActivityIndex {
+  return buildActivityIndex(board.activity as unknown as Activity[], (board.updates ?? []) as unknown as NoteLike[], bots);
+}
+
+async function getBoard(store: Store, url: URL, bots: BotNames): Promise<Response> {
   const section = url.searchParams.get('section');
   const status = url.searchParams.get('status');
   const coordinator = url.searchParams.get('coordinator');
   const redesign = url.searchParams.get('redesign');
+  const preDesignStatus = url.searchParams.get('preDesignStatus');
+  // `?humanIdleDays=N` — rows no person has touched for N+ whole days, plus
+  // rows with no human touch on record at all (they are the idlest there are).
+  const idleRaw = url.searchParams.get('humanIdleDays');
+  const idleDays = idleRaw === null ? null : Number(idleRaw);
+  if (idleDays !== null && (!/^\d+$/.test(idleRaw!.trim()) || !Number.isSafeInteger(idleDays))) {
+    return err(400, 'humanIdleDays must be a whole number of days, 0 or more');
+  }
+
+  const board = await readBoard(store);
+  const records = ((await store.get('records', { type: 'json' })) as Parameters<typeof linkFromRecords>[0] | null) ?? [];
+  const labels = board.labels as unknown as Label[];
+  const activity = indexBoard(board, bots);
+  const now = new Date().toISOString();
 
   // Always computed from the WHOLE board (never the filtered rows below), so
   // a `?status=`/`?coordinator=` query never skews someone else's load number.
@@ -426,7 +566,11 @@ async function getBoard(store: Store, url: URL): Promise<Response> {
     .filter((r) => (section ? r.section === section : true))
     .filter((r) => (status ? (r.status ?? '').toLowerCase() === status.toLowerCase() : true))
     .filter((r) => (coordinator ? r.coordinator.toLowerCase() === coordinator.toLowerCase() : true))
-    .filter((r) => (redesign ? r.redesign === redesign.toLowerCase() : true));
+    .filter((r) => (redesign ? r.redesign === redesign.toLowerCase() : true))
+    .filter((r) => (preDesignStatus ? (r.preDesignStatus ?? '').toLowerCase() === preDesignStatus.trim().toLowerCase() : true))
+    .filter((r) =>
+      idleDays === null ? true : r.lastHumanActivityAt === null || daysSince(r.lastHumanActivityAt, now) >= idleDays,
+    );
 
   return jsonResponse(200, { projects: rows }, undefined);
 }
@@ -447,11 +591,12 @@ function projectPayload(
   records: Records,
   labels: Label[],
   activity: Activity[],
+  index: ActivityIndex,
   loads: ReturnType<typeof coordinatorLoads>,
   now: string,
 ) {
   return {
-    project: serializeRow(p, labels, activity, linkFromRecords(records, p.id), now, loads.get((p.coordinator ?? '').trim())),
+    project: serializeRow(p, labels, index, linkFromRecords(records, p.id), now, loads.get((p.coordinator ?? '').trim())),
     // Full object, the per-project routes only — read-only, never part of any
     // PATCH surface (SOW Bot's own request; humans write this exclusively
     // through Compose).
@@ -472,7 +617,7 @@ function projectPayload(
   };
 }
 
-async function getProject(store: Store, id: string): Promise<Response> {
+async function getProject(store: Store, id: string, bots: BotNames): Promise<Response> {
   const board = await readBoard(store);
   const p = (board.projects as unknown as Project[]).find((x) => x.id === id);
   // A `deletedAt` tombstone reads as GONE on every read route, not just the
@@ -488,7 +633,7 @@ async function getProject(store: Store, id: string): Promise<Response> {
   const activity = board.activity as unknown as Activity[];
   const now = new Date().toISOString();
   const loads = coordinatorLoads(board.projects as unknown as Project[], labels);
-  return jsonResponse(200, projectPayload(p, board, records, labels, activity, loads, now), undefined);
+  return jsonResponse(200, projectPayload(p, board, records, labels, activity, indexBoard(board, bots), loads, now), undefined);
 }
 
 // How many projects one batch read may ask for (SOW Bot's real figure is 61).
@@ -506,7 +651,7 @@ const MAX_BATCH_IDS = 100;
  * one call. Reach for this only when the per-project extras (updates,
  * activity, install feedback, redesign history) are actually needed.
  */
-async function getProjects(store: Store, url: URL): Promise<Response> {
+async function getProjects(store: Store, url: URL, bots: BotNames): Promise<Response> {
   const raw = url.searchParams.get('ids');
   if (!raw || !raw.trim()) return err(400, 'ids required — a comma-separated list of project ids');
   // De-duped, because asking for the same id twice should not bill twice or
@@ -524,6 +669,7 @@ async function getProjects(store: Store, url: URL): Promise<Response> {
   const projects = board.projects as unknown as Project[];
   const now = new Date().toISOString();
   const loads = coordinatorLoads(projects, labels);
+  const index = indexBoard(board, bots);
 
   const byId = new Map(projects.map((p) => [p.id, p]));
   const found: ReturnType<typeof projectPayload>[] = [];
@@ -538,7 +684,7 @@ async function getProjects(store: Store, url: URL): Promise<Response> {
       notFound.push(id);
       continue;
     }
-    found.push(projectPayload(p, board, records, labels, activity, loads, now));
+    found.push(projectPayload(p, board, records, labels, activity, index, loads, now));
   }
   // An unknown id is reported, never a 404 for the whole call — one dead id
   // out of 61 must not cost the other 60.
@@ -563,6 +709,8 @@ async function getChanges(store: Store, url: URL): Promise<Response> {
   const projectId = url.searchParams.get('projectId');
   const batchId = url.searchParams.get('batchId');
   const since = url.searchParams.get('since');
+  // `runId` (item 7): every entry written under one `X-Bot-Run-Id`. Exact match.
+  const runId = url.searchParams.get('runId');
   // `actor` and `action` added 2026-12-01 (SOW Bot): without them, finding
   // "every project I created since the run started" meant pulling the whole
   // capped 5,000-entry log and filtering client-side. `action` takes a
@@ -576,6 +724,7 @@ async function getChanges(store: Store, url: URL): Promise<Response> {
     .filter((a) => (projectId ? a.projectId === projectId : true))
     .filter((a) => (batchId ? a.batchId === batchId : true))
     .filter((a) => (since ? a.at >= since : true))
+    .filter((a) => (runId ? a.runId === runId : true))
     // Case-insensitive exact match, same rule as `?status=`/`?coordinator=`
     // on GET /board — actors are display names ("SOW Bot - Aboud"), which
     // nobody wants to case-match by hand.
@@ -586,7 +735,7 @@ async function getChanges(store: Store, url: URL): Promise<Response> {
 
 // ---- POST /projects ---------------------------------------------------------
 
-async function createProject(store: Store, req: Request, who: BotIdentity, roster: RosterUser[]): Promise<Response> {
+async function createProject(store: Store, req: Request, who: BotIdentity, roster: RosterUser[], bots: BotNames): Promise<Response> {
   const body = (await readJsonBody(req)) as Record<string, unknown> | null | 'too-large';
   if (body === 'too-large') return err(413, 'payload too large');
   if (!body || typeof body.name !== 'string' || !body.name.trim()) return err(400, 'name required');
@@ -610,25 +759,81 @@ async function createProject(store: Store, req: Request, who: BotIdentity, roste
   }
   const dryRun = body.dryRun === true;
 
-  const idemKey = req.headers.get('idempotency-key');
   // A dry run neither consumes nor records an Idempotency-Key — it did not
   // write, so the key must still be spendable on the real call afterwards.
-  const prior = dryRun ? null : await idempotentBatch(store, idemKey);
-  if (prior) return jsonResponse(200, { idempotent: true, batchId: prior }, undefined);
+  const idem = dryRun ? null : idemRequest(req, body);
+  const prior = await idempotencyLookup(store, idem);
+  if (prior.kind === 'reused') return idempotencyKeyReused();
+  if (prior.kind === 'replay') return jsonResponse(200, { idempotent: true, batchId: prior.entry.batchId }, undefined);
 
   const board = await readBoard(store);
   const labels = board.labels as unknown as Label[];
   const projects = board.projects as unknown as Project[];
   const name = body.name.trim().replace(/\s+/g, ' ');
 
+  // Keyed create: the row's id is derived from the key (see idemId), so a
+  // racing copy of this same request lands on the same row. If that row is
+  // already on the board, the key WAS spent — its entry just has not been
+  // recorded yet (the race), or recording it failed — so this is a replay.
+  const idemDay = new Date().toISOString().slice(0, 10);
+  if (idem) {
+    const madeId = idemId(idem, 'project', idemDay);
+    if (projects.some((p) => p.id === madeId)) {
+      return jsonResponse(200, { idempotent: true, batchId: idemId(idem, 'batch', idemDay) }, undefined);
+    }
+  }
+
+  // sourceUrl (validated 2026-12-09) — https:// only, the same rule a timeline
+  // event's url follows, because the board renders it as a link. Until now
+  // this route stored whatever string it was sent. Validated BEFORE the
+  // duplicate check, which reads it.
+  let sourceUrl = '';
+  if (body.sourceUrl !== undefined) {
+    const parsed = parseSourceUrl(body.sourceUrl);
+    if (!parsed.ok) return err(400, parsed.error);
+    sourceUrl = parsed.url;
+  }
+
+  // sfAddress (item 8) — the address as Salesforce has it. Bot-owned; never
+  // touches the Compose record's own address.
+  let sfAddress = '';
+  if (body.sfAddress !== undefined) {
+    const parsed = parseSfAddress(body.sfAddress);
+    if (!parsed.ok) return err(400, parsed.error);
+    sfAddress = parsed.address;
+  }
+
   if (body.force !== true) {
-    const dups = findSimilar(projects, name);
-    if (dups.length) return jsonResponse(409, { error: 'possible duplicate', code: 'conflict', duplicates: dups }, undefined);
+    // The site address is on the Compose record, not the board row — read only
+    // if there is something to report, so a clean create costs no extra read.
+    let dups = findSimilar(projects, name, undefined, { sourceUrl });
+    if (dups.length) {
+      const records = ((await store.get('records', { type: 'json' })) as Parameters<typeof linkFromRecords>[0] | null) ?? [];
+      dups = dups.map((d) => ({ ...d, address: linkFromRecords(records, d.id).address }));
+      // `certain` = at least one live row came from the very same source link:
+      // not a fuzzy guess, the same message parsed twice. `code` stays
+      // `conflict` either way; `matchedOn` on each entry says which kind it is.
+      const certain = dups.some((d) => d.matchedOn === 'sourceUrl');
+      return jsonResponse(
+        409,
+        { error: certain ? 'duplicate — a project with this sourceUrl already exists' : 'possible duplicate', code: 'conflict', certain, duplicates: dups },
+        undefined,
+      );
+    }
   }
 
   // coordinator: null means "skip auto-assign" (unassigned); a string sets it;
   // absent also means unassigned (the API never guesses, unlike the browser).
-  const coordinator = typeof body.coordinator === 'string' ? body.coordinator : '';
+  // ROSTER-VALIDATED since 2026-12-09 (Aboud): a name nobody live answers to
+  // is a 400, and the roster's own spelling is what gets stored.
+  let coordinator = '';
+  if (typeof body.coordinator === 'string') {
+    const resolved = resolveRosterName(roster, body.coordinator);
+    if (resolved === null) return err(400, unknownRosterName('coordinator', body.coordinator, roster));
+    coordinator = resolved;
+  } else if (body.coordinator !== undefined && body.coordinator !== null) {
+    return err(400, 'coordinator must be a string (a roster display name), or null to leave it unassigned');
+  }
 
   // svtPartner (Aboud 2026-12-07) — the SVT member paired on a pre-design row.
   // Same shape as `coordinator` (a roster display name, '' = nobody) but
@@ -705,9 +910,9 @@ async function createProject(store: Store, req: Request, who: BotIdentity, roste
   }
 
   const now = new Date().toISOString();
-  const batchId = uuid();
+  const batchId = idem ? idemId(idem, 'batch', idemDay) : uuid();
   const project: Project = {
-    id: uuid(),
+    id: idem ? idemId(idem, 'project', idemDay) : uuid(),
     name,
     coordinator,
     statusId,
@@ -723,7 +928,8 @@ async function createProject(store: Store, req: Request, who: BotIdentity, roste
     // serialize as `svtPartner: ''` and `flagReasons: []`.
     ...(svtPartner ? { svtPartner } : {}),
     ...(flagReasons.length ? { flagReasons } : {}),
-    ...(typeof body.sourceUrl === 'string' ? { sourceUrl: body.sourceUrl } : {}),
+    ...(sourceUrl ? { sourceUrl } : {}),
+    ...(sfAddress ? { sfAddress } : {}),
     ...(typeof body.requestedBy === 'string' ? { requestedBy: body.requestedBy } : {}),
     // Only when at least one section survived the trim — an all-blank
     // `sfNotes` must not leave an `sfNotesAt` stamp claiming notes were
@@ -739,13 +945,14 @@ async function createProject(store: Store, req: Request, who: BotIdentity, roste
   // creation is one event ("the bot added this row"), not a diff of every
   // field it was born with, and `botRemovable` reads this entry's shape.
   const activity: Activity = {
-    id: uuid(),
+    id: idem ? idemId(idem, 'activity', idemDay) : uuid(),
     projectId: project.id,
     actor: who.displayName,
     action: 'create',
     changes: { name: { old: '—', new: name } },
     batchId,
     source: 'api',
+    ...runTag(who),
     at: now,
   };
 
@@ -764,7 +971,7 @@ async function createProject(store: Store, req: Request, who: BotIdentity, roste
     const dryRow = serializeRow(
       project,
       labels,
-      [activity],
+      buildActivityIndex([activity], [], bots),
       { installDate: null, address: null },
       now,
       dryLoads.get((project.coordinator ?? '').trim()),
@@ -778,9 +985,9 @@ async function createProject(store: Store, req: Request, who: BotIdentity, roste
 
   const merged = await applyToBoard(store, { projects: [project as never], activity: [activity as never] });
   if (!merged) return err(503, 'conflict, retry');
-  await recordIdempotency(store, idemKey, batchId, Date.parse(now));
+  await recordIdempotency(store, idem, { batchId }, Date.parse(now));
   const loads = coordinatorLoads(merged.projects as unknown as Project[], labels);
-  const row = serializeRow(project, labels, [activity], { installDate: null, address: null }, now, loads.get((project.coordinator ?? '').trim()));
+  const row = serializeRow(project, labels, buildActivityIndex([activity], [], bots), { installDate: null, address: null }, now, loads.get((project.coordinator ?? '').trim()));
   await sendWebhook(store, 'project.created', row);
   console.log(JSON.stringify({ at: now, endpoint: 'bot', op: 'create', by: who.username, batchId: batchId.slice(0, 8) }));
   // `sfNotesFilled` only when `sfNotes` was in the body — absent means "you
@@ -791,7 +998,7 @@ async function createProject(store: Store, req: Request, who: BotIdentity, roste
 
 // ---- PATCH /projects/:id ----------------------------------------------------
 
-async function patchProject(store: Store, req: Request, id: string, who: BotIdentity, roster: RosterUser[]): Promise<Response> {
+async function patchProject(store: Store, req: Request, id: string, who: BotIdentity, roster: RosterUser[], bots: BotNames): Promise<Response> {
   const body = (await readJsonBody(req)) as Record<string, unknown> | null | 'too-large';
   if (body === 'too-large') return err(413, 'payload too large');
   if (!body) return err(400, 'bad payload');
@@ -813,16 +1020,22 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
   }
   const dryRun = body.dryRun === true;
 
-  const idemKey = req.headers.get('idempotency-key');
   // A dry run neither consumes nor records an Idempotency-Key — it did not
   // write, so the key must still be spendable on the real call afterwards.
-  const prior = dryRun ? null : await idempotentBatch(store, idemKey);
-  if (prior) return jsonResponse(200, { idempotent: true, batchId: prior }, undefined);
+  const idem = dryRun ? null : idemRequest(req, body);
+  const prior = await idempotencyLookup(store, idem);
+  if (prior.kind === 'reused') return idempotencyKeyReused();
+  if (prior.kind === 'replay') return jsonResponse(200, { idempotent: true, batchId: prior.entry.batchId }, undefined);
 
   const board = await readBoard(store);
   const labels = board.labels as unknown as Label[];
-  const before = (board.projects as unknown as Project[]).find((p) => p.id === id);
-  if (!before) return err(404, 'no such project');
+  const found = (board.projects as unknown as Project[]).find((p) => p.id === id);
+  // Row-state lock, on the row as it is NOW (so a PATCH that moves a card INTO
+  // Done is allowed; the next one is not). Before any body validation, and for
+  // a dryRun too: "this row is closed" is the answer whatever the body says.
+  const lock = rowWriteGuard(found, labels, 'field');
+  if (!lock.ok) return rowRefusal(lock);
+  const before = found as Project;
 
   const patch: Record<string, unknown> = {};
   if (typeof body.status === 'string') {
@@ -862,16 +1075,25 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
     if (!r) return err(400, `unknown phase "${body.phase}"`);
     patch.phaseId = r;
   }
-  // No clearing — SOW Bot's own spec. Unlike `designedDate`, where `null` is a
-  // legitimate "this isn't designed yet", a row is on Design or on Schedule;
-  // "no phase" is only ever the state of a row nobody has placed. Un-placing
-  // one would drop it out of the board's phase views with nothing to show the
-  // team why, so this is a loud 400 rather than a silently ignored key.
-  if (body.phase === null) {
-    return err(400, 'phase cannot be null — send "Design" or "Schedule"; a phase cannot be cleared through this API');
+  // `phase: null` CLEARS the phase (Aboud 2026-12-09, reversing the 2026-12-04
+  // "no clearing" rule): the row goes back to "nobody has placed this yet".
+  // Logged and revertable like any other field, and the row lock above applies.
+  if (body.phase === null) patch.phaseId = null;
+  else if (body.phase !== undefined && typeof body.phase !== 'string') {
+    return err(400, 'phase must be "Design", "Schedule", or null to clear it');
   }
-  if (typeof body.coordinator === 'string') patch.coordinator = body.coordinator;
-  if (body.coordinator === null) patch.coordinator = '';
+  // coordinator — ROSTER-VALIDATED since 2026-12-09 (Aboud), same rule as
+  // svtPartner below: a live display name (any casing, stored in the roster's
+  // spelling), `null`/`''` to unassign, anything else a 400.
+  if (typeof body.coordinator === 'string') {
+    const resolved = resolveRosterName(roster, body.coordinator);
+    if (resolved === null) return err(400, unknownRosterName('coordinator', body.coordinator, roster));
+    patch.coordinator = resolved;
+  } else if (body.coordinator === null) {
+    patch.coordinator = '';
+  } else if (body.coordinator !== undefined) {
+    return err(400, 'coordinator must be a string (a roster display name), or null to unassign');
+  }
   /**
    * svtPartner (Aboud 2026-12-07) — pair or unpair the SVT member on a
    * pre-design row. `coordinator`'s clearing convention exactly: `null` (and
@@ -909,6 +1131,27 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
     const parsed = parseFlagReasons(body.flagReasons);
     if (!parsed.ok) return err(400, parsed.error);
     patch.flagReasons = parsed.reasons;
+  }
+  /**
+   * sourceUrl (2026-12-09) — settable after the fact, so a row created by hand
+   * or before the bot knew its source can be linked (and then recognised by
+   * the create route's duplicate check). https:// only; `null` or `''` clears
+   * it by DROPPING the key, exactly as the board's own panel input does.
+   * Logged in `changes` and reversible like any other field. No columnPerms
+   * entry: it is a panel field, not a board column, so nothing can restrict it.
+   */
+  if (body.sourceUrl !== undefined) {
+    const parsed = parseSourceUrl(body.sourceUrl);
+    if (!parsed.ok) return err(400, parsed.error);
+    patch.sourceUrl = parsed.url || undefined;
+  }
+  // sfAddress (item 8) — same clearing convention as sourceUrl: `null`/`''`
+  // drops the key. Logged, reversible, and (like sourceUrl) not a board
+  // column, so no columnPerms rule can name it.
+  if (body.sfAddress !== undefined) {
+    const parsed = parseSfAddress(body.sfAddress);
+    if (!parsed.ok) return err(400, parsed.error);
+    patch.sfAddress = parsed.address || undefined;
   }
   if (typeof body.stars === 'number') {
     if (body.stars < 1 || body.stars > 5) return err(400, 'stars must be 1–5');
@@ -1001,6 +1244,19 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
     patch.preDesignStatusId = defaultPredesignId(labels);
   }
 
+  // Leaving the waiting statuses clears the wait (mirror of
+  // src/lib/updates.withWaitingCleared, 2026-12-09): a status that does not
+  // require a reason has nothing to be waiting on. Logged as `waitingOn` in
+  // the same `update` entry; `waitingSince` rides along unlogged.
+  if (
+    'statusId' in patch &&
+    (before.waitingOn || before.waitingSince) &&
+    !labelRequiresReason(labels.find((l) => l.id === patch.statusId))
+  ) {
+    patch.waitingOn = undefined;
+    patch.waitingSince = undefined;
+  }
+
   const now = new Date().toISOString();
   const batchId = uuid();
   const changes = changesFor(before, patch, labels);
@@ -1055,7 +1311,7 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
     ...redesignExtra,
     ...sfNotesExtra,
   };
-  const activity: Activity = { id: uuid(), projectId: id, actor: who.displayName, action: 'update', changes, batchId, source: 'api', at: now };
+  const activity: Activity = { id: uuid(), projectId: id, actor: who.displayName, action: 'update', changes, batchId, source: 'api', ...runTag(who), at: now };
 
   const records = ((await store.get('records', { type: 'json' })) as Parameters<typeof linkFromRecords>[0] | null) ?? [];
   const loads = coordinatorLoads(board.projects as unknown as Project[], labels);
@@ -1072,7 +1328,7 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
     const dryRow = serializeRow(
       after,
       labels,
-      board.activity as unknown as Activity[],
+      indexBoard(board, bots),
       linkFromRecords(records, id),
       now,
       loads.get((after.coordinator ?? '').trim()),
@@ -1084,7 +1340,7 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
     const noopRow = serializeRow(
       before,
       labels,
-      board.activity as unknown as Activity[],
+      indexBoard(board, bots),
       linkFromRecords(records, id),
       now,
       loads.get((before.coordinator ?? '').trim()),
@@ -1094,12 +1350,12 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
 
   const merged = await applyToBoard(store, { projects: [after as never], activity: [activity as never] });
   if (!merged) return err(503, 'conflict, retry');
-  await recordIdempotency(store, idemKey, batchId, Date.parse(now));
+  await recordIdempotency(store, idem, { batchId }, Date.parse(now));
   // Recomputed from the MERGED board — this row's own write can change a
   // coordinator's load, which the pre-write `loads` above (used by the dryRun
   // and noop paths, where nothing was written) cannot see.
   const mergedLoads = coordinatorLoads(merged.projects as unknown as Project[], labels);
-  const row = serializeRow(after, labels, merged.activity as unknown as Activity[], linkFromRecords(records, id), now, mergedLoads.get((after.coordinator ?? '').trim()));
+  const row = serializeRow(after, labels, indexBoard(merged, bots), linkFromRecords(records, id), now, mergedLoads.get((after.coordinator ?? '').trim()));
   // Light, consistent shape — SAME as board.mts's human-edit path (SOW Bot,
   // 2026-11-30): {id, name, status} only, not the full row. SOW Bot fetches
   // full project details itself via GET /projects/:id if it decides to act;
@@ -1137,17 +1393,28 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
 // may not retract a row the team has started working on, so anything it did
 // not create through this API, or that anyone else has touched since, is 403.
 async function removeProject(store: Store, req: Request, id: string, who: BotIdentity): Promise<Response> {
-  const idemKey = req.headers.get('idempotency-key');
-  const prior = await idempotentBatch(store, idemKey);
-  if (prior) return jsonResponse(200, { idempotent: true, batchId: prior }, undefined);
+  // DELETE carries no body, so the key is scoped to the method + path alone.
+  const idem = idemRequest(req, null);
+  const prior = await idempotencyLookup(store, idem);
+  if (prior.kind === 'reused') return idempotencyKeyReused();
+  if (prior.kind === 'replay') return jsonResponse(200, { idempotent: true, batchId: prior.entry.batchId }, undefined);
 
   const board = await readBoard(store);
   const labels = board.labels as unknown as Label[];
-  const before = (board.projects as unknown as Project[]).find((p) => p.id === id);
+  const found = (board.projects as unknown as Project[]).find((p) => p.id === id);
   // A `deletedAt` tombstone reads as gone everywhere else in this app (and in
   // editUpdate above, for a deleted update) — so it reads as gone here too,
   // rather than as "already archived, nothing to do".
-  if (!before || before.deletedAt) return err(404, 'no such project');
+  //
+  // Archived or Done → 409 `row_locked` (2026-12-09), checked BEFORE the
+  // ownership rule below. That replaces the old "already archived by this bot
+  // → 200 noop": a retry WITH the same Idempotency-Key is still answered from
+  // the key above; a bare retry now gets 409 with `rowState: "archived"`,
+  // which says the same thing ("it is already filed away") without making an
+  // archived row writable through any route.
+  const lock = rowWriteGuard(found, labels, 'field');
+  if (!lock.ok) return rowRefusal(lock);
+  const before = found as Project;
 
   const verdict = botRemovable(
     before,
@@ -1162,14 +1429,6 @@ async function removeProject(store: Store, req: Request, id: string, who: BotIde
     return jsonResponse(403, { error: `cannot remove this project: ${verdict.detail}`, code: 'forbidden', reason: verdict.reason }, undefined);
   }
 
-  // Already archived by this same bot — retry-safe without an
-  // Idempotency-Key, same noop convention as PATCH /projects/:id. (A human
-  // RESTORING it in the meantime does not land here: that logs a `restore`
-  // by someone else, which botRemovable refuses above.)
-  if (before.archivedAt) {
-    return jsonResponse(200, { project: { id: before.id, name: before.name }, archived: true, archivedAt: before.archivedAt, noop: true }, undefined);
-  }
-
   const now = new Date().toISOString();
   const batchId = uuid();
   const after: Project = { ...before, archivedAt: now, updatedAt: now, updatedBy: who.displayName };
@@ -1178,11 +1437,11 @@ async function removeProject(store: Store, req: Request, id: string, who: BotIde
   // skips archivedAt/deletedAt: "logged as their own actions"). So
   // reverseFromActivity, which only understands a `changes` diff, cannot
   // reverse it — revertBatch handles the lifecycle actions explicitly instead.
-  const activity: Activity = { id: uuid(), projectId: id, actor: who.displayName, action: 'archive', batchId, source: 'api', at: now };
+  const activity: Activity = { id: uuid(), projectId: id, actor: who.displayName, action: 'archive', batchId, source: 'api', ...runTag(who), at: now };
 
   const merged = await applyToBoard(store, { projects: [after as never], activity: [activity as never] });
   if (!merged) return err(503, 'conflict, retry');
-  await recordIdempotency(store, idemKey, batchId, Date.parse(now));
+  await recordIdempotency(store, idem, { batchId }, Date.parse(now));
   // Only ever after the write landed — a 403, a 404 or the noop path above
   // must not tell SOW Bot a row went away when it did not.
   await sendWebhook(store, 'project.archived', archivedPayload(after, labels, who.displayName, now));
@@ -1223,18 +1482,142 @@ async function addUpdate(store: Store, req: Request, id: string, who: BotIdentit
     if (!parsed.ok) return err(400, parsed.error);
     events = parsed.events;
   }
-  // There is nothing to append to on a note that does not exist yet — a loud
-  // 400 rather than a silently dropped key, which would read as "my events
-  // were stored".
+  /**
+   * `upsert: true` (2026-12-09) — "my note on this project", not "another
+   * note". If the token's own user already has a live note here, that note is
+   * edited in place; only if there is none is one created. This is what stops
+   * a daily bot run from stacking a new card on a project every morning (or
+   * two cards, when it lost track of the id it wrote yesterday).
+   *
+   * `dryRun: true` — new on this route with the same meaning as everywhere
+   * else: full validation and the note as it WOULD be, nothing written, no
+   * Idempotency-Key consumed.
+   */
+  if (body.upsert !== undefined && typeof body.upsert !== 'boolean') return err(400, 'upsert must be a boolean');
+  if (body.dryRun !== undefined && typeof body.dryRun !== 'boolean') return err(400, 'dryRun must be a boolean');
+  const upsert = body.upsert === true;
+  const dryRun = body.dryRun === true;
+
+  // `appendEvents` only means something when there may be a note to append
+  // to, i.e. in upsert mode. On a plain create it stays a loud 400 rather than
+  // a silently dropped key, which would read as "my events were stored".
+  let appendIncoming: SowBotEvent[] | null = null;
   if (body.appendEvents !== undefined) {
-    return err(400, 'appendEvents is for PATCH only — on create, send the events list as "events"');
+    if (!upsert) {
+      return err(400, 'appendEvents is for PATCH (or POST with upsert: true) — on a plain create, send the events list as "events"');
+    }
+    if (body.events !== undefined) {
+      return err(400, 'send either events (a full replace) or appendEvents (an append), never both');
+    }
+    const parsed = parseSowBotEvents(body.appendEvents, 'appendEvents');
+    if (!parsed.ok) return err(400, parsed.error);
+    appendIncoming = parsed.events;
   }
 
+  if (body.answers !== undefined && !upsert) {
+    return err(400, 'answers is for PATCH or POST with upsert: true — an answer goes in your one note');
+  }
+
+  // Idempotency-Key (honoured here from 2026-12-09 — it used to be ignored, so
+  // a retried post after a timeout left two copies of the same note). A replay
+  // answers `200 {idempotent: true, update}` with the note the FIRST call
+  // created, and is checked before the row lock: a retry of a post that did
+  // land must say so even if the project was archived in between.
+  const idem = dryRun ? null : idemRequest(req, body);
+  const prior = await idempotencyLookup(store, idem, { notes: true });
+  if (prior.kind === 'reused') return idempotencyKeyReused();
+
   const board = await readBoard(store);
-  if (!(board.projects as unknown as Project[]).some((p) => p.id === id)) return err(404, 'no such project');
+  const idemDay = new Date().toISOString().slice(0, 10);
+  // The note's id is derived from the key (see idemId): finding it on the
+  // board means a racing copy of this request already wrote it.
+  const replayId = prior.kind === 'replay' ? prior.entry.updateId : idem ? idemId(idem, 'update', idemDay) : undefined;
+  if (replayId) {
+    const original = ((board.updates ?? []) as unknown as ApiUpdate[]).find((u) => u.id === replayId);
+    if (original || prior.kind === 'replay') {
+      return jsonResponse(200, { idempotent: true, update: original ?? null }, undefined);
+    }
+  }
+
+  // Notes stay OPEN on a Done row and are refused on an archived one; a
+  // permanently-deleted row is a 404 (it used to accept notes nobody could see).
+  const lock = rowWriteGuard(
+    (board.projects as unknown as Project[]).find((p) => p.id === id),
+    board.labels as unknown as Label[],
+    'note',
+  );
+  if (!lock.ok) return rowRefusal(lock);
   const now = new Date().toISOString();
+  const answers = await planAnswers(store, board, id, body.answers, who, now);
+  if ('error' in answers) return err(answers.status ?? 400, answers.error);
+  const answerReport = body.answers === undefined ? {} : { answeredIds: answers.answeredIds, skippedAnswers: answers.skippedAnswers };
+
+  // --- upsert: edit my existing note instead of adding another ---------------
+  if (upsert) {
+    // "Mine" = live notes this token's user wrote on this project, newest
+    // first. Deleted notes do not count (a deleted note is gone; the next
+    // upsert starts a fresh one), and neither does anybody else's.
+    const mine = ((board.updates ?? []) as unknown as ApiUpdate[])
+      // Replies are not "my note": editing one would leave the real note stale.
+      .filter((u) => u.projectId === id && !u.deleted && !u.parentId && u.by === who.displayName && (u.kind ?? 'note') === 'note')
+      .sort((a, b) => b.at.localeCompare(a.at));
+    if (mine.length) {
+      const before = mine[0];
+      // More than one already? Nothing is deleted or merged — the NEWEST is the
+      // one kept current, and the rest are reported so the caller (or a human)
+      // can decide what to do with them.
+      const duplicatesReport = mine.length > 1 ? { duplicatesFound: mine.slice(1).map((u) => u.id) } : {};
+
+      // Same per-field rules as PATCH: text replaced; headline and events only
+      // when sent (an upsert that omits them leaves them alone).
+      const after: ApiUpdate = { ...before, text: body.text.trim(), editedAt: now, editedBy: who.displayName, updatedAt: now };
+      if (headline) after.headline = headline;
+      let appendReport: { appendedIds: string[]; skippedIds: string[] } | Record<string, never> = {};
+      if (body.events !== undefined) {
+        if (events.length) after.events = events;
+        else delete after.events;
+      } else if (appendIncoming) {
+        const appended = appendSowBotEvents(before.events, appendIncoming);
+        if (!appended.ok) return err(400, appended.error);
+        if (appended.events.length) after.events = appended.events;
+        appendReport = { appendedIds: appended.appendedIds, skippedIds: appended.skippedIds };
+      }
+
+      const unchanged =
+        after.text === before.text &&
+        (after.headline ?? null) === (before.headline ?? null) &&
+        sameSowBotEvents(after.events, before.events);
+      if (dryRun) {
+        return jsonResponse(
+          200,
+          { dryRun: true, result: unchanged ? 'unchanged' : 'updated', created: false, update: unchanged ? before : after, ...appendReport, ...duplicatesReport, ...answerReport },
+          undefined,
+        );
+      }
+      if (unchanged) {
+        // The note needs no edit, but an answer may still need recording.
+        if (answers.entries.length) {
+          const logged = await applyToBoard(store, { activity: answers.entries as never[] });
+          if (!logged) return err(503, 'conflict, retry');
+        }
+        // Recorded too: a retry with the same key must get the same answer.
+        await recordIdempotency(store, idem, { updateId: before.id }, Date.parse(now));
+        return jsonResponse(200, { result: 'unchanged', created: false, noop: !answers.entries.length, update: before, ...appendReport, ...duplicatesReport, ...answerReport }, undefined);
+      }
+      const editActivity: Activity = { id: uuid(), projectId: id, actor: who.displayName, action: 'update-edit', batchId: uuid(), source: 'api', ...runTag(who), at: now };
+      const mergedEdit = await applyToBoard(store, { updates: [after as never], activity: [editActivity, ...answers.entries] as never[] });
+      if (!mergedEdit) return err(503, 'conflict, retry');
+      await recordIdempotency(store, idem, { updateId: after.id }, Date.parse(now));
+      console.log(JSON.stringify({ at: now, endpoint: 'bot', op: 'update-upsert', id: id.slice(0, 8), by: who.username }));
+      return jsonResponse(200, { result: 'updated', created: false, update: after, ...appendReport, ...duplicatesReport, ...answerReport }, undefined);
+    }
+    // No note of mine yet → fall through and create one. `appendEvents` on a
+    // note that does not exist is simply its first events.
+    if (appendIncoming) events = appendIncoming;
+  }
+
   const update = {
-    id: uuid(),
+    id: idem ? idemId(idem, 'update', idemDay) : uuid(),
     projectId: id,
     text: body.text.trim(),
     by: who.displayName,
@@ -1246,11 +1629,127 @@ async function addUpdate(store: Store, req: Request, id: string, who: BotIdentit
     ...(headline ? { headline } : {}),
     ...(events.length ? { events } : {}),
   };
-  const activity: Activity = { id: uuid(), projectId: id, actor: who.displayName, action: 'update-post', batchId: uuid(), source: 'api', at: now };
-  const merged = await applyToBoard(store, { updates: [update as never], activity: [activity as never] });
+  // `result`/`created` only in upsert mode, so a plain post answers exactly
+  // the body it always has.
+  const upsertReport = upsert ? { result: 'created', created: true } : {};
+  if (dryRun) return jsonResponse(200, { dryRun: true, ...upsertReport, ...answerReport, update }, undefined);
+  const activity: Activity = {
+    id: idem ? idemId(idem, 'activity', idemDay) : uuid(),
+    projectId: id,
+    actor: who.displayName,
+    action: 'update-post',
+    batchId: idem ? idemId(idem, 'batch', idemDay) : uuid(),
+    source: 'api',
+    ...runTag(who),
+    at: now,
+  };
+  const merged = await applyToBoard(store, { updates: [update as never], activity: [activity, ...answers.entries] as never[] });
   if (!merged) return err(503, 'conflict, retry');
+  await recordIdempotency(store, idem, { updateId: update.id }, Date.parse(now));
   console.log(JSON.stringify({ at: now, endpoint: 'bot', op: 'update', id: id.slice(0, 8), by: who.username }));
-  return jsonResponse(201, { update }, undefined);
+  return jsonResponse(201, { ...upsertReport, ...answerReport, update }, undefined);
+}
+
+// ---- @bot mentions (item 10) -------------------------------------------------
+
+const ANSWERS_MAX = 20;
+
+/**
+ * The bot this token speaks for — the registry entry whose account owns the
+ * token. A token whose user is no bot has no queue and answers nothing.
+ */
+async function callerBot(store: Store, who: BotIdentity) {
+  const bots = await loadBots(store);
+  return { bots, bot: botOfUser(who.username, bots) };
+}
+
+const NOT_A_BOT = 'this token is not linked to a bot — only a registered bot has an @mention queue';
+
+/** `answers: [updateId]` on a note write: which of MY requests this note answers. */
+async function planAnswers(
+  store: Store,
+  board: BoardBlob,
+  projectId: string,
+  raw: unknown,
+  who: BotIdentity,
+  now: string,
+): Promise<{ error: string; status?: number } | { entries: Activity[]; answeredIds: string[]; skippedAnswers: string[] }> {
+  const none = { entries: [], answeredIds: [], skippedAnswers: [] };
+  if (raw === undefined) return none;
+  if (!Array.isArray(raw) || raw.length > ANSWERS_MAX || raw.some((x) => typeof x !== 'string' || !x)) {
+    return { error: `answers must be a list of at most ${ANSWERS_MAX} update ids` };
+  }
+  const { bots, bot } = await callerBot(store, who);
+  if (!bot) return { error: NOT_A_BOT, status: 403 };
+  const all = currentRequests(await loadRequests(store), board, bots);
+  const mine = new Map(all.filter((r) => r.bot === bot.handle).map((r) => [r.updateId, r]));
+  const entries: Activity[] = [];
+  const answeredIds: string[] = [];
+  const skippedAnswers: string[] = [];
+  for (const updateId of new Set(raw as string[])) {
+    const request = mine.get(updateId);
+    if (!request && all.some((r) => r.updateId === updateId && r.projectId === projectId)) {
+      return { error: `answers: ${updateId} is addressed to another bot, not @${bot.handle}`, status: 403 };
+    }
+    if (!request || request.projectId !== projectId) return { error: `answers: ${updateId} is not an @${bot.handle} request on this project` };
+    // Already answered, or withdrawn by its author: nothing to record.
+    if (request.status !== 'open') {
+      skippedAnswers.push(updateId);
+      continue;
+    }
+    answeredIds.push(updateId);
+    entries.push(answerEntry(projectId, updateId, who, bot.handle, now));
+  }
+  return { entries, answeredIds, skippedAnswers };
+}
+
+function answerEntry(projectId: string, updateId: string, who: BotIdentity, handle: string, now: string): Activity {
+  return { id: uuid(), projectId, updateId, bot: handle, actor: who.displayName, action: 'bot-answered', batchId: uuid(), source: 'api', ...runTag(who), at: now };
+}
+
+async function getMentions(store: Store, url: URL, who: BotIdentity): Promise<Response> {
+  const status = url.searchParams.get('status') ?? 'open';
+  if (!['open', 'answered', 'all'].includes(status)) return err(400, 'status must be open, answered or all');
+  const since = url.searchParams.get('since');
+  const { bots, bot } = await callerBot(store, who);
+  if (!bot) return err(403, NOT_A_BOT);
+  const board = await readBoard(store);
+  const names = new Map((board.projects as unknown as Project[]).filter((p) => !p.deletedAt).map((p) => [p.id, p.name]));
+  const texts = new Map(((board.updates ?? []) as unknown as ApiUpdate[]).map((u) => [u.id, u]));
+  // Only MY queue: a request addressed to another bot is not visible here.
+  const mentions = currentRequests(await loadRequests(store), board, bots)
+    .filter((r) => r.bot === bot.handle)
+    .filter((r) => (status === 'all' ? true : r.status === status))
+    .filter((r) => (since ? r.at >= since : true))
+    .filter((r) => names.has(r.projectId))
+    .map((r) => {
+      const u = texts.get(r.updateId);
+      return { ...r, projectName: names.get(r.projectId), text: u && !u.deleted ? u.text : null };
+    });
+  return jsonResponse(200, { mentions }, undefined);
+}
+
+async function answerMention(store: Store, req: Request, updateId: string, who: BotIdentity): Promise<Response> {
+  const body = (await readJsonBody(req)) as Record<string, unknown> | null | 'too-large';
+  if (body === 'too-large') return err(413, 'payload too large');
+  if (body?.dryRun !== undefined && typeof body.dryRun !== 'boolean') return err(400, 'dryRun must be a boolean');
+  const { bots, bot } = await callerBot(store, who);
+  if (!bot) return err(403, NOT_A_BOT);
+  const board = await readBoard(store);
+  const all = currentRequests(await loadRequests(store), board, bots).filter((r) => r.updateId === updateId);
+  const request = all.find((r) => r.bot === bot.handle);
+  if (!request && all.length) return err(403, `that request is addressed to another bot, not @${bot.handle}`);
+  const project = (board.projects as unknown as Project[]).find((p) => p.id === request?.projectId);
+  if (!request || !project || project.deletedAt) return err(404, `no such @${bot.handle} request`);
+  if (request.status === 'answered') return jsonResponse(200, { result: 'already_answered', mention: request }, undefined);
+  if (request.status === 'withdrawn') return err(409, 'that request was withdrawn by its author');
+  const now = new Date().toISOString();
+  const mention = { ...request, status: 'answered', answeredAt: now, answeredBy: who.displayName };
+  if (body?.dryRun === true) return jsonResponse(200, { dryRun: true, result: 'answered', mention }, undefined);
+  // No row lock: this writes a log entry only, so an archived card can be answered.
+  const merged = await applyToBoard(store, { activity: [answerEntry(request.projectId, updateId, who, bot.handle, now) as never] });
+  if (!merged) return err(503, 'conflict, retry');
+  return jsonResponse(200, { result: 'answered', mention }, undefined);
 }
 
 // ---- PATCH /projects/:id/updates/:updateId -----------------------------------
@@ -1266,6 +1765,7 @@ interface ApiUpdate {
   editedAt?: string;
   editedBy?: string;
   deleted?: { at: string; by: string };
+  parentId?: string;
   /** The red line at the top of the timeline card (2026-12-04). */
   headline?: string;
   /** The timeline itself (2026-12-04). Absent on every note written before. */
@@ -1319,7 +1819,7 @@ async function editUpdate(store: Store, req: Request, projectId: string, updateI
   if (wantsEvents && wantsAppend) {
     return err(400, 'send either events (a full replace) or appendEvents (an append), never both');
   }
-  if (body.text === undefined && !wantsHeadline && !wantsEvents && !wantsAppend) {
+  if (body.text === undefined && !wantsHeadline && !wantsEvents && !wantsAppend && body.answers === undefined) {
     return err(400, 'nothing to change — send text, headline, events or appendEvents');
   }
 
@@ -1342,7 +1842,26 @@ async function editUpdate(store: Store, req: Request, projectId: string, updateI
     incoming = parsed.events;
   }
 
+  // Idempotency-Key (honoured here from 2026-12-09). Never consumed or recorded
+  // by a dry run. A replay answers `200 {idempotent: true, update}` with the
+  // note AS IT IS NOW, and — like every other route — comes before the row lock.
+  const idem = dryRun ? null : idemRequest(req, body);
+  const prior = await idempotencyLookup(store, idem, { notes: true });
+  if (prior.kind === 'reused') return idempotencyKeyReused();
+
   const board = await readBoard(store);
+  if (prior.kind === 'replay') {
+    const original = ((board.updates ?? []) as unknown as ApiUpdate[]).find((u) => u.id === prior.entry.updateId);
+    return jsonResponse(200, { idempotent: true, update: original ?? null }, undefined);
+  }
+  // The PROJECT's state first — same rule as posting a note: fine on Done,
+  // 409 on archived, 404 once the project is permanently deleted (dryRun too).
+  const lock = rowWriteGuard(
+    (board.projects as unknown as Project[]).find((p) => p.id === projectId),
+    board.labels as unknown as Label[],
+    'note',
+  );
+  if (!lock.ok) return rowRefusal(lock);
   const updates = (board.updates ?? []) as unknown as ApiUpdate[];
   // A deleted update reads as gone, same as GET /projects/:id already treats
   // deleted/archived projects — there is nothing left here to edit.
@@ -1386,7 +1905,11 @@ async function editUpdate(store: Store, req: Request, projectId: string, updateI
   // Before the noop check, exactly as PATCH /projects/:id returns its dryRun
   // before its own: a caller testing a body should get ONE response shape,
   // whatever the row happens to hold already.
-  if (dryRun) return jsonResponse(200, { dryRun: true, update: after, ...appendReport }, undefined);
+  const answers = await planAnswers(store, board, projectId, body.answers, who, now);
+  if ('error' in answers) return err(answers.status ?? 400, answers.error);
+  const answerReport = body.answers === undefined ? {} : { answeredIds: answers.answeredIds, skippedAnswers: answers.skippedAnswers };
+
+  if (dryRun) return jsonResponse(200, { dryRun: true, update: after, ...appendReport, ...answerReport }, undefined);
 
   // Nothing actually moved — the retried append lands here, which is what
   // makes a repeat call cost no activity entry and no `editedAt` bump.
@@ -1395,7 +1918,14 @@ async function editUpdate(store: Store, req: Request, projectId: string, updateI
     (after.headline ?? null) === (before.headline ?? null) &&
     sameSowBotEvents(after.events, before.events);
   if (unchanged) {
-    return jsonResponse(200, { update: before, noop: true, ...appendReport }, undefined);
+    if (!answers.entries.length) {
+      return jsonResponse(200, { update: before, noop: true, ...appendReport, ...answerReport }, undefined);
+    }
+    // Only the answer to record: the note itself is left as it was.
+    const logged = await applyToBoard(store, { activity: answers.entries as never[] });
+    if (!logged) return err(503, 'conflict, retry');
+    await recordIdempotency(store, idem, { updateId }, Date.parse(now));
+    return jsonResponse(200, { update: before, ...appendReport, ...answerReport }, undefined);
   }
 
   const activity: Activity = {
@@ -1405,13 +1935,15 @@ async function editUpdate(store: Store, req: Request, projectId: string, updateI
     action: 'update-edit',
     batchId: uuid(),
     source: 'api',
+    ...runTag(who),
     at: now,
   };
 
-  const merged = await applyToBoard(store, { updates: [after as never], activity: [activity as never] });
+  const merged = await applyToBoard(store, { updates: [after as never], activity: [activity, ...answers.entries] as never[] });
   if (!merged) return err(503, 'conflict, retry');
+  await recordIdempotency(store, idem, { updateId }, Date.parse(now));
   console.log(JSON.stringify({ at: now, endpoint: 'bot', op: 'update-edit', id: updateId.slice(0, 8), by: who.username }));
-  return jsonResponse(200, { update: after, ...appendReport }, undefined);
+  return jsonResponse(200, { update: after, ...appendReport, ...answerReport }, undefined);
 }
 
 // ---- POST /changes/:batchId/revert ------------------------------------------
@@ -1509,6 +2041,19 @@ async function revertBatch(store: Store, batchId: string, who: BotIdentity): Pro
         conflicts.push({ projectId: p.id, fields: ['archivedAt'] });
         continue;
       }
+      // Row lock (2026-12-09). Re-archiving (reverting a `create` or a
+      // `restore`) is the DELETE route by another name, so a Done row refuses
+      // it exactly as DELETE does. The one lifecycle move the lock does NOT
+      // stop is `restore` — undoing the bot's OWN archive. That is not a write
+      // to an archived row, it is the way back out of one, and without it a
+      // mistaken DELETE could never be reverted.
+      if (target === 'archive') {
+        const lock = rowWriteGuard(p, labels, 'field');
+        if (!lock.ok && lock.status === 409) {
+          blocked.push({ projectId: p.id, action: entry.action ?? '', reason: lock.code, detail: lock.error });
+          continue;
+        }
+      }
       const after: Project =
         target === 'archive'
           ? { ...p, archivedAt: now, updatedAt: now, updatedBy: who.displayName }
@@ -1516,7 +2061,7 @@ async function revertBatch(store: Store, batchId: string, who: BotIdentity): Pro
       changedProjects.push(after);
       // No `changes` map — the lifecycle actions are their own event, exactly
       // as the browser board logs them (see removeProject above).
-      newActivity.push({ id: uuid(), projectId: p.id, actor: who.displayName, action: target, batchId: newBatch, source: 'api', at: now });
+      newActivity.push({ id: uuid(), projectId: p.id, actor: who.displayName, action: target, batchId: newBatch, source: 'api', ...runTag(who), at: now });
       reverted.push(p.id);
       // Reverting a create archives the row, which is the same disappearance
       // as DELETE /projects/:id — so it emits the same event. Queued, not
@@ -1525,7 +2070,16 @@ async function revertBatch(store: Store, batchId: string, who: BotIdentity): Pro
       continue;
     }
 
-    // --- field diffs (unchanged behaviour) ---
+    // --- field diffs ---
+    // Row lock: an archived or Done row's fields are closed to a revert exactly
+    // as they are to a PATCH — including the revert of the very change that
+    // moved the card INTO Done. Reported per row in `blocked`, so the rest of
+    // a multi-row batch still reverts.
+    const lock = rowWriteGuard(p, labels, 'field');
+    if (!lock.ok && lock.status === 409) {
+      blocked.push({ projectId: p.id, action: 'update', reason: lock.code, detail: lock.error });
+      continue;
+    }
     const { patch, conflicts: c, skipped: s } = reverseFromActivity(entry, p, labels);
     if (c.length) conflicts.push({ projectId: p.id, fields: c });
     if (s.length) skipped.push({ projectId: p.id, fields: s });
@@ -1533,7 +2087,7 @@ async function revertBatch(store: Store, batchId: string, who: BotIdentity): Pro
     const after: Project = { ...p, ...patch, updatedAt: now, updatedBy: who.displayName };
     const changes = changesFor(p, patch, labels);
     changedProjects.push(after);
-    newActivity.push({ id: uuid(), projectId: p.id, actor: who.displayName, action: 'update', changes, batchId: newBatch, source: 'api', at: now });
+    newActivity.push({ id: uuid(), projectId: p.id, actor: who.displayName, action: 'update', changes, batchId: newBatch, source: 'api', ...runTag(who), at: now });
     reverted.push(p.id);
   }
 
@@ -1552,4 +2106,179 @@ async function revertBatch(store: Store, batchId: string, who: BotIdentity): Pro
   }
   console.log(JSON.stringify({ at: now, endpoint: 'bot', op: 'revert', of: batchId.slice(0, 8), into: newBatch.slice(0, 8), by: who.username }));
   return jsonResponse(200, { batchId: newBatch, reverted, conflicts, skipped, blocked }, undefined);
+}
+
+// ---- POST /changes/runs/:runId/revert ---------------------------------------
+
+/** How many of a run's entries one call will reverse. Over it is a 422, never
+ *  a partial revert — half a run undone is harder to reason about than none. */
+const RUN_REVERT_MAX = 200;
+/** `project.archived` sends per call; the rest are counted, not sent. */
+const RUN_REVERT_WEBHOOK_MAX = 20;
+const RUN_TOO_LARGE = 'run_too_large';
+
+/**
+ * Undo everything ONE run wrote (item 7). Differs from revertBatch in four
+ * deliberate ways:
+ *
+ *  - OWN entries only, fields included: an entry counts only when its actor
+ *    is the calling token's user and it came through this API. Somebody
+ *    else's entries under the same run id are counted and left alone.
+ *  - Newest first, onto a WORKING COPY: a run usually touches one row several
+ *    times (create, then patch, then patch). Each entry is reversed against
+ *    the row as the previous reversals left it, so the chain unwinds cleanly
+ *    instead of every older entry reading as "changed since".
+ *  - ONE board write, and one activity entry per row for the NET change (plus
+ *    one archive/restore entry when the row's filed state flipped).
+ *  - Capped (RUN_REVERT_MAX) and rehearsable (`dryRun: true`).
+ *
+ * The row lock is the same one revertBatch applies, checked against the
+ * working copy — so undoing the run's own DELETE (a restore) first re-opens
+ * the row for the run's older field changes, while a row a human has since
+ * archived, or that sits in Done, is reported in `blocked` as `row_locked`.
+ */
+async function revertRun(store: Store, req: Request, runId: string, who: BotIdentity): Promise<Response> {
+  if (!RUN_ID.test(runId)) return err(400, RUN_ID_RULE('runId'));
+  // The entries this call writes are stamped with the CALL's run id. Sending
+  // the run being reverted would file the undo under the run it undoes, and a
+  // second revert of that run would then undo the undo.
+  if (who.runId === runId) {
+    return err(400, 'X-Bot-Run-Id on this call must not be the run being reverted — send a different run id, or none');
+  }
+  const body = (await readJsonBody(req)) as Record<string, unknown> | null | 'too-large';
+  if (body === 'too-large') return err(413, 'payload too large');
+  if (body && body.dryRun !== undefined && typeof body.dryRun !== 'boolean') return err(400, 'dryRun must be a boolean');
+  const dryRun = !!body && body.dryRun === true;
+
+  const board = await readBoard(store);
+  const labels = board.labels as unknown as Label[];
+  const projects = board.projects as unknown as Project[];
+  const activity = board.activity as unknown as Activity[];
+  const updates = (board.updates ?? []) as unknown as UpdateLike[];
+
+  const inRun = activity.filter((a) => a.runId === runId && REVERSIBLE_ACTIONS.has(a.action ?? ''));
+  const own = inRun.filter((a) => a.actor === who.displayName && a.source === 'api');
+  const ignoredOtherActors = inRun.length - own.length;
+  if (own.length === 0) return err(404, 'no reversible changes by this token for that run');
+  if (own.length > RUN_REVERT_MAX) {
+    return err(
+      422,
+      `run has ${own.length} reversible entries — the cap is ${RUN_REVERT_MAX} per call; revert it batch by batch with POST /changes/:batchId/revert`,
+      RUN_TOO_LARGE,
+    );
+  }
+  // Newest first; entries stamped in the same millisecond unwind in reverse log order.
+  const ordered = own
+    .map((entry, i) => ({ entry, i }))
+    .sort((a, b) => (a.entry.at < b.entry.at ? 1 : a.entry.at > b.entry.at ? -1 : b.i - a.i))
+    .map((x) => x.entry);
+
+  const now = new Date().toISOString();
+  const original = new Map(projects.map((p) => [p.id, p]));
+  const working = new Map<string, Project>();
+  const netPatch = new Map<string, Record<string, unknown>>();
+  const fieldSets = (m: Map<string, Set<string>>, id: string, fields: string[]) => {
+    const set = m.get(id) ?? new Set<string>();
+    for (const f of fields) set.add(f);
+    m.set(id, set);
+  };
+  const conflictSets = new Map<string, Set<string>>();
+  const skippedSets = new Map<string, Set<string>>();
+  const blocked: BlockedRevert[] = [];
+  const block = (b: BlockedRevert) => {
+    if (!blocked.some((x) => x.projectId === b.projectId && x.action === b.action && x.reason === b.reason)) blocked.push(b);
+  };
+
+  for (const entry of ordered) {
+    const p = working.get(entry.projectId) ?? original.get(entry.projectId);
+    if (!p || p.deletedAt) continue;
+
+    if (entry.action !== 'update') {
+      if (entry.action === 'create') {
+        const verdict = botRemovable(p, activity, updates, who.displayName);
+        if (!verdict.ok) {
+          block({ projectId: p.id, action: 'create', reason: verdict.reason, detail: verdict.detail });
+          continue;
+        }
+      }
+      const target = LIFECYCLE_INVERSE[entry.action ?? ''];
+      const alreadyThere = target === 'archive' ? !!p.archivedAt : !p.archivedAt;
+      if (alreadyThere) {
+        fieldSets(conflictSets, p.id, ['archivedAt']);
+        continue;
+      }
+      if (target === 'archive') {
+        const lock = rowWriteGuard(p, labels, 'field');
+        if (!lock.ok && lock.status === 409) {
+          block({ projectId: p.id, action: entry.action ?? '', reason: lock.code, detail: lock.error });
+          continue;
+        }
+      }
+      working.set(p.id, { ...p, archivedAt: target === 'archive' ? now : undefined });
+      continue;
+    }
+
+    const lock = rowWriteGuard(p, labels, 'field');
+    if (!lock.ok && lock.status === 409) {
+      block({ projectId: p.id, action: 'update', reason: lock.code, detail: lock.error });
+      continue;
+    }
+    const { patch, conflicts: c, skipped: s } = reverseFromActivity(entry, p, labels);
+    if (c.length) fieldSets(conflictSets, p.id, c);
+    if (s.length) fieldSets(skippedSets, p.id, s);
+    if (Object.keys(patch).length === 0) continue;
+    working.set(p.id, { ...p, ...patch });
+    netPatch.set(p.id, { ...(netPatch.get(p.id) ?? {}), ...patch });
+  }
+
+  const newBatch = uuid();
+  const changedProjects: Project[] = [];
+  const newActivity: Activity[] = [];
+  const reverted: string[] = [];
+  const archived: Project[] = [];
+  for (const [id, w] of working) {
+    const before = original.get(id)!;
+    const changes = changesFor(before, netPatch.get(id) ?? {}, labels);
+    const filed = !!before.archivedAt !== !!w.archivedAt ? (w.archivedAt ? 'archive' : 'restore') : null;
+    if (Object.keys(changes).length === 0 && !filed) continue;
+    const after: Project = { ...w, updatedAt: now, updatedBy: who.displayName };
+    changedProjects.push(after);
+    const base = { projectId: id, actor: who.displayName, batchId: newBatch, source: 'api', ...runTag(who), at: now };
+    if (Object.keys(changes).length) newActivity.push({ ...base, id: uuid(), action: 'update', changes });
+    if (filed) newActivity.push({ ...base, id: uuid(), action: filed });
+    if (filed === 'archive') archived.push(after);
+    reverted.push(id);
+  }
+
+  const listed = (m: Map<string, Set<string>>) => [...m].map(([projectId, fields]) => ({ projectId, fields: [...fields] }));
+  const report = {
+    runId,
+    reverted,
+    conflicts: listed(conflictSets),
+    skipped: listed(skippedSets),
+    blocked,
+    entries: { considered: own.length, ignoredOtherActors },
+  };
+
+  if (dryRun) return jsonResponse(200, { dryRun: true, ...report }, undefined);
+  if (changedProjects.length === 0) {
+    const note = blocked.length
+      ? 'nothing reverted — see `blocked`'
+      : skippedSets.size
+        ? 'nothing reverted — see `skipped`, those fields cannot be reversed from the log'
+        : 'nothing reverted — every field changed since';
+    return jsonResponse(200, { batchId: newBatch, ...report, note }, undefined);
+  }
+  const merged = await applyToBoard(store, { projects: changedProjects as never[], activity: newActivity as never[] });
+  if (!merged) return err(503, 'conflict, retry');
+  const toSend = archived.slice(0, RUN_REVERT_WEBHOOK_MAX);
+  for (const p of toSend) {
+    await sendWebhook(store, 'project.archived', archivedPayload(p, labels, who.displayName, now));
+  }
+  console.log(JSON.stringify({ at: now, endpoint: 'bot', op: 'revert-run', entries: own.length, into: newBatch.slice(0, 8), by: who.username }));
+  return jsonResponse(
+    200,
+    { batchId: newBatch, ...report, webhooks: { sent: toSend.length, suppressed: archived.length - toSend.length } },
+    undefined,
+  );
 }

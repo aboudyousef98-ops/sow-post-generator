@@ -24,6 +24,7 @@ import {
   normalizeEmail,
   saveCachedUsers,
 } from '../lib/auth';
+import { isReservedName, loadCachedBots } from '../lib/bots';
 import { TEAM_OPTIONS, teamLabel, teamOf } from '../lib/teamPerms';
 import type { Session, Team, TeamUser, UserRole } from '../types';
 import { Bone, SkeletonStatus } from './Skeleton';
@@ -224,6 +225,12 @@ export default function UsersTab({ session, toast }: Props) {
       toast(`"${handle}" is already taken.`);
       return;
     }
+    // "@sowbot" must always mean the bot (the server refuses these too).
+    const bots = loadCachedBots();
+    if (isReservedName(handle, bots) || isReservedName(newDisplay, bots)) {
+      toast(`"${isReservedName(handle, bots) ? handle : newDisplay.trim()}" is reserved for a bot.`);
+      return;
+    }
     // The server hashes the password; the browser sends it once and keeps nothing.
     try {
       const user = await createTeamUser({
@@ -266,6 +273,12 @@ export default function UsersTab({ session, toast }: Props) {
     }
     if (editEmail.trim() && !looksLikeEmail(editEmail)) {
       toast('That email does not look right — name@company.com, or leave it empty.');
+      return;
+    }
+    // Only a CHANGED name is refused, like the server.
+    const current = roster.find((u) => u.username === username);
+    if (current?.displayName !== editName.trim() && isReservedName(editName, loadCachedBots())) {
+      toast(`"${editName.trim()}" is reserved for a bot.`);
       return;
     }
     const email = normalizeEmail(editEmail);

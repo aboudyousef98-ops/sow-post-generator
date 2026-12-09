@@ -119,6 +119,9 @@ import {
   newUpdate,
   putUpdate,
   statusGate,
+  isStatusGateKind,
+  waitingPatch,
+  withWaitingCleared,
   updateCounts,
 } from '../lib/updates';
 import type { PostRecord, Session, Team } from '../types';
@@ -305,6 +308,8 @@ interface Props {
   onOpenCompose: (project: BoardProject) => void;
   /** Row to highlight/scroll to when arriving from a Compose chip. */
   focusId?: string | null;
+  /** With focusId: also open the row's updates thread or activity log. */
+  focusTarget?: 'thread' | 'activity' | null;
   onFocusHandled?: () => void;
 }
 
@@ -1078,6 +1083,7 @@ export default function BoardTab({
   records,
   onOpenCompose,
   focusId,
+  focusTarget,
   onFocusHandled,
 }: Props) {
   /**
@@ -1151,6 +1157,12 @@ export default function BoardTab({
     rating?: 1 | 2 | 3 | 4 | 5;
     /** Bulk only — the toast description passed through to bulkApply. */
     describe?: string;
+    /**
+     * A status that requires a reason (2026-12-09): the prompt also offers
+     * "waiting on", and confirming writes waitingOn/waitingSince with the
+     * status. Not set for the rating gate or a custom-rule gate.
+     */
+    waiting?: boolean;
     /**
      * Automations this change matched, captured when the gate opened so the
      * follow-ups land WITH the held patch — re-matching on confirm could give
@@ -1316,6 +1328,8 @@ export default function BoardTab({
     else if (isReviewLabel(label)) setReviewOpen(true);
     else if (isOutOfScopeLabel(label)) setScopeOpen(true);
     setHighlightId(focusId);
+    if (project && focusTarget === 'thread') setUpdatesFor(project);
+    if (project && focusTarget === 'activity') setActivityFor(project);
     const scroll = setTimeout(() => {
       document.querySelector(`[data-project-id="${focusId}"]`)?.scrollIntoView({ block: 'center' });
     }, 50);
@@ -1508,7 +1522,8 @@ export default function BoardTab({
     const cur = boardRef.current;
     // Entering Pre-Design seeds the sub-status default — here, at the single
     // source of mutation, so every entry route gets it (audit 2026-11-15).
-    const patch = withPredesignDefault(project, rawPatch, cur.labels);
+    // Leaving the waiting statuses clears the wait, same place, same reason.
+    const patch = withWaitingCleared(project, withPredesignDefault(project, rawPatch, cur.labels), cur.labels);
     const next = patchProject(project, patch, me);
     const entry = extraActivity ?? activityForPatch(project, patch, me, cur.labels);
     const added = [entry, alsoLog].filter((e): e is BoardActivity => Boolean(e));
@@ -1536,7 +1551,10 @@ export default function BoardTab({
     // note fields) are undoEntryFor's business, not this file's.
     if (!suppressUndo.current) {
       const undo = undoEntryFor(project, patch, cur.labels, liveFields(cur.fields));
-      if (undo) undoStack.current = pushUndo(undoStack.current, undo);
+      // A status prompt's reason note went in with this write, so Ctrl+Z has
+      // to be able to take it back out with the status (see runUndo).
+      const noteId = withUpdate && isStatusGateKind(withUpdate.kind) && 'statusId' in patch ? withUpdate.id : undefined;
+      if (undo) undoStack.current = pushUndo(undoStack.current, noteId ? { ...undo, updateId: noteId } : undo);
     }
   };
 
@@ -1561,9 +1579,9 @@ export default function BoardTab({
       applyPatch(project, patch);
       return;
     }
-    const merged = withPredesignDefault(
+    const merged = withWaitingCleared(
       project,
-      { ...patch, ...followUpPatch(matched, me) },
+      withPredesignDefault(project, { ...patch, ...followUpPatch(matched, me) }, boardRef.current.labels),
       boardRef.current.labels,
     );
     const posts = autoUpdates(matched, project.id, me);
@@ -1639,6 +1657,7 @@ export default function BoardTab({
           patch,
           kind: isPendingInfoLabel(label.name) ? 'pending-info' : 'status',
           rules: matched,
+          waiting: true,
           gate: statusGate(label),
         });
         return false;
@@ -1670,11 +1689,17 @@ export default function BoardTab({
    * One row takes the single-write path; a bulk gate posts the same
    * explanation to every row it moves, in bulkApply's single write.
    */
-  const resolveGate = (text: string) => {
+  const resolveGate = (text: string, waitingOn?: string) => {
     if (!gate) return;
     const extra = gate.rating ? { rating: gate.rating } : {};
-    // Automation field changes land with the held patch, in one write.
-    const patch = { ...gate.patch, ...followUpPatch(gate.rules ?? [], me) };
+    // Automation field changes land with the held patch, in one write — and so
+    // do the wait fields: status, reason note, waitingOn and waitingSince are
+    // one change, written (and undone) together.
+    const patch = {
+      ...gate.patch,
+      ...followUpPatch(gate.rules ?? [], me),
+      ...(gate.waiting ? waitingPatch(waitingOn) : {}),
+    };
     if (gate.projects.length === 1) {
       const only = gate.projects[0];
       const u = newUpdate(only.id, text, me, gate.kind, extra);
@@ -1745,7 +1770,7 @@ export default function BoardTab({
     const tag = (e: BoardActivity): BoardActivity => ({ ...e, batchId, source: 'bulk' });
     // Per ROW, not once for the batch: a row that already carries a Pre-Design
     // sub-status must keep it while its neighbours get the default.
-    const patchFor = (p: BoardProject) => withPredesignDefault(p, patch, cur.labels);
+    const patchFor = (p: BoardProject) => withWaitingCleared(p, withPredesignDefault(p, patch, cur.labels), cur.labels);
     const entries = rows
       .map((r) => activityForPatch(r, patchFor(r), me, cur.labels))
       .filter((e): e is BoardActivity => Boolean(e))
@@ -1759,22 +1784,38 @@ export default function BoardTab({
       activity: [...entries, ...posts, ...cur.activity],
       updates,
     });
+    // What Undo puts back, per row: the bulk field, plus the wait fields when
+    // this write set or cleared them (2026-12-09) — they travel with the
+    // status, so they come back with it. Nothing else the row-level patch
+    // touched is restored, exactly as before.
     const field = Object.keys(patch)[0] as keyof BoardProject;
-    const previous = rows.map((r) => ({ id: r.id, value: r[field] }));
+    const WAIT_KEYS = ['waitingOn', 'waitingSince'] as const;
+    const previous = rows.map((r) => {
+      const written = patchFor(r);
+      const back: Record<string, unknown> = { [field]: r[field] };
+      for (const k of WAIT_KEYS) if (k in written) back[k] = r[k];
+      return { id: r.id, back: back as ProjectPatch };
+    });
+    // A status prompt's reason notes are part of the same change and are
+    // withdrawn with it. (Until 2026-12-09 Undo left them posted.)
+    const promptNotes = (withUpdates ?? []).filter((u) => isStatusGateKind(u.kind) && 'statusId' in patch).map((u) => u.id);
     toast(`${rows.length} project${rows.length === 1 ? '' : 's'} → ${describe}. · batch ${batchId.slice(0, 8)}`, {
       label: 'Undo',
-      // Undo puts the FIELD back and leaves any gate explanation posted. That
-      // is deliberate: the note is a record of what someone knew at the time,
-      // and the Updates thread is append-only everywhere else too.
       fn: () => {
         const now2 = new Date().toISOString();
         const back = boardRef.current;
-        const byId = new Map(previous.map((x) => [x.id, x.value]));
+        const byId = new Map(previous.map((x) => [x.id, x.back]));
+        const withdrawn = (back.updates ?? []).filter((u) => promptNotes.includes(u.id) && !u.deleted);
+        let updates = back.updates ?? [];
+        for (const u of withdrawn) updates = putUpdate(updates, { ...u, deleted: { at: now2, by: me }, updatedAt: now2 });
         setBoard({
           ...back,
-          projects: back.projects.map((p) =>
-            byId.has(p.id) ? patchProject(p, { [field]: byId.get(p.id) } as ProjectPatch, me, now2) : p,
-          ),
+          projects: back.projects.map((p) => (byId.has(p.id) ? patchProject(p, byId.get(p.id)!, me, now2) : p)),
+          updates,
+          activity: [
+            ...withdrawn.map((u) => activityEntry(u.projectId, me, 'update-delete', undefined, now2)),
+            ...back.activity,
+          ],
         });
       },
     });
@@ -2114,7 +2155,18 @@ export default function BoardTab({
     // actions"), so an archive undo has to carry its own entry or the restore
     // would move the row and record nothing.
     const log = 'archivedAt' in out.patch ? activityEntry(live.id, me, 'restore') : undefined;
-    withoutUndo(() => applyPatch(live, out.patch, log));
+    // A prompted status change went in as status + wait fields + reason note,
+    // one write. When the status itself is going back, the note is withdrawn
+    // in this same write (soft-deleted, like any deleted update, and logged).
+    const note =
+      out.entry.updateId && 'statusId' in out.patch
+        ? (boardRef.current.updates ?? []).find((u) => u.id === out.entry.updateId && !u.deleted)
+        : undefined;
+    const now = new Date().toISOString();
+    const withdrawn = note ? { ...note, deleted: { at: now, by: me }, updatedAt: now } : undefined;
+    withoutUndo(() =>
+      applyPatch(live, out.patch, log, withdrawn, withdrawn ? activityEntry(live.id, me, 'update-delete') : undefined),
+    );
     const extra = out.kind === 'partial' ? ` · ${out.skipped.length} skipped (changed since)` : '';
     toast(`Ctrl+Z: ${out.label}${extra}`);
   };
@@ -3981,6 +4033,7 @@ export default function BoardTab({
                   patch: { statusId: label.id },
                   kind: isPendingInfoLabel(label.name) ? 'pending-info' : 'status',
                   describe: label.name,
+                  waiting: true,
                   gate: {
                     ...g,
                     prompt: `${rows.length} project${rows.length === 1 ? '' : 's'} moving to “${label.name}”. The same update is posted to every one of them.`,
@@ -4196,6 +4249,7 @@ export default function BoardTab({
           project={updatesFor}
           statusName={labelById(board.labels, updatesFor.statusId)?.name ?? ''}
           updates={board.updates ?? []}
+          activity={board.activity}
           requests={board.requests ?? []}
           installFeedback={installFeedbackOf(postsByProject.get(updatesFor.id))}
           me={me}
@@ -4219,6 +4273,7 @@ export default function BoardTab({
           // Bulk gates name the batch in their own prompt, so there is no one
           // project to bold — the modal renders an empty strong and reads fine.
           projectName={gate.projects.length === 1 ? gate.projects[0].name : ''}
+          waiting={gate.waiting ? { people: authors } : undefined}
           onConfirm={resolveGate}
           onCancel={() => setGate(null)}
         />

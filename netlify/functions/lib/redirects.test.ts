@@ -11,7 +11,14 @@ const ROOT = join(__dirname, '..', '..', '..');
 const toml = readFileSync(join(ROOT, 'netlify.toml'), 'utf8');
 const functions = readdirSync(join(ROOT, 'netlify', 'functions'))
   .filter((f) => f.endsWith('.mts') || f.endsWith('.ts'))
-  .map((f) => f.replace(/\.(mts|ts)$/, ''));
+  .map((f) => ({ name: f.replace(/\.(mts|ts)$/, ''), file: f }));
+
+// A scheduled function is invoked by Netlify on a cron, never over HTTP — it
+// has no public URL, so it must NOT have a redirect either. Detected from the
+// source rather than listed by name, so the next one is handled on its own.
+// (push-flush, 11b, was the first.)
+const isScheduled = (file: string): boolean =>
+  /export\s+const\s+config\s*=\s*\{[^}]*\bschedule\b/.test(readFileSync(join(ROOT, 'netlify', 'functions', file), 'utf8'));
 
 // Reached by a different route than /api/:token/<name>, on purpose:
 //   bot     -> /api/bot/*   (splat, bearer lane)
@@ -32,7 +39,13 @@ describe('netlify.toml redirects', () => {
     expect(functions.length).toBeGreaterThan(10);
   });
 
-  for (const name of functions) {
+  for (const { name, file } of functions) {
+    if (isScheduled(file)) {
+      it(`"${name}" is scheduled, so it has no redirect`, () => {
+        expect(blockFor(name), `scheduled function ${name} must not be reachable over HTTP`).toBeNull();
+      });
+      continue;
+    }
     it(`has a redirect for the "${name}" function`, () => {
       const block = blockFor(name);
       expect(block, `no [[redirects]] block routes to /.netlify/functions/${name}`).not.toBeNull();

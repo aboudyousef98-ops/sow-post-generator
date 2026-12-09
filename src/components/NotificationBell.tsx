@@ -1,112 +1,205 @@
-// The notification bell in the top bar. See lib/notifications.ts for WHY this
-// shape was chosen over push / email / Slack.
-//
-// It owns no data: everything it shows is derived from the board that is
-// already synced, so it costs one pass over arrays the app is holding anyway.
+// The notification bell: my inbox (see lib/notifications.ts). A dropdown in
+// the desktop top bar; on the phone a bottom-bar button opening a sheet.
 
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { buildNotifications, loadLastSeen, saveLastSeen } from '../lib/notifications';
+import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  badgeText,
+  filterItems,
+  FILTERS,
+  TYPE_LABEL,
+  type InboxFilter,
+  type InboxItem,
+} from '../lib/notifications';
 import { relativeTime } from '../lib/dates';
-import type { BoardProject, BoardState } from '../board/types';
+import NotificationSettings from './NotificationSettings';
+import { Bone, SkeletonStatus } from './Skeleton';
+import { useDesktopPopups } from './useDesktopPopups';
+import { useInbox } from './useInbox';
+import { usePushOpen } from './usePushOpen';
+
+export type NotificationTarget = InboxItem['target'];
+
+function ListSkeleton() {
+  return (
+    <SkeletonStatus message="Loading notifications…">
+      {[0, 1, 2, 3].map((i) => (
+        <div className="notif-item" key={i}>
+          <Bone style={{ display: 'block', inlineSize: '45%', blockSize: 12 }} />
+          <Bone style={{ display: 'block', inlineSize: '85%', blockSize: 12, marginBlockStart: 8 }} />
+        </div>
+      ))}
+    </SkeletonStatus>
+  );
+}
 
 export default function NotificationBell({
-  board,
-  me,
+  user,
   onOpen,
+  variant = 'topbar',
+  projects,
 }: {
-  board: BoardState;
-  me: string;
-  /** Jump to the project this notification is about. */
-  onOpen: (project: BoardProject, kind: 'update' | 'activity') => void;
+  user: string;
+  /** Jump to what the notification is about. */
+  onOpen: (projectId: string, target: NotificationTarget) => void;
+  variant?: 'topbar' | 'tab';
+  /** For the per-project mute picker. */
+  projects?: { id: string; name: string; deletedAt?: string }[];
 }) {
+  const inbox = useInbox(user);
   const [open, setOpen] = useState(false);
-  const [since, setSince] = useState(() => loadLastSeen());
+  const [settings, setSettings] = useState(false);
+  useDesktopPopups(user, inbox.items, inbox.status === 'ready', inbox.leader, (item) => {
+    if (!item) return setOpen(true); // a summary: show the list
+    void inbox.read([item.id]);
+    onOpen(item.projectId, item.target);
+  });
+  usePushOpen(({ projectId, target = 'activity', itemId }) => {
+    if (!projectId) return setOpen(true);
+    if (itemId) void inbox.read([itemId]);
+    setOpen(false);
+    onOpen(projectId, target);
+  });
+  const [filter, setFilter] = useState<InboxFilter>('all');
   const ref = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
 
-  const items = useMemo(
-    () => buildNotifications(board.activity, board.updates, board.projects, me, since),
-    [board.activity, board.updates, board.projects, me, since],
-  );
-
-  // Click outside to dismiss, same as the board's row menu.
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+      const at = e.target as Node;
+      if (!ref.current?.contains(at) && !panelRef.current?.contains(at)) setOpen(false);
     };
     document.addEventListener('mousedown', onDown);
     return () => document.removeEventListener('mousedown', onDown);
   }, [open]);
 
-  const count = items.length;
+  const { unread } = inbox;
+  const shown = filterItems(inbox.items, filter);
+  const label = unread ? `Notifications — ${unread} unread` : 'Notifications';
 
-  /**
-   * Marking read is deliberate: it happens when you CLOSE the panel, not when
-   * you open it. Opening, glancing and clicking away should not silently throw
-   * away things you have not read yet.
-   */
-  const close = () => {
-    setOpen(false);
-    const now = new Date().toISOString();
-    saveLastSeen(now);
-    setSince(now);
+  const toggle = () => {
+    if (!open) void inbox.refresh();
+    setOpen(!open);
   };
 
-  const byId = new Map(board.projects.map((p) => [p.id, p]));
+  // The phone tab bar restyles its buttons and traps `position: fixed`
+  // (backdrop-filter), so the sheet renders outside it.
+  const place = (panel: React.ReactNode) => (variant === 'tab' ? createPortal(panel, document.body) : panel);
 
   return (
-    <div className="notif" ref={ref}>
-      <button
-        type="button"
-        className={`notif-btn${count ? ' has' : ''}`}
-        aria-label={count ? `Notifications — ${count} new` : 'Notifications'}
-        title={count ? `${count} new since you last looked` : 'Nothing new'}
-        onClick={() => (open ? close() : setOpen(true))}
-      >
-        🔔
-        {count > 0 && <span className="notif-badge">{count > 99 ? '99+' : count}</span>}
+    <div className={`notif notif-${variant}`} ref={ref}>
+      <button type="button" className={`notif-btn${unread ? ' has' : ''}`} aria-label={label} title={label} onClick={toggle}>
+        {variant === 'tab' ? (
+          <>
+            <span className="m-tab-dash" />
+            Alerts
+          </>
+        ) : (
+          '🔔'
+        )}
+        {unread > 0 && <span className="notif-badge">{badgeText(unread)}</span>}
       </button>
 
-      {open && (
-        <div className="notif-panel" role="dialog" aria-label="Notifications">
+      {open && place(
+        <div className={`notif-panel${variant === 'tab' ? ' sheet' : ''}`} ref={panelRef} role="dialog" aria-label="Notifications">
           <div className="notif-head">
-            <strong>What changed</strong>
-            {count > 0 && (
-              <button type="button" className="ahj-action" onClick={close}>
-                Mark all read
+            <strong>Notifications</strong>
+            <span className="notif-head-actions">
+              {unread > 0 && (
+                <button type="button" className="ahj-action" onClick={() => void inbox.read('all')}>
+                  Mark all read
+                </button>
+              )}
+              <button
+                type="button"
+                className="ahj-action"
+                aria-label="Notification settings"
+                aria-pressed={settings}
+                title="Notification settings"
+                onClick={() => setSettings(!settings)}
+              >
+                ⚙
+              </button>
+              <button type="button" className="ahj-action" onClick={() => setOpen(false)}>
+                Close
+              </button>
+            </span>
+          </div>
+
+          {settings ? (
+            <div className="notif-list">
+              <NotificationSettings user={user} projects={projects?.filter((p) => !p.deletedAt)} />
+            </div>
+          ) : (
+            <>
+          <div className="notif-filters" role="group" aria-label="Filter notifications">
+            {FILTERS.map(([key, text]) => (
+              <button key={key} type="button" aria-pressed={filter === key} onClick={() => setFilter(key)}>
+                {text}
+              </button>
+            ))}
+          </div>
+
+          <div className="notif-list">
+            {inbox.status === 'loading' ? (
+              <ListSkeleton />
+            ) : inbox.status === 'error' ? (
+              <p className="muted notif-empty">
+                Could not load notifications.{' '}
+                <button type="button" className="ahj-action" onClick={() => void inbox.refresh()}>
+                  Retry
+                </button>
+              </p>
+            ) : shown.length === 0 ? (
+              <p className="muted notif-empty">Nothing here.</p>
+            ) : (
+              shown.map((n) => (
+                <div key={n.id} className={`notif-item${n.readAt ? '' : ' unread'}`}>
+                  <button
+                    type="button"
+                    className="notif-item-main"
+                    onClick={() => {
+                      if (!n.readAt) void inbox.read([n.id]);
+                      setOpen(false);
+                      onOpen(n.projectId, n.target);
+                    }}
+                  >
+                    <span className="notif-item-top">
+                      <span className="notif-kind">{TYPE_LABEL[n.type]}</span>
+                      <span className="muted nowrap" title={new Date(n.at).toLocaleString()}>
+                        {relativeTime(n.at)}
+                      </span>
+                    </span>
+                    <span className="notif-item-body" dir="auto">
+                      {n.text}
+                      {n.count > 1 && n.projectIds.length === 1 ? ` (${n.count})` : ''}
+                    </span>
+                    {n.note && (
+                      <span className="notif-item-note muted" dir="auto">
+                        {n.note}
+                      </span>
+                    )}
+                  </button>
+                  {!n.readAt && (
+                    <button
+                      type="button"
+                      className="notif-dot"
+                      aria-label={`Mark read: ${n.text}`}
+                      title="Mark read"
+                      onClick={() => void inbox.read([n.id])}
+                    />
+                  )}
+                </div>
+              ))
+            )}
+            {inbox.status === 'ready' && inbox.hasMore && (
+              <button type="button" className="ahj-action notif-more" onClick={() => void inbox.loadMore()}>
+                Load older
               </button>
             )}
           </div>
-
-          {count === 0 ? (
-            <p className="muted" style={{ padding: '14px 12px', margin: 0 }}>
-              Nothing new since you last looked.
-            </p>
-          ) : (
-            <div className="notif-list">
-              {items.map((n) => (
-                <button
-                  key={n.id}
-                  type="button"
-                  className="notif-item"
-                  onClick={() => {
-                    const p = byId.get(n.projectId);
-                    close();
-                    if (p) onOpen(p, n.kind);
-                  }}
-                >
-                  <span className="notif-item-top">
-                    <strong>{n.projectName}</strong>
-                    <span className="muted nowrap" title={new Date(n.at).toLocaleString()}>
-                      {relativeTime(n.at)}
-                    </span>
-                  </span>
-                  <span className="notif-item-body">
-                    <span className="muted">{n.actor}</span> {n.text}
-                  </span>
-                </button>
-              ))}
-            </div>
+            </>
           )}
         </div>
       )}

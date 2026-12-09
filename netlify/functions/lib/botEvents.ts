@@ -48,6 +48,8 @@ export const MAX_EVENTS_PER_APPEND = 20;
 export const SUMMARY_MAX = 200;
 export const DETAIL_MAX = 500;
 export const CHANNEL_MAX = 60;
+/** A Slack channel name sent without its `#` — stored with one prefixed. */
+const BARE_CHANNEL = /^[a-z0-9][a-z0-9_-]{0,58}$/;
 export const URL_MAX = 500;
 /** A uuid is 36 characters, so this admits the server's own ids with room for
  *  a short bot-supplied key like `slack-C01-p1700000000`. */
@@ -154,7 +156,11 @@ export function parseSowBotEvents(input: unknown, field: EventsField): EventsPar
     // --- channel: optional, starts with #, <=60 ---------------------------
     if (o.channel !== undefined) {
       if (!str(o.channel)) return { ok: false, error: `${at}.channel must be a string` };
-      const channel = o.channel.trim();
+      let channel = o.channel.trim();
+      // A bare Slack channel name (`design-sow-team`) is unambiguous, so the
+      // `#` is added for it (2026-12-09). Anything else — capitals, spaces, a
+      // person's name — still has to arrive with its own `#`, as before.
+      if (BARE_CHANNEL.test(channel)) channel = `#${channel}`;
       if (channel) {
         // The `#` is required rather than added: the card prints this verbatim
         // and a channel without it reads as a person's name.

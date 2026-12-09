@@ -4,7 +4,7 @@
 // for EVERY cell edit. Mutations go through the same tested funnel as the
 // desktop board: patchProject + activityForPatch → setBoard.
 
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { BoardProject, BoardState } from '../board/types';
 import type { PostRecord } from '../types';
 import {
@@ -37,6 +37,11 @@ import {
   newUpdate,
   putUpdate,
   statusGate,
+  MIN_REASON_CHARS,
+  isMeaningfulReason,
+  isStatusGateKind,
+  waitingPatch,
+  withWaitingCleared,
   updateCounts,
   updatesFor,
 } from '../lib/updates';
@@ -45,6 +50,8 @@ import SowBotAvatar from '../board/SowBotAvatar';
 import type { NoteGate, ProjectUpdate, UpdateKind } from '../board/types';
 import RichText from '../components/RichText';
 import BottomSheet from './BottomSheet';
+import MentionTextarea from '../components/MentionTextarea';
+import { botRequestStates, mentionRoster, mentionsIn, withMentions } from '../lib/mentions';
 
 interface Props {
   board: BoardState;
@@ -63,6 +70,9 @@ interface Props {
   toast: (text: string, action?: { label: string; fn: () => void }) => void;
   /** Open the linked draft in the mobile Drafts review. */
   onOpenDraft: (recordId: string) => void;
+  /** A tapped notification: open that project's thread (or its row sheet — the phone has no activity log). */
+  openRequest?: { id: string; target: 'thread' | 'activity' } | null;
+  onOpenHandled?: () => void;
 }
 
 type SheetKind = 'status' | 'phase' | 'person' | 'rating' | 'date' | 'menu' | 'filterStatus' | 'filterCoord' | 'filterPhase' | 'updates';
@@ -91,7 +101,7 @@ function initials(name: string): string {
   return name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
 }
 
-export default function MobileBoard({ board, setBoard, records, me, meUsername, isAdmin, team, authors, toast, onOpenDraft }: Props) {
+export default function MobileBoard({ board, setBoard, records, me, meUsername, isAdmin, team, authors, toast, onOpenDraft, openRequest, onOpenHandled }: Props) {
   // The same synthetic session the desktop board builds, for the same reason
   // (2026-12-08): lib/teamPerms speaks Session, and these three props ARE the
   // session as far as this screen is concerned.
@@ -112,6 +122,13 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const [colWidths, setColWidths] = useState<Record<string, number>>({ ...DEFAULT_WIDTHS });
   const [resizing, setResizing] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!openRequest) return;
+    setSheet({ kind: openRequest.target === 'thread' ? 'updates' : 'menu', id: openRequest.id });
+    onOpenHandled?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openRequest]);
   const [gate, setGate] = useState<{
     project: BoardProject;
     patch: ProjectPatch;
@@ -121,6 +138,12 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
     copy: NoteGate;
   } | null>(null);
   const [gateText, setGateText] = useState('');
+  const [gateWaitingOn, setGateWaitingOn] = useState('');
+  const closeGate = () => {
+    setGate(null);
+    setGateText('');
+    setGateWaitingOn('');
+  };
   const [updDraft, setUpdDraft] = useState('');
   const addRef = useRef<HTMLInputElement>(null);
 
@@ -170,7 +193,8 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
   const applyPatch = (project: BoardProject, rawPatch: ProjectPatch, withUpdate?: ProjectUpdate) => {
     if (refuseIfBlocked(project, rawPatch)) return;
     // Entering Pre-Design seeds the sub-status default here too (2026-11-15).
-    const patch = withPredesignDefault(project, rawPatch, board.labels);
+    // …and leaving the waiting statuses clears the wait, as on the desktop.
+    const patch = withWaitingCleared(project, withPredesignDefault(project, rawPatch, board.labels), board.labels);
     const patched = patchProject(project, patch, me);
     const act = activityForPatch(project, patch, me, board.labels);
     const extra = withUpdate ? [activityEntry(project.id, me, 'update-post')] : [];
@@ -701,18 +725,18 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
       {sheet?.kind === 'updates' && target && (
         <BottomSheet title="Updates" sub={target.name} onClose={close}>
           <div className="m-upd-composer">
-            <textarea
+            <MentionTextarea
               value={updDraft}
               aria-label="New update"
               rows={3}
-              placeholder="Post an update for the team…"
-              onChange={(e) => setUpdDraft(e.target.value)}
+              placeholder="Post an update for the team…  (@ to mention)"
+              onValue={setUpdDraft}
             />
             <button
               className="m-sheet-primary"
               disabled={!updDraft.trim()}
               onClick={() => {
-                putUpdateHere(newUpdate(target.id, updDraft, me));
+                putUpdateHere(withMentions(newUpdate(target.id, updDraft, me), mentionsIn(updDraft, mentionRoster())));
                 setUpdDraft('');
                 toast('Update posted.');
               }}
@@ -743,7 +767,12 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
                     </span>
                   )}
                 </div>
-                <RichText text={u.text} />
+                <RichText text={u.text} mentions={u.mentions?.map((m) => m.label)} />
+                {botRequestStates(u, board.activity).map(({ bot, state }) => (
+                  <p key={bot.handle} className={`mention-chip${state === 'answered' ? ' answered' : ''}`}>
+                    {state === 'answered' ? `Answered · see ${bot.name} note` : `Waiting for ${bot.name}`}
+                  </p>
+                ))}
                 {(u.by === me || isAdmin) && (
                   <button
                     className="m-upd-del"
@@ -767,23 +796,45 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
         <BottomSheet
           title={gate.copy.title}
           sub={gate.project.name}
-          onClose={() => {
-            setGate(null);
-            setGateText('');
-          }}
+          onClose={closeGate}
         >
           <div className="m-upd-composer">
             <textarea
               value={gateText}
               aria-label="Reason"
+              aria-required="true"
               rows={4}
               placeholder={gate.copy.placeholder}
               onChange={(e) => setGateText(e.target.value)}
             />
-            <p className="m-sheet-hint">Posted to this project's Updates, so it can be searched later.</p>
+            <p className="m-sheet-hint">
+              {gateText.trim() && !isMeaningfulReason(gateText)
+                ? `A few more words — the reason needs at least ${MIN_REASON_CHARS} letters or numbers.`
+                : "Required. Posted to this project's Updates, so it can be searched later."}
+            </p>
+            {/* Status gates also ask, optionally, who the project is waiting
+                on (2026-12-09) — same field, same write, as the desktop. */}
+            {isStatusGateKind(gate.kind) && (
+              <>
+                <input
+                  type="text"
+                  value={gateWaitingOn}
+                  list="m-gate-waiting-on"
+                  maxLength={80}
+                  aria-label="Waiting on"
+                  placeholder="Waiting on (optional)"
+                  onChange={(e) => setGateWaitingOn(e.target.value)}
+                />
+                <datalist id="m-gate-waiting-on">
+                  {authors.map((a) => (
+                    <option key={a} value={a} />
+                  ))}
+                </datalist>
+              </>
+            )}
             <button
               className="m-sheet-primary"
-              disabled={!gateText.trim()}
+              disabled={!isMeaningfulReason(gateText)}
               onClick={() => {
                 const u = newUpdate(
                   gate.project.id,
@@ -792,9 +843,10 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
                   gate.kind,
                   gate.rating ? { rating: gate.rating } : {},
                 );
-                applyPatch(gate.project, gate.patch, u);
-                setGate(null);
-                setGateText('');
+                // Status + reason note + wait fields, one write.
+                const patch = isStatusGateKind(gate.kind) ? { ...gate.patch, ...waitingPatch(gateWaitingOn) } : gate.patch;
+                applyPatch(gate.project, patch, u);
+                closeGate();
                 toast('Update posted.');
               }}
             >
