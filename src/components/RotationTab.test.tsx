@@ -115,6 +115,22 @@ describe('RotationTab — the table', () => {
     expect(cell.textContent).not.toContain('Omar Rajab');
     expect(cell.className).toMatch(/overridden/);
   });
+
+  it('spells out a cleared day instead of showing a bare dash', () => {
+    // "• —" is cryptic for a holiday. A day somebody deliberately cleared
+    // should say so; an ordinary empty day keeps the quiet dash.
+    const board = boardWith(cfg(), [
+      {
+        id: '2026-12-10',
+        person: '',
+        note: 'Christmas',
+        updatedAt: '2026-12-09T09:00:00.000Z',
+        updatedBy: 'Aboud Yousef',
+      },
+    ]);
+    setup({ board });
+    expect(screen.getByTestId('rot-cell-2026-12-10').textContent).toMatch(/no duty/i);
+  });
 });
 
 describe('RotationTab — setting it up', () => {

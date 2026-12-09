@@ -78,7 +78,7 @@ export default function MobileRotationStrip({ rotation, overrides, today }: Prop
                   <span className="m-rot-day-when">
                     {weekdayName(day.iso).slice(0, 3)} {isoToUs(day.iso).slice(0, 5)}
                   </span>
-                  <span className="m-rot-day-who">{day.person ?? '—'}</span>
+                  <span className="m-rot-day-who">{day.person ?? (day.overridden ? 'no duty' : '—')}</span>
                   {day.note && <span className="m-rot-day-note">{day.note}</span>}
                 </li>
               )),

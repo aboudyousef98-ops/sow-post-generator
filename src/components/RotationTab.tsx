@@ -175,7 +175,10 @@ export default function RotationTab({ board, setBoard, session, roster, toast, t
                       .join(' ')}
                     title={day.note ?? undefined}
                   >
-                    {day.person ?? '—'}
+                    {/* A day somebody deliberately CLEARED says so — "• —"
+                        reads as a glitch where "no duty" reads as a decision.
+                        An ordinary empty day keeps the quiet dash. */}
+                    {day.person ?? (day.overridden ? 'no duty' : '—')}
                   </td>
                 ))}
               </tr>
