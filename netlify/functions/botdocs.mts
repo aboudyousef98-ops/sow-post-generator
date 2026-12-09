@@ -209,6 +209,7 @@ const html = `<!DOCTYPE html>
       <li><a href="#post-update">POST /projects/:id/updates</a></li>
       <li><a href="#patch-update">PATCH /projects/:id/updates/:updateId</a></li>
       <li><a href="#timeline-events">Timeline events</a></li>
+      <li><a href="#mentions">@bot mentions</a></li>
       <li><a href="#get-changes">GET /changes</a></li>
       <li><a href="#post-revert">POST /changes/:batchId/revert</a></li>
       <li><a href="#run-id">X-Bot-Run-Id</a> &amp; <a href="#post-revert-run">POST /changes/runs/:runId/revert</a></li>
@@ -1288,6 +1289,57 @@ const html = `<!DOCTYPE html>
       short <strong>stub</strong>: the header line, plus the handful of bullets the card still
       reads (<code>Next</code>, <code>AHJ / utility</code>, <code>Production / shade</code>,
       <code>Latest Slack activity</code>) and nothing else. Put the story in the events.
+    </p>
+  </div>
+
+  <h2 id="mentions">@bot mentions</h2>
+  <div class="endpoint">
+    <p>
+      When a person writes <code>@bot</code> in a comment, that is a <strong>request to you</strong>.
+      There is no webhook: poll the feed.
+    </p>
+    <h3><code>GET /mentions?status=open|answered|all&amp;since=</code></h3>
+    <p class="muted">
+      <code>status</code> defaults to <code>open</code>. <code>since</code> (ISO time) filters on when
+      the request was made &mdash; poll <code>status=open</code> <strong>without</strong>
+      <code>since</code> so nothing is ever missed. Newest first.
+    </p>
+    <pre><code>{ "mentions": [ {
+  "updateId": "u_9", "projectId": "p_123", "projectName": "123 Main St",
+  "by": "Omar Rajab", "at": "2026-12-09T10:00:00.000Z",
+  "status": "open", "text": "@bot is the permit in?"
+} ] }</code></pre>
+    <p class="muted">
+      Answered ones also carry <code>answeredAt</code> / <code>answeredBy</code>. <code>text</code> is
+      <code>null</code> if the comment has since been deleted. Statuses: <code>open</code>,
+      <code>answered</code>, and <code>withdrawn</code> (the author deleted the comment or removed
+      <code>@bot</code> before you answered; it is listed only under <code>status=all</code>).
+    </p>
+    <h3>Answering &mdash; in your ONE note, never as a reply</h3>
+    <p>
+      Put the answer in your single note on that project and name the requests it answers with
+      <code>answers: ["&lt;updateId&gt;", ...]</code> (at most 20) on
+      <a href="#post-update">POST /projects/:id/updates</a> with <code>upsert: true</code>, or on
+      <a href="#patch-update">PATCH /projects/:id/updates/:updateId</a>. The note and the answer are
+      one write. The response adds <code>answeredIds</code> and <code>skippedAnswers</code> (already
+      answered or withdrawn). An id that is not an @bot request <em>on that project</em> is a
+      <code>400</code> and nothing is written; <code>answers</code> on a plain (non-upsert) post is a
+      <code>400</code>. The person who asked is notified.
+    </p>
+    <pre><code>POST /projects/p_123/updates
+{ "upsert": true, "text": "...", "appendEvents": [ ... ], "answers": ["u_9"] }</code></pre>
+    <h3><code>POST /mentions/:updateId/answer</code></h3>
+    <p class="muted">
+      Marks a request answered without touching a note &mdash; for example on an archived card, which
+      takes no notes. Body <code>{}</code> or <code>{ "dryRun": true }</code>. Answers
+      <code>{ result: "answered" | "already_answered", mention }</code>; <code>404</code> if there is
+      no such request, <code>409</code> if it was withdrawn.
+    </p>
+    <p class="muted">
+      <a href="#get-changes">GET /changes</a> shows <code>bot-request</code> and
+      <code>bot-answered</code> entries, each with <code>updateId</code>. Reverting a batch or a run
+      does <strong>not</strong> reopen an answered request. Your upsert's &ldquo;my note&rdquo; never
+      matches a reply in a thread.
     </p>
   </div>
 

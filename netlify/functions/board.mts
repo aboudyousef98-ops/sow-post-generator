@@ -12,7 +12,8 @@
 // 2026-10-17 and nothing surfaced it.
 
 import { guardRequest, jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
-import { type BoardBlob, PutSchema, mergeBoard } from './lib/boardMerge';
+import { ACTIVITY_CAP, type BoardBlob, PutSchema, mergeBoard } from './lib/boardMerge';
+import { requestActivity, syncBotRequests } from './lib/mentions';
 import { emitNotifications } from './lib/notify';
 import { getSowpostStore } from './lib/store';
 import { sendWebhook } from './lib/webhook';
@@ -84,6 +85,9 @@ export default async (req: Request): Promise<Response> => {
       const existingActivityIds = new Set((existing?.data?.activity ?? []).map((a) => a.id));
       const newActivity = parsed.data.activity.filter((a) => !existingActivityIds.has(a.id));
       const merged = mergeBoard(existing?.data ?? null, parsed.data);
+      // A comment that newly says @bot is logged in the same write.
+      const asked = requestActivity(existing?.data ?? null, merged, new Date().toISOString());
+      if (asked.length) merged.activity = [...asked, ...merged.activity].slice(0, ACTIVITY_CAP);
       const cond = existing ? (existing.etag ? { onlyIfMatch: existing.etag } : {}) : { onlyIfNew: true };
       const res = await store.setJSON('board', merged, cond);
       if (res.modified || (existing && !existing.etag)) {
@@ -99,6 +103,7 @@ export default async (req: Request): Promise<Response> => {
           }),
         );
         await fireStatusChangeWebhooks(store, newActivity, merged.projects as unknown as { id: string; name: string }[]);
+        await syncBotRequests(store, existing?.data ?? null, merged);
         await emitNotifications(store, existing?.data ?? null, merged);
         // `etag` lets the pusher's pollsync skip re-downloading its own write.
         return jsonResponse(200, { board: merged, etag: res.etag }, cors);

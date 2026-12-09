@@ -20,6 +20,7 @@ const ROWS: [NotifyType, string][] = [
   ['status', 'Status changes on my cards'],
   ['mention', 'Someone mentions me'],
   ['comment', 'New comments on my cards'],
+  ['card', 'Archive, delete, rename and date changes on my cards'],
 ];
 
 const PERMISSION_TEXT: Record<Exclude<Permission, 'default'>, string> = {

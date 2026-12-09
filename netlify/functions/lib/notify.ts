@@ -12,9 +12,10 @@
 
 import type { BoardBlob } from './boardMerge';
 
-export type NotifyType = 'assigned' | 'status' | 'mention' | 'comment';
+/** `card`: archive / delete / restore / rename / designed-date — opt-in only. */
+export type NotifyType = 'assigned' | 'status' | 'mention' | 'comment' | 'card';
 export type Popup = 'instant' | 'digest' | 'off';
-export const NOTIFY_TYPES: NotifyType[] = ['assigned', 'status', 'mention', 'comment'];
+export const NOTIFY_TYPES: NotifyType[] = ['assigned', 'status', 'mention', 'comment', 'card'];
 
 export interface NotifyPrefs {
   types: Record<NotifyType, { inbox: boolean; popup: Popup }>;
@@ -38,6 +39,7 @@ export const BUILT_IN_PREFS: NotifyPrefs = {
     status: { inbox: true, popup: 'instant' },
     mention: { inbox: true, popup: 'instant' },
     comment: { inbox: true, popup: 'digest' },
+    card: { inbox: false, popup: 'off' },
   },
   mutedProjects: [],
   quietHours: { enabled: false, start: '19:00', end: '08:00' },
@@ -58,6 +60,7 @@ export function resolvePrefs(...layers: (StoredPrefs | null | undefined)[]): Not
       status: { ...BUILT_IN_PREFS.types.status },
       mention: { ...BUILT_IN_PREFS.types.mention },
       comment: { ...BUILT_IN_PREFS.types.comment },
+      card: { ...BUILT_IN_PREFS.types.card },
     },
   };
   for (const layer of layers) {
@@ -115,6 +118,8 @@ export interface NotifyEvent {
   batch?: string;
   source: string;
   at: string;
+  /** A reply to something you asked for: bot or not, it is not noise. */
+  direct?: boolean;
 }
 
 export interface NotifyUser {
@@ -132,6 +137,7 @@ interface Row {
   svtPartner?: string;
   statusId?: string | null;
   preDesignStatusId?: string | null;
+  designedDate?: string | null;
   fields?: Record<string, unknown>;
   archivedAt?: string;
   deletedAt?: string;
@@ -145,6 +151,7 @@ interface Act {
   batchId?: string;
   runId?: string;
   source?: string;
+  updateId?: string;
   at: string;
 }
 interface Note {
@@ -224,9 +231,37 @@ export function deriveEvents(
   /** `${projectId}:${actor}` → the status events, so a reason note can fold in. */
   const statusEvents = new Map<string, NotifyEvent[]>();
 
+  // --- "SOW Bot answered your @bot request"
+  /** `${projectId}:${username}` told by an answer — not told again as a comment. */
+  const answeredFor = new Set<string>();
+  const noteById = new Map(((after.updates ?? []) as unknown as Note[]).map((u) => [u.id, u]));
+  for (const a of newActs) {
+    if (a.action !== 'bot-answered' || !a.updateId) continue;
+    const asked = noteById.get(a.updateId);
+    const row = rows.get(a.projectId!);
+    if (!asked || !row || row.deletedAt) continue;
+    for (const u of usersNamed(asked.by)) {
+      if (isSelf(u, a.actor ?? '')) continue;
+      answeredFor.add(`${a.projectId}:${u.username}`);
+      out.push({
+        kind: 'mention',
+        recipient: u.username,
+        projectId: a.projectId!,
+        projectName: row.name ?? 'Untitled',
+        actor: a.actor ?? '',
+        bot: true,
+        direct: true,
+        new: 'answered',
+        note: (asked.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 280),
+        source: `${a.id}:answered`,
+        at: a.at,
+      });
+    }
+  }
+
   for (const [projectId, acts] of actsByProject) {
     const row = rows.get(projectId);
-    if (!row || row.deletedAt) continue;
+    if (!row) continue;
     const prev = oldRows.get(projectId);
     // The field-change entry that best explains this diff, else the newest one.
     const explain = (...fields: string[]) =>
@@ -240,6 +275,28 @@ export function deriveEvents(
       batch: a.runId ?? a.batchId,
       at: a.at,
     });
+
+    // --- archive / delete / restore / rename / designed date (opt-in `card`)
+    if (prev) {
+      const changed: [boolean, string, string, string?][] = [
+        [!prev.deletedAt && !!row.deletedAt, 'deletedAt', 'deleted'],
+        [!prev.archivedAt && !!row.archivedAt && !row.deletedAt, 'archivedAt', 'archived'],
+        [!!prev.archivedAt && !row.archivedAt, 'archivedAt', 'restored'],
+        [prev.name !== row.name, 'name', 'renamed', `${prev.name} → ${row.name}`],
+        [(prev.designedDate ?? null) !== (row.designedDate ?? null), 'designedDate', 'changed the designed date on', `${prev.designedDate ?? '—'} → ${row.designedDate ?? '—'}`],
+      ];
+      for (const [happened, field, verb, detail] of changed) {
+        const a = happened ? (acts.find((x) => field in (x.changes ?? {})) ?? acts[0]) : undefined;
+        if (!a) continue;
+        for (const person of new Set([...peopleOn(row, peopleFields).values()].map(key))) {
+          for (const u of usersNamed(person)) {
+            if (isSelf(u, a.actor ?? '')) continue;
+            out.push({ ...base(a), kind: 'card', recipient: u.username, new: verb, ...(detail ? { note: detail } : {}), source: `${a.id}:${verb}` });
+          }
+        }
+      }
+    }
+    if (row.deletedAt) continue;
 
     // --- assignments
     const had = peopleOn(prev, peopleFields);
@@ -305,7 +362,8 @@ export function deriveEvents(
     const mentioned = new Set<string>();
     for (const m of note.mentions ?? []) {
       const u = live.find((x) => key(x.username) === key(m.username));
-      if (!u || already.has(key(u.username)) || isSelf(u, note.by) || (!prior && !fresh(note.at))) continue;
+      // "@bot" is the request handle, never a person (see lib/mentions).
+      if (!u || u.username === 'bot' || already.has(key(u.username)) || isSelf(u, note.by) || (!prior && !fresh(note.at))) continue;
       mentioned.add(u.username);
       out.push({ ...base, kind: 'mention', recipient: u.username, source: `${note.id}:mention` });
     }
@@ -319,6 +377,7 @@ export function deriveEvents(
       for (const u of usersNamed(person)) {
         if (isSelf(u, note.by) || mentioned.has(u.username)) continue;
         if (isReason && folded.some((ev) => ev.recipient === u.username)) continue;
+        if (base.bot && answeredFor.has(`${note.projectId}:${u.username}`)) continue;
         out.push({ ...base, kind: 'comment', recipient: u.username, source: `${note.id}:comment` });
       }
     }
@@ -360,9 +419,12 @@ export function itemText(it: Pick<InboxItem, 'type' | 'actor' | 'projectName' | 
       if (many) return `${it.actor} moved ${many} cards → ${it.new}`;
       return `${it.actor} moved ${it.projectName}: ${it.old} → ${it.new}`;
     case 'mention':
+      if (it.new === 'answered') return `${it.actor} answered your request on ${it.projectName}`;
       return `${it.actor} mentioned you on ${it.projectName}`;
     case 'comment':
       return `${it.actor} commented on ${it.projectName}`;
+    case 'card':
+      return `${it.actor} ${it.new} ${it.projectName}`;
   }
 }
 
@@ -392,7 +454,7 @@ export function applyEvents(items: InboxItem[], events: NotifyEvent[], prefs: No
     const pref = prefs.types[type];
     if (!pref.inbox || prefs.mutedProjects.includes(ev.projectId)) continue;
     if (out.some((it) => it.sources.includes(ev.source))) continue;
-    const popup: Popup = ev.bot && !prefs.botChanges && type !== 'assigned' ? 'off' : pref.popup;
+    const popup: Popup = ev.bot && !prefs.botChanges && type !== 'assigned' && !ev.direct ? 'off' : pref.popup;
 
     // Same card, same kind, same person, still unread → one line, updated.
     let i = out.findIndex(

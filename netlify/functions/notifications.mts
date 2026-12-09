@@ -47,7 +47,7 @@ const Channel = z
 const HHMM = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 const PrefsSchema = z
   .object({
-    types: z.object({ assigned: Channel, status: Channel, mention: Channel, comment: Channel }).partial().strict(),
+    types: z.object({ assigned: Channel, status: Channel, mention: Channel, comment: Channel, card: Channel }).partial().strict(),
     mutedProjects: z.array(z.string().min(1).max(80)).max(500),
     quietHours: z.object({ enabled: z.boolean(), start: HHMM, end: HHMM }).strict(),
     timezone: z.string().min(1).max(60),

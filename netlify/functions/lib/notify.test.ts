@@ -121,9 +121,21 @@ describe('who hears what', () => {
     expect(derive(board(), after)).toMatchObject([{ kind: 'status', note: 'waiting on the city' }]);
   });
 
-  it('everything else is off: dates, renames, stars, people not on the card', () => {
-    const after = board({ projects: [row({ name: 'Smith 2', rating: 5, designedDate: '2026-12-01' })], activity: [act()] });
-    expect(derive(board(), after)).toEqual([]);
+  it('everything else is off by default: stars never; renames and dates only if opted in', () => {
+    expect(derive(board(), board({ projects: [row({ rating: 5 })], activity: [act()] }))).toEqual([]);
+    const after = board({ projects: [row({ name: 'Smith 2', designedDate: '2026-12-01' })], activity: [act()] });
+    const events = derive(board(), after);
+    expect(events.map((e) => e.kind)).toEqual(['card', 'card']);
+    expect(applyEvents([], events, defaults, NOW)).toEqual([]);
+    const [item] = applyEvents([], events.slice(0, 1), resolvePrefs({ types: { card: { inbox: true } } }), NOW);
+    expect(item).toMatchObject({ text: 'Omar renamed Smith 2', note: 'Smith → Smith 2', popup: 'off' });
+  });
+
+  it('archive and delete are opt-in card changes too', () => {
+    for (const [field, verb] of [['archivedAt', 'archived'], ['deletedAt', 'deleted']]) {
+      const after = board({ projects: [row({ [field]: iso() })], activity: [act({ action: 'archive' })] });
+      expect(derive(board(), after)).toMatchObject([{ kind: 'card', new: verb, recipient: 'aboud' }]);
+    }
   });
 
   it('ignores replayed ids and entries older than 48 h', () => {

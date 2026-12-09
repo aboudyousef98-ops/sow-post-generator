@@ -14,6 +14,7 @@
 import { createHash } from 'node:crypto';
 import { jsonResponse, readJsonBody } from './lib/guard';
 import { type BoardBlob, mergeBoard } from './lib/boardMerge';
+import { currentRequests, loadRequests, syncBotRequests } from './lib/mentions';
 import { emitNotifications } from './lib/notify';
 import { getSowpostStore, getSowpostStoreStrong } from './lib/store';
 import { authenticate, parseBearer, type BotIdentity, type TokenRecord } from './lib/botAuth';
@@ -151,6 +152,7 @@ async function applyToBoard(store: Store, incoming: Partial<BoardBlob>): Promise
     const cond = existing ? (existing.etag ? { onlyIfMatch: existing.etag } : {}) : { onlyIfNew: true };
     const res = await store.setJSON('board', merged, cond);
     if (res.modified || (existing && !existing.etag)) {
+      await syncBotRequests(store, existing?.data ?? null, merged);
       await emitNotifications(store, existing?.data ?? null, merged);
       return merged;
     }
@@ -456,6 +458,14 @@ export default async (req: Request): Promise<Response> => {
     // GET /changes
     if (seg.length === 1 && seg[0] === 'changes' && method === 'GET') {
       return await getChanges(store, url);
+    }
+    // GET /mentions — the @bot request feed
+    if (seg.length === 1 && seg[0] === 'mentions' && method === 'GET') {
+      return await getMentions(store, url);
+    }
+    // POST /mentions/:updateId/answer
+    if (seg.length === 3 && seg[0] === 'mentions' && seg[2] === 'answer' && method === 'POST') {
+      return await answerMention(store, req, seg[1], who);
     }
     // POST /changes/runs/:runId/revert
     if (seg.length === 4 && seg[0] === 'changes' && seg[1] === 'runs' && seg[3] === 'revert' && method === 'POST') {
@@ -1498,6 +1508,10 @@ async function addUpdate(store: Store, req: Request, id: string, who: BotIdentit
     appendIncoming = parsed.events;
   }
 
+  if (body.answers !== undefined && !upsert) {
+    return err(400, 'answers is for PATCH or POST with upsert: true — an answer goes in your one note');
+  }
+
   // Idempotency-Key (honoured here from 2026-12-09 — it used to be ignored, so
   // a retried post after a timeout left two copies of the same note). A replay
   // answers `200 {idempotent: true, update}` with the note the FIRST call
@@ -1528,6 +1542,9 @@ async function addUpdate(store: Store, req: Request, id: string, who: BotIdentit
   );
   if (!lock.ok) return rowRefusal(lock);
   const now = new Date().toISOString();
+  const answers = await planAnswers(store, board, id, body.answers, who, now);
+  if ('error' in answers) return err(400, answers.error);
+  const answerReport = body.answers === undefined ? {} : { answeredIds: answers.answeredIds, skippedAnswers: answers.skippedAnswers };
 
   // --- upsert: edit my existing note instead of adding another ---------------
   if (upsert) {
@@ -1535,7 +1552,8 @@ async function addUpdate(store: Store, req: Request, id: string, who: BotIdentit
     // first. Deleted notes do not count (a deleted note is gone; the next
     // upsert starts a fresh one), and neither does anybody else's.
     const mine = ((board.updates ?? []) as unknown as ApiUpdate[])
-      .filter((u) => u.projectId === id && !u.deleted && u.by === who.displayName && (u.kind ?? 'note') === 'note')
+      // Replies are not "my note": editing one would leave the real note stale.
+      .filter((u) => u.projectId === id && !u.deleted && !u.parentId && u.by === who.displayName && (u.kind ?? 'note') === 'note')
       .sort((a, b) => b.at.localeCompare(a.at));
     if (mine.length) {
       const before = mine[0];
@@ -1566,21 +1584,26 @@ async function addUpdate(store: Store, req: Request, id: string, who: BotIdentit
       if (dryRun) {
         return jsonResponse(
           200,
-          { dryRun: true, result: unchanged ? 'unchanged' : 'updated', created: false, update: unchanged ? before : after, ...appendReport, ...duplicatesReport },
+          { dryRun: true, result: unchanged ? 'unchanged' : 'updated', created: false, update: unchanged ? before : after, ...appendReport, ...duplicatesReport, ...answerReport },
           undefined,
         );
       }
       if (unchanged) {
+        // The note needs no edit, but an answer may still need recording.
+        if (answers.entries.length) {
+          const logged = await applyToBoard(store, { activity: answers.entries as never[] });
+          if (!logged) return err(503, 'conflict, retry');
+        }
         // Recorded too: a retry with the same key must get the same answer.
         await recordIdempotency(store, idem, { updateId: before.id }, Date.parse(now));
-        return jsonResponse(200, { result: 'unchanged', created: false, noop: true, update: before, ...appendReport, ...duplicatesReport }, undefined);
+        return jsonResponse(200, { result: 'unchanged', created: false, noop: !answers.entries.length, update: before, ...appendReport, ...duplicatesReport, ...answerReport }, undefined);
       }
       const editActivity: Activity = { id: uuid(), projectId: id, actor: who.displayName, action: 'update-edit', batchId: uuid(), source: 'api', ...runTag(who), at: now };
-      const mergedEdit = await applyToBoard(store, { updates: [after as never], activity: [editActivity as never] });
+      const mergedEdit = await applyToBoard(store, { updates: [after as never], activity: [editActivity, ...answers.entries] as never[] });
       if (!mergedEdit) return err(503, 'conflict, retry');
       await recordIdempotency(store, idem, { updateId: after.id }, Date.parse(now));
       console.log(JSON.stringify({ at: now, endpoint: 'bot', op: 'update-upsert', id: id.slice(0, 8), by: who.username }));
-      return jsonResponse(200, { result: 'updated', created: false, update: after, ...appendReport, ...duplicatesReport }, undefined);
+      return jsonResponse(200, { result: 'updated', created: false, update: after, ...appendReport, ...duplicatesReport, ...answerReport }, undefined);
     }
     // No note of mine yet → fall through and create one. `appendEvents` on a
     // note that does not exist is simply its first events.
@@ -1603,7 +1626,7 @@ async function addUpdate(store: Store, req: Request, id: string, who: BotIdentit
   // `result`/`created` only in upsert mode, so a plain post answers exactly
   // the body it always has.
   const upsertReport = upsert ? { result: 'created', created: true } : {};
-  if (dryRun) return jsonResponse(200, { dryRun: true, ...upsertReport, update }, undefined);
+  if (dryRun) return jsonResponse(200, { dryRun: true, ...upsertReport, ...answerReport, update }, undefined);
   const activity: Activity = {
     id: idem ? idemId(idem, 'activity', idemDay) : uuid(),
     projectId: id,
@@ -1614,11 +1637,88 @@ async function addUpdate(store: Store, req: Request, id: string, who: BotIdentit
     ...runTag(who),
     at: now,
   };
-  const merged = await applyToBoard(store, { updates: [update as never], activity: [activity as never] });
+  const merged = await applyToBoard(store, { updates: [update as never], activity: [activity, ...answers.entries] as never[] });
   if (!merged) return err(503, 'conflict, retry');
   await recordIdempotency(store, idem, { updateId: update.id }, Date.parse(now));
   console.log(JSON.stringify({ at: now, endpoint: 'bot', op: 'update', id: id.slice(0, 8), by: who.username }));
-  return jsonResponse(201, { ...upsertReport, update }, undefined);
+  return jsonResponse(201, { ...upsertReport, ...answerReport, update }, undefined);
+}
+
+// ---- @bot mentions (item 10) -------------------------------------------------
+
+const ANSWERS_MAX = 20;
+
+/** `answers: [updateId]` on a note write: which @bot requests this note answers. */
+async function planAnswers(
+  store: Store,
+  board: BoardBlob,
+  projectId: string,
+  raw: unknown,
+  who: BotIdentity,
+  now: string,
+): Promise<{ error: string } | { entries: Activity[]; answeredIds: string[]; skippedAnswers: string[] }> {
+  const none = { entries: [], answeredIds: [], skippedAnswers: [] };
+  if (raw === undefined) return none;
+  if (!Array.isArray(raw) || raw.length > ANSWERS_MAX || raw.some((x) => typeof x !== 'string' || !x)) {
+    return { error: `answers must be a list of at most ${ANSWERS_MAX} update ids` };
+  }
+  const requests = new Map(currentRequests(await loadRequests(store), board).map((r) => [r.updateId, r]));
+  const entries: Activity[] = [];
+  const answeredIds: string[] = [];
+  const skippedAnswers: string[] = [];
+  for (const updateId of new Set(raw as string[])) {
+    const request = requests.get(updateId);
+    if (!request || request.projectId !== projectId) return { error: `answers: ${updateId} is not an @bot request on this project` };
+    // Already answered, or withdrawn by its author: nothing to record.
+    if (request.status !== 'open') {
+      skippedAnswers.push(updateId);
+      continue;
+    }
+    answeredIds.push(updateId);
+    entries.push(answerEntry(projectId, updateId, who, now));
+  }
+  return { entries, answeredIds, skippedAnswers };
+}
+
+function answerEntry(projectId: string, updateId: string, who: BotIdentity, now: string): Activity {
+  return { id: uuid(), projectId, updateId, actor: who.displayName, action: 'bot-answered', batchId: uuid(), source: 'api', ...runTag(who), at: now };
+}
+
+async function getMentions(store: Store, url: URL): Promise<Response> {
+  const status = url.searchParams.get('status') ?? 'open';
+  if (!['open', 'answered', 'all'].includes(status)) return err(400, 'status must be open, answered or all');
+  const since = url.searchParams.get('since');
+  const board = await readBoard(store);
+  const names = new Map((board.projects as unknown as Project[]).filter((p) => !p.deletedAt).map((p) => [p.id, p.name]));
+  const texts = new Map(((board.updates ?? []) as unknown as ApiUpdate[]).map((u) => [u.id, u]));
+  const mentions = currentRequests(await loadRequests(store), board)
+    .filter((r) => (status === 'all' ? true : r.status === status))
+    .filter((r) => (since ? r.at >= since : true))
+    .filter((r) => names.has(r.projectId))
+    .map((r) => {
+      const u = texts.get(r.updateId);
+      return { ...r, projectName: names.get(r.projectId), text: u && !u.deleted ? u.text : null };
+    });
+  return jsonResponse(200, { mentions }, undefined);
+}
+
+async function answerMention(store: Store, req: Request, updateId: string, who: BotIdentity): Promise<Response> {
+  const body = (await readJsonBody(req)) as Record<string, unknown> | null | 'too-large';
+  if (body === 'too-large') return err(413, 'payload too large');
+  if (body?.dryRun !== undefined && typeof body.dryRun !== 'boolean') return err(400, 'dryRun must be a boolean');
+  const board = await readBoard(store);
+  const request = currentRequests(await loadRequests(store), board).find((r) => r.updateId === updateId);
+  const project = (board.projects as unknown as Project[]).find((p) => p.id === request?.projectId);
+  if (!request || !project || project.deletedAt) return err(404, 'no such @bot request');
+  if (request.status === 'answered') return jsonResponse(200, { result: 'already_answered', mention: request }, undefined);
+  if (request.status === 'withdrawn') return err(409, 'that request was withdrawn by its author');
+  const now = new Date().toISOString();
+  const mention = { ...request, status: 'answered', answeredAt: now, answeredBy: who.displayName };
+  if (body?.dryRun === true) return jsonResponse(200, { dryRun: true, result: 'answered', mention }, undefined);
+  // No row lock: this writes a log entry only, so an archived card can be answered.
+  const merged = await applyToBoard(store, { activity: [answerEntry(request.projectId, updateId, who, now) as never] });
+  if (!merged) return err(503, 'conflict, retry');
+  return jsonResponse(200, { result: 'answered', mention }, undefined);
 }
 
 // ---- PATCH /projects/:id/updates/:updateId -----------------------------------
@@ -1634,6 +1734,7 @@ interface ApiUpdate {
   editedAt?: string;
   editedBy?: string;
   deleted?: { at: string; by: string };
+  parentId?: string;
   /** The red line at the top of the timeline card (2026-12-04). */
   headline?: string;
   /** The timeline itself (2026-12-04). Absent on every note written before. */
@@ -1687,7 +1788,7 @@ async function editUpdate(store: Store, req: Request, projectId: string, updateI
   if (wantsEvents && wantsAppend) {
     return err(400, 'send either events (a full replace) or appendEvents (an append), never both');
   }
-  if (body.text === undefined && !wantsHeadline && !wantsEvents && !wantsAppend) {
+  if (body.text === undefined && !wantsHeadline && !wantsEvents && !wantsAppend && body.answers === undefined) {
     return err(400, 'nothing to change — send text, headline, events or appendEvents');
   }
 
@@ -1773,7 +1874,11 @@ async function editUpdate(store: Store, req: Request, projectId: string, updateI
   // Before the noop check, exactly as PATCH /projects/:id returns its dryRun
   // before its own: a caller testing a body should get ONE response shape,
   // whatever the row happens to hold already.
-  if (dryRun) return jsonResponse(200, { dryRun: true, update: after, ...appendReport }, undefined);
+  const answers = await planAnswers(store, board, projectId, body.answers, who, now);
+  if ('error' in answers) return err(400, answers.error);
+  const answerReport = body.answers === undefined ? {} : { answeredIds: answers.answeredIds, skippedAnswers: answers.skippedAnswers };
+
+  if (dryRun) return jsonResponse(200, { dryRun: true, update: after, ...appendReport, ...answerReport }, undefined);
 
   // Nothing actually moved — the retried append lands here, which is what
   // makes a repeat call cost no activity entry and no `editedAt` bump.
@@ -1782,7 +1887,14 @@ async function editUpdate(store: Store, req: Request, projectId: string, updateI
     (after.headline ?? null) === (before.headline ?? null) &&
     sameSowBotEvents(after.events, before.events);
   if (unchanged) {
-    return jsonResponse(200, { update: before, noop: true, ...appendReport }, undefined);
+    if (!answers.entries.length) {
+      return jsonResponse(200, { update: before, noop: true, ...appendReport, ...answerReport }, undefined);
+    }
+    // Only the answer to record: the note itself is left as it was.
+    const logged = await applyToBoard(store, { activity: answers.entries as never[] });
+    if (!logged) return err(503, 'conflict, retry');
+    await recordIdempotency(store, idem, { updateId }, Date.parse(now));
+    return jsonResponse(200, { update: before, ...appendReport, ...answerReport }, undefined);
   }
 
   const activity: Activity = {
@@ -1796,11 +1908,11 @@ async function editUpdate(store: Store, req: Request, projectId: string, updateI
     at: now,
   };
 
-  const merged = await applyToBoard(store, { updates: [after as never], activity: [activity as never] });
+  const merged = await applyToBoard(store, { updates: [after as never], activity: [activity, ...answers.entries] as never[] });
   if (!merged) return err(503, 'conflict, retry');
   await recordIdempotency(store, idem, { updateId }, Date.parse(now));
   console.log(JSON.stringify({ at: now, endpoint: 'bot', op: 'update-edit', id: updateId.slice(0, 8), by: who.username }));
-  return jsonResponse(200, { update: after, ...appendReport }, undefined);
+  return jsonResponse(200, { update: after, ...appendReport, ...answerReport }, undefined);
 }
 
 // ---- POST /changes/:batchId/revert ------------------------------------------

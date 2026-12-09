@@ -68,6 +68,7 @@ export const TYPE_LABEL: Record<NotifyType, string> = {
   status: 'Status',
   mention: 'Mention',
   comment: 'Comment',
+  card: 'Card',
 };
 
 export function filterItems(items: InboxItem[], filter: InboxFilter): InboxItem[] {
