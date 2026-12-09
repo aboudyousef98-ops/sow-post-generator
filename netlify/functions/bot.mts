@@ -14,7 +14,8 @@
 import { createHash } from 'node:crypto';
 import { jsonResponse, readJsonBody } from './lib/guard';
 import { type BoardBlob, mergeBoard } from './lib/boardMerge';
-import { currentRequests, loadRequests, syncBotRequests } from './lib/mentions';
+import { botOfUser } from './lib/bots';
+import { currentRequests, loadBots, loadRequests, syncBotRequests } from './lib/mentions';
 import { emitNotifications } from './lib/notify';
 import { pushAfterWrite } from './lib/push';
 import { getSowpostStore, getSowpostStoreStrong } from './lib/store';
@@ -462,7 +463,7 @@ export default async (req: Request): Promise<Response> => {
     }
     // GET /mentions — the @bot request feed
     if (seg.length === 1 && seg[0] === 'mentions' && method === 'GET') {
-      return await getMentions(store, url);
+      return await getMentions(store, url, who);
     }
     // POST /mentions/:updateId/answer
     if (seg.length === 3 && seg[0] === 'mentions' && seg[2] === 'answer' && method === 'POST') {
@@ -1544,7 +1545,7 @@ async function addUpdate(store: Store, req: Request, id: string, who: BotIdentit
   if (!lock.ok) return rowRefusal(lock);
   const now = new Date().toISOString();
   const answers = await planAnswers(store, board, id, body.answers, who, now);
-  if ('error' in answers) return err(400, answers.error);
+  if ('error' in answers) return err(answers.status ?? 400, answers.error);
   const answerReport = body.answers === undefined ? {} : { answeredIds: answers.answeredIds, skippedAnswers: answers.skippedAnswers };
 
   // --- upsert: edit my existing note instead of adding another ---------------
@@ -1649,7 +1650,18 @@ async function addUpdate(store: Store, req: Request, id: string, who: BotIdentit
 
 const ANSWERS_MAX = 20;
 
-/** `answers: [updateId]` on a note write: which @bot requests this note answers. */
+/**
+ * The bot this token speaks for — the registry entry whose account owns the
+ * token. A token whose user is no bot has no queue and answers nothing.
+ */
+async function callerBot(store: Store, who: BotIdentity) {
+  const bots = await loadBots(store);
+  return { bots, bot: botOfUser(who.username, bots) };
+}
+
+const NOT_A_BOT = 'this token is not linked to a bot — only a registered bot has an @mention queue';
+
+/** `answers: [updateId]` on a note write: which of MY requests this note answers. */
 async function planAnswers(
   store: Store,
   board: BoardBlob,
@@ -1657,42 +1669,52 @@ async function planAnswers(
   raw: unknown,
   who: BotIdentity,
   now: string,
-): Promise<{ error: string } | { entries: Activity[]; answeredIds: string[]; skippedAnswers: string[] }> {
+): Promise<{ error: string; status?: number } | { entries: Activity[]; answeredIds: string[]; skippedAnswers: string[] }> {
   const none = { entries: [], answeredIds: [], skippedAnswers: [] };
   if (raw === undefined) return none;
   if (!Array.isArray(raw) || raw.length > ANSWERS_MAX || raw.some((x) => typeof x !== 'string' || !x)) {
     return { error: `answers must be a list of at most ${ANSWERS_MAX} update ids` };
   }
-  const requests = new Map(currentRequests(await loadRequests(store), board).map((r) => [r.updateId, r]));
+  const { bots, bot } = await callerBot(store, who);
+  if (!bot) return { error: NOT_A_BOT, status: 403 };
+  const all = currentRequests(await loadRequests(store), board, bots);
+  const mine = new Map(all.filter((r) => r.bot === bot.handle).map((r) => [r.updateId, r]));
   const entries: Activity[] = [];
   const answeredIds: string[] = [];
   const skippedAnswers: string[] = [];
   for (const updateId of new Set(raw as string[])) {
-    const request = requests.get(updateId);
-    if (!request || request.projectId !== projectId) return { error: `answers: ${updateId} is not an @bot request on this project` };
+    const request = mine.get(updateId);
+    if (!request && all.some((r) => r.updateId === updateId && r.projectId === projectId)) {
+      return { error: `answers: ${updateId} is addressed to another bot, not @${bot.handle}`, status: 403 };
+    }
+    if (!request || request.projectId !== projectId) return { error: `answers: ${updateId} is not an @${bot.handle} request on this project` };
     // Already answered, or withdrawn by its author: nothing to record.
     if (request.status !== 'open') {
       skippedAnswers.push(updateId);
       continue;
     }
     answeredIds.push(updateId);
-    entries.push(answerEntry(projectId, updateId, who, now));
+    entries.push(answerEntry(projectId, updateId, who, bot.handle, now));
   }
   return { entries, answeredIds, skippedAnswers };
 }
 
-function answerEntry(projectId: string, updateId: string, who: BotIdentity, now: string): Activity {
-  return { id: uuid(), projectId, updateId, actor: who.displayName, action: 'bot-answered', batchId: uuid(), source: 'api', ...runTag(who), at: now };
+function answerEntry(projectId: string, updateId: string, who: BotIdentity, handle: string, now: string): Activity {
+  return { id: uuid(), projectId, updateId, bot: handle, actor: who.displayName, action: 'bot-answered', batchId: uuid(), source: 'api', ...runTag(who), at: now };
 }
 
-async function getMentions(store: Store, url: URL): Promise<Response> {
+async function getMentions(store: Store, url: URL, who: BotIdentity): Promise<Response> {
   const status = url.searchParams.get('status') ?? 'open';
   if (!['open', 'answered', 'all'].includes(status)) return err(400, 'status must be open, answered or all');
   const since = url.searchParams.get('since');
+  const { bots, bot } = await callerBot(store, who);
+  if (!bot) return err(403, NOT_A_BOT);
   const board = await readBoard(store);
   const names = new Map((board.projects as unknown as Project[]).filter((p) => !p.deletedAt).map((p) => [p.id, p.name]));
   const texts = new Map(((board.updates ?? []) as unknown as ApiUpdate[]).map((u) => [u.id, u]));
-  const mentions = currentRequests(await loadRequests(store), board)
+  // Only MY queue: a request addressed to another bot is not visible here.
+  const mentions = currentRequests(await loadRequests(store), board, bots)
+    .filter((r) => r.bot === bot.handle)
     .filter((r) => (status === 'all' ? true : r.status === status))
     .filter((r) => (since ? r.at >= since : true))
     .filter((r) => names.has(r.projectId))
@@ -1707,17 +1729,21 @@ async function answerMention(store: Store, req: Request, updateId: string, who: 
   const body = (await readJsonBody(req)) as Record<string, unknown> | null | 'too-large';
   if (body === 'too-large') return err(413, 'payload too large');
   if (body?.dryRun !== undefined && typeof body.dryRun !== 'boolean') return err(400, 'dryRun must be a boolean');
+  const { bots, bot } = await callerBot(store, who);
+  if (!bot) return err(403, NOT_A_BOT);
   const board = await readBoard(store);
-  const request = currentRequests(await loadRequests(store), board).find((r) => r.updateId === updateId);
+  const all = currentRequests(await loadRequests(store), board, bots).filter((r) => r.updateId === updateId);
+  const request = all.find((r) => r.bot === bot.handle);
+  if (!request && all.length) return err(403, `that request is addressed to another bot, not @${bot.handle}`);
   const project = (board.projects as unknown as Project[]).find((p) => p.id === request?.projectId);
-  if (!request || !project || project.deletedAt) return err(404, 'no such @bot request');
+  if (!request || !project || project.deletedAt) return err(404, `no such @${bot.handle} request`);
   if (request.status === 'answered') return jsonResponse(200, { result: 'already_answered', mention: request }, undefined);
   if (request.status === 'withdrawn') return err(409, 'that request was withdrawn by its author');
   const now = new Date().toISOString();
   const mention = { ...request, status: 'answered', answeredAt: now, answeredBy: who.displayName };
   if (body?.dryRun === true) return jsonResponse(200, { dryRun: true, result: 'answered', mention }, undefined);
   // No row lock: this writes a log entry only, so an archived card can be answered.
-  const merged = await applyToBoard(store, { activity: [answerEntry(request.projectId, updateId, who, now) as never] });
+  const merged = await applyToBoard(store, { activity: [answerEntry(request.projectId, updateId, who, bot.handle, now) as never] });
   if (!merged) return err(503, 'conflict, retry');
   return jsonResponse(200, { result: 'answered', mention }, undefined);
 }
@@ -1876,7 +1902,7 @@ async function editUpdate(store: Store, req: Request, projectId: string, updateI
   // before its own: a caller testing a body should get ONE response shape,
   // whatever the row happens to hold already.
   const answers = await planAnswers(store, board, projectId, body.answers, who, now);
-  if ('error' in answers) return err(400, answers.error);
+  if ('error' in answers) return err(answers.status ?? 400, answers.error);
   const answerReport = body.answers === undefined ? {} : { answeredIds: answers.answeredIds, skippedAnswers: answers.skippedAnswers };
 
   if (dryRun) return jsonResponse(200, { dryRun: true, update: after, ...appendReport, ...answerReport }, undefined);

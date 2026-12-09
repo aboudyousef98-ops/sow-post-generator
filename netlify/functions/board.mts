@@ -13,7 +13,7 @@
 
 import { guardRequest, jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
 import { ACTIVITY_CAP, type BoardBlob, PutSchema, mergeBoard } from './lib/boardMerge';
-import { requestActivity, syncBotRequests } from './lib/mentions';
+import { loadBots, requestActivity, syncBotRequests } from './lib/mentions';
 import { emitNotifications } from './lib/notify';
 import { pushAfterWrite } from './lib/push';
 import { getSowpostStore } from './lib/store';
@@ -87,7 +87,7 @@ export default async (req: Request): Promise<Response> => {
       const newActivity = parsed.data.activity.filter((a) => !existingActivityIds.has(a.id));
       const merged = mergeBoard(existing?.data ?? null, parsed.data);
       // A comment that newly says @bot is logged in the same write.
-      const asked = requestActivity(existing?.data ?? null, merged, new Date().toISOString());
+      const asked = requestActivity(existing?.data ?? null, merged, new Date().toISOString(), await loadBots(store));
       if (asked.length) merged.activity = [...asked, ...merged.activity].slice(0, ACTIVITY_CAP);
       const cond = existing ? (existing.etag ? { onlyIfMatch: existing.etag } : {}) : { onlyIfNew: true };
       const res = await store.setJSON('board', merged, cond);

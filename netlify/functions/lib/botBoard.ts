@@ -158,8 +158,10 @@ export interface Activity {
   source?: string;
   /** The caller's `X-Bot-Run-Id` — groups every write of one bot run. */
   runId?: string;
-  /** `bot-request` / `bot-answered`: the comment that asked @bot. */
+  /** `bot-request` / `bot-answered`: the comment that asked a bot. */
   updateId?: string;
+  /** `bot-request` / `bot-answered`: that bot's handle (absent = `sowbot`, from before handles). */
+  bot?: string;
   at: string;
 }
 

@@ -265,6 +265,8 @@ export interface BoardActivity {
     | 'bot-request' | 'bot-answered';
   /** `bot-request` / `bot-answered`: the comment concerned. */
   updateId?: string;
+  /** `bot-request` / `bot-answered`: the bot's handle (absent = `sowbot`). */
+  bot?: string;
   /** key → old/new. Label/person values are stored as display strings. */
   changes?: Record<string, { old: string; new: string }>;
   /**

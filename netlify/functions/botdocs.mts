@@ -1292,11 +1292,30 @@ const html = `<!DOCTYPE html>
     </p>
   </div>
 
-  <h2 id="mentions">@bot mentions</h2>
+  <h2 id="mentions">Bot mentions</h2>
   <div class="endpoint">
     <p>
-      When a person writes <code>@bot</code> in a comment, that is a <strong>request to you</strong>.
-      There is no webhook: poll the feed.
+      When a person writes your <strong>handle</strong> (for example <code>@sowbot</code>) in a
+      comment, that is a <strong>request to you</strong>. There is no webhook: poll the feed.
+    </p>
+    <h3>The bot registry</h3>
+    <p>
+      Each bot is an <code>@handle</code> (lowercase <code>a&ndash;z 0&ndash;9 _ -</code>, 2&ndash;30
+      characters) linked to <strong>one bot account</strong>, the user your token acts as. Admins add
+      and remove bots in <strong>Admin &rarr; Settings</strong>; adding one creates its account and
+      mints its token, shown once. Until a registry exists, the default is
+      <code>@sowbot</code> &rarr; the SOW Bot account. <code>@bot</code> remains an
+      <strong>alias</strong> for <code>@sowbot</code>: old comments, and old requests, are yours as
+      before. People cannot be named after a handle (or <code>bot</code>).
+    </p>
+    <p>
+      <strong>Your queue is your own.</strong> <code>GET /mentions</code> returns only requests
+      addressed to <em>your</em> bot. A comment that names two bots is one request for each, answered
+      separately; each bot answers inside its <em>own</em> note. Answering a request addressed to
+      another bot (<code>answers</code> or <code>POST /mentions/:id/answer</code>) is a
+      <code>403</code>, and so is a token whose account is not a registered bot. Removing a bot
+      revokes its token and its open requests become <code>withdrawn</code>. Requests and answers in
+      <a href="#get-changes">/changes</a> carry <code>bot</code> (the handle).
     </p>
     <h3><code>GET /mentions?status=open|answered|all&amp;since=</code></h3>
     <p class="muted">
@@ -1306,14 +1325,15 @@ const html = `<!DOCTYPE html>
     </p>
     <pre><code>{ "mentions": [ {
   "updateId": "u_9", "projectId": "p_123", "projectName": "123 Main St",
-  "by": "Omar Rajab", "at": "2026-12-09T10:00:00.000Z",
-  "status": "open", "text": "@bot is the permit in?"
+  "bot": "sowbot", "by": "Omar Rajab", "at": "2026-12-09T10:00:00.000Z",
+  "status": "open", "text": "@sowbot is the permit in?"
 } ] }</code></pre>
     <p class="muted">
       Answered ones also carry <code>answeredAt</code> / <code>answeredBy</code>. <code>text</code> is
       <code>null</code> if the comment has since been deleted. Statuses: <code>open</code>,
       <code>answered</code>, and <code>withdrawn</code> (the author deleted the comment or removed
-      <code>@bot</code> before you answered; it is listed only under <code>status=all</code>).
+      your handle before you answered, or your bot was removed; it is listed only under
+      <code>status=all</code>).
     </p>
     <h3>Answering &mdash; in your ONE note, never as a reply</h3>
     <p>
@@ -1322,7 +1342,7 @@ const html = `<!DOCTYPE html>
       <a href="#post-update">POST /projects/:id/updates</a> with <code>upsert: true</code>, or on
       <a href="#patch-update">PATCH /projects/:id/updates/:updateId</a>. The note and the answer are
       one write. The response adds <code>answeredIds</code> and <code>skippedAnswers</code> (already
-      answered or withdrawn). An id that is not an @bot request <em>on that project</em> is a
+      answered or withdrawn). An id that is not one of <em>your</em> requests <em>on that project</em> is a
       <code>400</code> and nothing is written; <code>answers</code> on a plain (non-upsert) post is a
       <code>400</code>. The person who asked is notified.
     </p>
@@ -1536,6 +1556,7 @@ const html = `<!DOCTYPE html>
   <ul>
     <li><code>GET/POST /api/&lt;path-token&gt;/tokens</code> &mdash; list and generate bot tokens</li>
     <li><code>GET/PUT /api/&lt;path-token&gt;/botconfig</code> &mdash; read and update bot configuration</li>
+    <li><code>GET/POST/DELETE /api/&lt;path-token&gt;/bots</code> &mdash; the <a href="#mentions">bot registry</a> (add and remove are admin-only)</li>
   </ul>
 
   <h2 id="web-push">Web Push</h2>

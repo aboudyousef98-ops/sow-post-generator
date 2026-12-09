@@ -9,6 +9,7 @@
 
 import { z } from 'zod';
 import { guardRequest, jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
+import { type Bot, DEFAULT_BOTS, isReservedName } from './lib/bots';
 import { getSowpostStore } from './lib/store';
 
 const UserSchema = z.object({ username: z.string().min(1), updatedAt: z.string().min(1) }).loose();
@@ -59,6 +60,21 @@ export default async (req: Request): Promise<Response> => {
     if (body === 'too-large') return jsonResponse(413, { error: 'payload too large' }, cors);
     const parsed = PutSchema.safeParse(body);
     if (!parsed.success) return jsonResponse(400, { error: 'bad payload' }, cors);
+
+    // A person may not be called by a bot's handle (or "bot"): "@sowbot" must
+    // always mean the bot. Only a NEW or CHANGED name is refused, so a roster
+    // that somehow holds one already can still be saved.
+    const bots = ((await store.get('bots', { type: 'json' })) as Bot[] | null) ?? DEFAULT_BOTS;
+    const stored = new Map((((await store.get('users', { type: 'json' })) as AnyUser[] | null) ?? []).map((u) => [u.username, u]));
+    for (const u of parsed.data.users) {
+      const before = stored.get(u.username);
+      for (const field of ['username', 'displayName'] as const) {
+        const value = u[field];
+        if (typeof value === 'string' && isReservedName(value, bots) && before?.[field] !== value) {
+          return jsonResponse(400, { error: `"${value}" is reserved for a bot`, code: 'reserved_name', field }, cors);
+        }
+      }
+    }
 
     for (let attempt = 0; attempt < 5; attempt++) {
       const existing = (await store.getWithMetadata('users', { type: 'json' })) as

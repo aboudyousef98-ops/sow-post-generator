@@ -136,6 +136,17 @@
   to = "/.netlify/functions/notifications"
   status = 200
 
+# Bot registry (multi-bot handles): the list, and add / remove (admin).
+[[redirects]]
+  from = "/api/:token/bots"
+  to = "/.netlify/functions/bots"
+  status = 200
+
+[[redirects]]
+  from = "/api/:token/bots/*"
+  to = "/.netlify/functions/bots"
+  status = 200
+
 # Public API docs page (no token values).
 [[redirects]]
   from = "/api/docs"
