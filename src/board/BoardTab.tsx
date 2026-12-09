@@ -308,6 +308,8 @@ interface Props {
   onOpenCompose: (project: BoardProject) => void;
   /** Row to highlight/scroll to when arriving from a Compose chip. */
   focusId?: string | null;
+  /** With focusId: also open the row's updates thread or activity log. */
+  focusTarget?: 'thread' | 'activity' | null;
   onFocusHandled?: () => void;
 }
 
@@ -1081,6 +1083,7 @@ export default function BoardTab({
   records,
   onOpenCompose,
   focusId,
+  focusTarget,
   onFocusHandled,
 }: Props) {
   /**
@@ -1325,6 +1328,8 @@ export default function BoardTab({
     else if (isReviewLabel(label)) setReviewOpen(true);
     else if (isOutOfScopeLabel(label)) setScopeOpen(true);
     setHighlightId(focusId);
+    if (project && focusTarget === 'thread') setUpdatesFor(project);
+    if (project && focusTarget === 'activity') setActivityFor(project);
     const scroll = setTimeout(() => {
       document.querySelector(`[data-project-id="${focusId}"]`)?.scrollIntoView({ block: 'center' });
     }, 50);

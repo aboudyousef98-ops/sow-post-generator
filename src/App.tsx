@@ -715,6 +715,8 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
   // ---- Board → Compose (one-way: the board controls Compose) --------------
 
   const [boardFocusId, setBoardFocusId] = useState<string | null>(null);
+  /** Set by a notification: also open that row's thread or activity log. */
+  const [boardFocusTarget, setBoardFocusTarget] = useState<'thread' | 'activity' | null>(null);
 
   /** The Compose chip's jump back to the board, row highlighted. */
   const openBoardAt = useCallback((projectId: string) => {
@@ -895,14 +897,16 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
           </span>
         </span>
         {/* Aboud 2026-10-17 #10 — see lib/notifications.ts for the decision. */}
-        <NotificationBell
-          board={boardState}
-          me={session?.displayName ?? settings.lastAuthor ?? settings.authors[0] ?? ''}
-          onOpen={(project) => {
-            setBoardFocusId(project.id);
-            setTab('board');
-          }}
-        />
+        {session && (
+          <NotificationBell
+            user={session.username}
+            onOpen={(projectId, target) => {
+              setBoardFocusTarget(target);
+              setBoardFocusId(projectId);
+              setTab('board');
+            }}
+          />
+        )}
         {session ? (
           // Signed in: identity comes from the login — nobody picks a name.
           <>
@@ -1012,7 +1016,11 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
             records={records}
             onOpenCompose={openFromBoard}
             focusId={boardFocusId}
-            onFocusHandled={() => setBoardFocusId(null)}
+            focusTarget={boardFocusTarget}
+            onFocusHandled={() => {
+              setBoardFocusId(null);
+              setBoardFocusTarget(null);
+            }}
           />
         )}
         {tab === 'compose' && (

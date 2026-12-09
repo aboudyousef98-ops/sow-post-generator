@@ -4,7 +4,7 @@
 // for EVERY cell edit. Mutations go through the same tested funnel as the
 // desktop board: patchProject + activityForPatch → setBoard.
 
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { BoardProject, BoardState } from '../board/types';
 import type { PostRecord } from '../types';
 import {
@@ -68,6 +68,9 @@ interface Props {
   toast: (text: string, action?: { label: string; fn: () => void }) => void;
   /** Open the linked draft in the mobile Drafts review. */
   onOpenDraft: (recordId: string) => void;
+  /** A tapped notification: open that project's thread (or its row sheet — the phone has no activity log). */
+  openRequest?: { id: string; target: 'thread' | 'activity' } | null;
+  onOpenHandled?: () => void;
 }
 
 type SheetKind = 'status' | 'phase' | 'person' | 'rating' | 'date' | 'menu' | 'filterStatus' | 'filterCoord' | 'filterPhase' | 'updates';
@@ -96,7 +99,7 @@ function initials(name: string): string {
   return name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
 }
 
-export default function MobileBoard({ board, setBoard, records, me, meUsername, isAdmin, team, authors, toast, onOpenDraft }: Props) {
+export default function MobileBoard({ board, setBoard, records, me, meUsername, isAdmin, team, authors, toast, onOpenDraft, openRequest, onOpenHandled }: Props) {
   // The same synthetic session the desktop board builds, for the same reason
   // (2026-12-08): lib/teamPerms speaks Session, and these three props ARE the
   // session as far as this screen is concerned.
@@ -117,6 +120,13 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const [colWidths, setColWidths] = useState<Record<string, number>>({ ...DEFAULT_WIDTHS });
   const [resizing, setResizing] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!openRequest) return;
+    setSheet({ kind: openRequest.target === 'thread' ? 'updates' : 'menu', id: openRequest.id });
+    onOpenHandled?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openRequest]);
   const [gate, setGate] = useState<{
     project: BoardProject;
     patch: ProjectPatch;
