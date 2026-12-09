@@ -2,9 +2,12 @@
 // on focus, older pages on demand, read marks applied optimistically.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { claimLeader, listenTabs, tellTabs } from '../lib/desktopNotify';
 import { fetchInbox, markRead, type InboxItem } from '../lib/notifications';
 
 export const POLL_MS = 15_000;
+/** A hidden tab polls only if it is the one that pops, and less often. */
+export const HIDDEN_POLL_MS = 60_000;
 
 export interface Inbox {
   items: InboxItem[];
@@ -14,6 +17,8 @@ export interface Inbox {
   refresh: () => Promise<void>;
   loadMore: () => Promise<void>;
   read: (ids: string[] | 'all') => Promise<void>;
+  /** True in the one tab that shows desktop pop-ups. */
+  leader: { current: boolean };
 }
 
 export function useInbox(user: string): Inbox {
@@ -25,15 +30,21 @@ export function useInbox(user: string): Inbox {
   const paged = useRef(false);
   /** Bumped by every read mark: a poll sent before it would undo it. */
   const marks = useRef(0);
+  const leader = useRef(false);
+  const lastPoll = useRef(0);
 
   const refresh = useCallback(async () => {
     try {
       const sent = marks.current;
+      lastPoll.current = Date.now();
       const page = await fetchInbox(user, etag.current ? { etag: etag.current } : {});
       if (sent !== marks.current) return;
       setStatus('ready');
       if (page.unchanged) return;
       if (!Array.isArray(page.items)) return;
+      // Something new seen by a visible tab: wake the (maybe hidden) leader
+      // now rather than at its next slow poll.
+      if (etag.current && page.etag !== etag.current && !leader.current) tellTabs('changed');
       etag.current = page.etag;
       setUnread(page.unread);
       setItems((cur) => {
@@ -57,15 +68,28 @@ export function useInbox(user: string): Inbox {
     setStatus('loading');
     void refresh();
     const pull = () => {
-      if (document.visibilityState === 'visible') void refresh();
+      if (document.visibilityState === 'visible') return void refresh();
+      if (leader.current && Date.now() - lastPoll.current >= HIDDEN_POLL_MS - 1000) void refresh();
     };
     const timer = setInterval(pull, POLL_MS);
     window.addEventListener('focus', pull);
+    const release = claimLeader(user, (is) => {
+      leader.current = is;
+    });
+    // Another tab marked something read, or saw something new.
+    const stop = listenTabs((m) => {
+      if (m !== 'changed') return;
+      etag.current = undefined;
+      void refresh();
+    });
     return () => {
       clearInterval(timer);
       window.removeEventListener('focus', pull);
+      leader.current = false;
+      release();
+      stop();
     };
-  }, [refresh]);
+  }, [refresh, user]);
 
   const loadMore = useCallback(async () => {
     if (!nextBefore) return;
@@ -92,6 +116,7 @@ export function useInbox(user: string): Inbox {
         marks.current += 1; // also drop polls sent while the mark was in flight
         etag.current = undefined;
         setUnread(res.unread);
+        tellTabs('changed');
       } catch {
         etag.current = undefined; // next poll restores the server's truth
       }
@@ -99,5 +124,5 @@ export function useInbox(user: string): Inbox {
     [user, items],
   );
 
-  return { items, unread, status, hasMore: nextBefore !== null, refresh, loadMore, read };
+  return { items, unread, status, hasMore: nextBefore !== null, refresh, loadMore, read, leader };
 }

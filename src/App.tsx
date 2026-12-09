@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import BoardTab from './board/BoardTab';
 import NotificationBell from './components/NotificationBell';
+import NotificationSettings from './components/NotificationSettings';
 import type { BoardProject, BoardState } from './board/types';
 import AhjTab from './components/AhjTab';
 import ComposeTab from './components/ComposeTab';
@@ -900,6 +901,7 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
         {session && (
           <NotificationBell
             user={session.username}
+            projects={boardState.projects}
             onOpen={(projectId, target) => {
               setBoardFocusTarget(target);
               setBoardFocusId(projectId);
@@ -1149,6 +1151,13 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
             setAhjs={setAhjs}
             toast={toast}
           />
+        )}
+        {tab === 'settings' && session && (
+          <section className="card">
+            <h2>Notifications</h2>
+            <NotificationSettings user={session.username} projects={boardState.projects.filter((p) => !p.deletedAt)} />
+            {session.role === 'admin' && <NotificationSettings user={session.username} scope="defaults" />}
+          </section>
         )}
       </main>
 

@@ -36,7 +36,17 @@ beforeEach(() => {
   };
   vi.stubGlobal('fetch', (url: string, init?: { body?: string }) => {
     calls.push({ url, body: init?.body ? JSON.parse(init.body) : undefined });
-    if (url.includes('/notifications/read')) return reply({ unread: 1 });
+    if (url.includes('/notifications/read')) {
+      // Like the server: a mark persists, so a later poll agrees.
+      const body = JSON.parse(init!.body!) as { ids?: string[]; all?: true };
+      page = {
+        ...page,
+        unread: body.all ? 0 : 119,
+        items: page.items.map((i) => (body.all || body.ids?.includes(i.id) ? { ...i, readAt: 'x' } : i)),
+      };
+      return reply({ unread: page.unread });
+    }
+    if (url.includes('/prefs')) return reply({ stored: {} });
     return reply(page);
   });
 });

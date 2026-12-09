@@ -150,6 +150,7 @@ export default function MobileApp(props: Props) {
         <NotificationBell
           variant="tab"
           user={session.username}
+          projects={props.board.projects}
           onOpen={(id, target) => {
             setBoardOpen({ id, target });
             setScreen('board');

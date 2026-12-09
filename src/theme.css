@@ -8522,6 +8522,39 @@ div.notif-item:not(:has(.notif-item-main)) {
   margin: 8px auto;
 }
 
+.notif-settings {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px;
+  color: var(--dyn-ink);
+  font-size: 13px;
+  text-align: start;
+}
+
+.notif-settings fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  inline-size: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  border: 1px solid var(--dyn-line);
+  border-radius: 8px;
+}
+
+.notif-hint {
+  margin: 0;
+}
+
+.notif-settings-save {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
 /* Phone: the bell is a tab-bar button and the panel a full-width sheet. */
 .notif-tab {
   flex: 1;

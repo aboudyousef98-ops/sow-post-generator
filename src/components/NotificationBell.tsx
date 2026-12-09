@@ -12,7 +12,9 @@ import {
   type InboxItem,
 } from '../lib/notifications';
 import { relativeTime } from '../lib/dates';
+import NotificationSettings from './NotificationSettings';
 import { Bone, SkeletonStatus } from './Skeleton';
+import { useDesktopPopups } from './useDesktopPopups';
 import { useInbox } from './useInbox';
 
 export type NotificationTarget = InboxItem['target'];
@@ -34,14 +36,23 @@ export default function NotificationBell({
   user,
   onOpen,
   variant = 'topbar',
+  projects,
 }: {
   user: string;
   /** Jump to what the notification is about. */
   onOpen: (projectId: string, target: NotificationTarget) => void;
   variant?: 'topbar' | 'tab';
+  /** For the per-project mute picker. */
+  projects?: { id: string; name: string; deletedAt?: string }[];
 }) {
   const inbox = useInbox(user);
   const [open, setOpen] = useState(false);
+  const [settings, setSettings] = useState(false);
+  useDesktopPopups(user, inbox.items, inbox.status === 'ready', inbox.leader, (item) => {
+    if (!item) return setOpen(true); // a summary: show the list
+    void inbox.read([item.id]);
+    onOpen(item.projectId, item.target);
+  });
   const [filter, setFilter] = useState<InboxFilter>('all');
   const ref = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -93,12 +104,28 @@ export default function NotificationBell({
                   Mark all read
                 </button>
               )}
+              <button
+                type="button"
+                className="ahj-action"
+                aria-label="Notification settings"
+                aria-pressed={settings}
+                title="Notification settings"
+                onClick={() => setSettings(!settings)}
+              >
+                ⚙
+              </button>
               <button type="button" className="ahj-action" onClick={() => setOpen(false)}>
                 Close
               </button>
             </span>
           </div>
 
+          {settings ? (
+            <div className="notif-list">
+              <NotificationSettings user={user} projects={projects?.filter((p) => !p.deletedAt)} />
+            </div>
+          ) : (
+            <>
           <div className="notif-filters" role="group" aria-label="Filter notifications">
             {FILTERS.map(([key, text]) => (
               <button key={key} type="button" aria-pressed={filter === key} onClick={() => setFilter(key)}>
@@ -165,6 +192,8 @@ export default function NotificationBell({
               </button>
             )}
           </div>
+            </>
+          )}
         </div>
       )}
     </div>
