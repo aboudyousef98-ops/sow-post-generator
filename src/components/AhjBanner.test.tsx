@@ -45,3 +45,38 @@ describe('AhjBanner', () => {
     expect(screen.getByText('AHJ is City of Houston')).toBeTruthy();
   });
 });
+
+describe('AhjBanner — project.ahj preference (2026-12-09)', () => {
+  const HARRIS = { name: 'Harris County', type: 'COUNTY' as const, floodZone: 'AE', source: 'AHJ Registry' };
+
+  it('project.ahj beats the SOW Bot note', () => {
+    render(<AhjBanner projectAhj={HARRIS} noteText={AE} jurisdiction="Harris County" />);
+    expect(screen.getByText('Harris County')).toBeTruthy();
+    expect(screen.getByText('COUNTY')).toBeTruthy();
+    expect(screen.getByText('Flood zone: AE').className).toContain('ahj-flood-flood');
+    expect(screen.getByText('Source: AHJ Registry')).toBeTruthy();
+    expect(screen.queryByText('City of Houston')).toBeNull();
+  });
+
+  it('falls back to the note when project.ahj is absent or unusable', () => {
+    const { rerender } = render(<AhjBanner projectAhj={undefined} noteText={AE} jurisdiction="" />);
+    expect(screen.getByText('City of Houston')).toBeTruthy();
+    rerender(<AhjBanner projectAhj={null} noteText={AE} jurisdiction="" />);
+    expect(screen.getByText('City of Houston')).toBeTruthy();
+    rerender(<AhjBanner projectAhj={{ name: ' ', type: 'CITY' }} noteText={AE} jurisdiction="" />);
+    expect(screen.getByText('City of Houston')).toBeTruthy();
+  });
+
+  it('neither → hidden', () => {
+    const { container } = render(<AhjBanner projectAhj={null} noteText={null} jurisdiction="" />);
+    expect(container.innerHTML).toBe('');
+  });
+
+  it('a project.ahj with no floodZone/source hides those pills and still shows the hint', () => {
+    render(<AhjBanner projectAhj={{ name: 'City of Houston', type: 'CITY' }} noteText={null} jurisdiction="" />);
+    expect(screen.getByText('CITY')).toBeTruthy();
+    expect(screen.queryByText(/^Flood zone:/)).toBeNull();
+    expect(screen.queryByText(/^Source:/)).toBeNull();
+    expect(screen.getByText('AHJ is City of Houston')).toBeTruthy();
+  });
+});

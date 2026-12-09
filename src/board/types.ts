@@ -7,6 +7,19 @@
 import type { SfNotes } from '../lib/sfNotes';
 import type { SowBotEvent } from '../lib/sowBotEvents';
 
+/** Structured AHJ on a board project — see BoardProject.ahj. */
+export interface ProjectAhj {
+  name: string;
+  type: 'CITY' | 'COUNTY';
+  /** "AE", "X", "pending", "not checked". */
+  floodZone?: string;
+  /** "Census", "AHJ Registry", "AHJ helper". */
+  source?: string;
+  sourceUrl?: string;
+  /** ISO date or date-time of the lookup. */
+  checkedAt?: string;
+}
+
 /**
  * 'predesign' added 2026-11-15: the per-project sub-status shown only in the
  * Pre-Design section (the SVT collab taskforce) — Working on it / Done /
@@ -207,6 +220,14 @@ export interface BoardProject {
   sfNotes?: SfNotes;
   /** When sfNotes was last mirrored — the banner's "as of" line. */
   sfNotesAt?: string;
+  /**
+   * Structured AHJ (2026-12-09), written ONLY by the bot API's PATCH/POST
+   * /projects and shown read-only by the Compose AHJ banner, which prefers it
+   * over the SOW Bot note's "• *AHJ*:" bullet. OPTIONAL, same no-migration
+   * contract as `sfNotes`; a write replaces the whole object. Server copy of
+   * the shape: netlify/functions/lib/botAhj.ts.
+   */
+  ahj?: ProjectAhj;
   /**
    * Likely/confirmed scope change surfaced after design was already underway
    * (Aboud 2026-11-29). OPTIONAL, same no-migration contract as `sourceUrl`:

@@ -7,6 +7,7 @@
 // The em dash is also tolerated as " - " or an en dash; the separators are
 // middle dots.
 
+import type { ProjectAhj } from '../board/types';
 import { isSowBotNote } from './sowBotNotes';
 
 export type AhjKind = 'CITY' | 'COUNTY';
@@ -53,4 +54,31 @@ export function parseAhjBullet(noteText: string): AhjBullet | null {
     floodClass: classifyFloodZone(floodZone),
     source: source.trim(),
   };
+}
+
+/** The structured `BoardProject.ahj` (bot API, 2026-12-09), mapped to the
+ *  same shape the bullet parser returns. Missing optional fields become ''
+ *  (the banner hides an empty flood pill / source). Null for a blank name or
+ *  an unknown type — a row written by a newer client must not crash Compose. */
+export function ahjFromProject(ahj: ProjectAhj | null | undefined): AhjBullet | null {
+  if (!ahj || typeof ahj.name !== 'string' || !ahj.name.trim()) return null;
+  const kind = typeof ahj.type === 'string' ? ahj.type.toUpperCase() : '';
+  if (kind !== 'CITY' && kind !== 'COUNTY') return null;
+  const floodZone = typeof ahj.floodZone === 'string' ? ahj.floodZone.trim() : '';
+  return {
+    name: ahj.name.trim(),
+    kind,
+    floodZone,
+    floodClass: floodZone ? classifyFloodZone(floodZone) : 'unknown',
+    source: typeof ahj.source === 'string' ? ahj.source.trim() : '',
+  };
+}
+
+/** Banner source of truth: the project's structured `ahj` when present,
+ *  else the SOW Bot note's "• *AHJ*:" bullet, else nothing. */
+export function resolveAhj(
+  projectAhj: ProjectAhj | null | undefined,
+  noteText: string | null | undefined,
+): AhjBullet | null {
+  return ahjFromProject(projectAhj) ?? (noteText ? parseAhjBullet(noteText) : null);
 }

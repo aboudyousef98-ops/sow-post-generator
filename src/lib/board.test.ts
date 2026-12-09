@@ -152,6 +152,19 @@ describe('mergeBoard', () => {
     );
     expect(merged.activity.map((a) => a.id)).toEqual(['a2', 'a1']);
   });
+
+  it('a bot-written ahj survives a JSON save/load, the merge, and a later browser edit of another field', () => {
+    const ahj = { name: 'Harris County', type: 'COUNTY' as const, floodZone: 'AE', checkedAt: '2026-12-09' };
+    const server = proj({ ahj, updatedAt: T1 });
+    // Browser cache round-trip is JSON.
+    const loaded = JSON.parse(JSON.stringify({ ...emptyBoard(), projects: [server] })) as BoardState;
+    const merged = mergeBoard({ ...emptyBoard(), projects: [proj({ updatedAt: T0 })] }, loaded);
+    expect(merged.projects[0].ahj).toEqual(ahj);
+    const edited = patchProject(merged.projects[0], { name: 'Renamed' }, 'Omar', T2);
+    expect(edited.ahj).toEqual(ahj);
+    const back = mergeBoard(merged, { projects: [edited] });
+    expect(back.projects[0]).toMatchObject({ name: 'Renamed', ahj });
+  });
 });
 
 describe('duplicate guard', () => {

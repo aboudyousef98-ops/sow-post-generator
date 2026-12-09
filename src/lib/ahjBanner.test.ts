@@ -1,5 +1,25 @@
 import { describe, expect, it } from 'vitest';
-import { classifyFloodZone, parseAhjBullet } from './ahjBanner';
+import { ahjFromProject, classifyFloodZone, parseAhjBullet, resolveAhj } from './ahjBanner';
+
+describe('ahjFromProject / resolveAhj', () => {
+  const NOTE = '*SOW Bot notes*\n• *AHJ*: City of Houston — CITY · Flood zone: X · Source: Census';
+  it('maps project.ahj to the bullet shape via the same classifier', () => {
+    expect(ahjFromProject({ name: 'Harris County', type: 'COUNTY', floodZone: 'AE', source: 'Census' })).toEqual({
+      name: 'Harris County',
+      kind: 'COUNTY',
+      floodZone: 'AE',
+      floodClass: 'flood',
+      source: 'Census',
+    });
+    expect(ahjFromProject({ name: 'A', type: 'CITY' })).toEqual({ name: 'A', kind: 'CITY', floodZone: '', floodClass: 'unknown', source: '' });
+    expect(ahjFromProject({ name: 'A', type: 'STATE' as never })).toBeNull();
+  });
+  it('prefers project.ahj, falls back to the note, else null', () => {
+    expect(resolveAhj({ name: 'Harris County', type: 'COUNTY' }, NOTE)?.name).toBe('Harris County');
+    expect(resolveAhj(undefined, NOTE)?.name).toBe('City of Houston');
+    expect(resolveAhj(null, null)).toBeNull();
+  });
+});
 
 const note = (bullet: string) => `*SOW Bot notes*\n${bullet}\n• *Next*: Pending: planset`;
 

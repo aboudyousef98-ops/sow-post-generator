@@ -739,7 +739,7 @@ export default function ComposeTab({
               <option value="OTHER">Other…</option>
             </select>
           </label>
-          <AhjBanner noteText={ahjBotNote?.update.text} jurisdiction={record.sf.jurisdiction} />
+          <AhjBanner projectAhj={sfNotesProject?.ahj} noteText={ahjBotNote?.update.text} jurisdiction={record.sf.jurisdiction} />
           <label className="field">
             Jurisdiction *{badge('jurisdiction')}
             <input
