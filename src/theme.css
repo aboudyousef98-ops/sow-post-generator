@@ -1064,6 +1064,71 @@ table.list tr.row:hover {
   color: var(--dyn-warn-ink);
 }
 
+/* AHJ banner (2026-12-09) — display-only AHJ line from the SOW Bot note, top
+   of the Compose form. Neutral card; only the flood pill carries warn color. */
+.ahj-banner {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  background: var(--dyn-subtle);
+  border: 1px solid var(--dyn-border);
+  border-radius: var(--radius-card);
+  color: var(--dyn-text);
+  padding-block: 6px;
+  padding-inline: 12px;
+  font-size: 13px;
+  margin-block-end: 8px;
+}
+
+.ahj-pill {
+  border: 1px solid var(--dyn-border);
+  border-radius: var(--radius-pill);
+  background: var(--dyn-surface);
+  font-size: 11.5px;
+  font-weight: 700;
+  padding-block: 2px;
+  padding-inline: 9px;
+  white-space: nowrap;
+}
+
+.ahj-pill-kind {
+  background: var(--dyn-navy);
+  border-color: var(--dyn-navy);
+  color: #fff;
+}
+
+.ahj-name {
+  color: var(--dyn-ink);
+}
+
+.ahj-flood-flood {
+  background: var(--dyn-warn-bg);
+  border-color: var(--dyn-yellow);
+  color: var(--dyn-warn-ink);
+}
+
+.ahj-flood-minimal {
+  color: var(--dyn-text);
+}
+
+.ahj-flood-unknown {
+  background: var(--dyn-bg);
+  color: var(--dyn-muted);
+  font-weight: 400;
+}
+
+.ahj-source,
+.ahj-hint {
+  font-size: 11.5px;
+  color: var(--dyn-muted);
+}
+
+.ahj-hint {
+  font-style: italic;
+}
+
 /* Salesforce notes for the matched board row — same dense yellow family as
    .alu-banner, under Customer name (Aboud 2026-10-21). */
 .sf-notes-banner {

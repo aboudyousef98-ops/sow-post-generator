@@ -1092,6 +1092,7 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
             boardProjects={boardState.projects}
             boardLabels={boardState.labels}
             onOpenBoard={openBoardAt}
+            boardUpdates={boardState.updates ?? []}
           />
         )}
         {/* SOW Notes is ONE panel, not a set of boards (Aboud 2026-10-08) —
