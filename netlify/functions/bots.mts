@@ -1,8 +1,10 @@
 // /api/<token>/bots — the bot registry (multi-bot handles).
 //
-//   GET    /bots                    the registry (any signed-in browser: autocomplete needs it)
-//   POST   /bots?user=   {name, handle}     ADMIN: create a bot = its account + its token
-//   DELETE /bots/<handle>?user=             ADMIN: remove a bot
+//   GET    /bots                     the registry (any signed-in browser: autocomplete needs it)
+//   POST   /bots           {name, handle}   ADMIN: create a bot = its account + its token
+//   DELETE /bots/<handle>                   ADMIN: remove a bot
+//
+// "ADMIN" is the role on the verified SESSION, not anything the request says.
 //
 // Creating a bot makes a roster account for it (nobody knows its password: it
 // cannot sign in) and mints an API token for that account with the existing
@@ -21,7 +23,8 @@ import { z } from 'zod';
 import { type Bot, BOTS_KEY, DEFAULT_BOTS, botUsernameFor, handleProblem } from './lib/bots';
 import { generateTokenValue, mergeTokens, newTokenRecord, type TokenRecord } from './lib/botAuth';
 import { generateTempPassword, hashPassword } from './lib/botUsers';
-import { guardRequest, jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
+import { jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
+import { guardSession } from './lib/sessionGuard';
 import { getSowpostStoreStrong } from './lib/store';
 
 interface UserRow {
@@ -49,24 +52,13 @@ async function cas<T>(store: Store, key: string, change: (current: T | null) => 
   throw new Error(`write conflict on ${key}`);
 }
 
-/**
- * Who is asking, when it has to be an admin.
- *
- * TODO(sec/0-session-auth): like inboxUserFrom in notifications.mts, this trusts
- * the username the browser CLAIMS (?user=) — the browser lane has only the
- * shared team token. When sec/0-session-auth merges this MUST return the
- * session user from guardSession() and ignore ?user= entirely.
- */
-async function adminFrom(req: Request, store: Store): Promise<UserRow | null> {
-  const claimed = (new URL(req.url).searchParams.get('user') ?? '').trim().toLowerCase();
-  const users = ((await store.get('users', { type: 'json' })) as UserRow[] | null) ?? [];
-  const me = users.find((u) => u.username === claimed && !u.deletedAt);
-  return me?.role === 'admin' ? me : null;
-}
-
 export default async (req: Request): Promise<Response> => {
-  const guard = guardRequest(readGuardConfig(process.env), req);
-  if (!guard.ok) return jsonResponse(guard.status ?? 403, { error: 'forbidden' }, guard.corsOrigin);
+  // Who is asking comes from the verified session, never from `?user=`. It used
+  // to be read from the query string, which — with only the shared team token on
+  // the browser lane — let anyone holding that token add or remove bots by
+  // naming an admin. `?user=` is now ignored; the client still sends it.
+  const guard = await guardSession(readGuardConfig(process.env), req);
+  if (!guard.ok) return jsonResponse(guard.status, { error: guard.error }, guard.corsOrigin);
   const cors = guard.corsOrigin;
   const store = getSowpostStoreStrong();
   const handleInPath = decodeURIComponent(new URL(req.url).pathname.replace(/\/+$/, '').split('/bots')[1]?.replace(/^\//, '') ?? '');
@@ -74,8 +66,8 @@ export default async (req: Request): Promise<Response> => {
 
   if (req.method === 'GET') return jsonResponse(200, { bots: await registry() }, cors);
 
-  const admin = await adminFrom(req, store);
-  if (!admin) return jsonResponse(403, { error: 'admin only' }, cors);
+  if (guard.user.role !== 'admin') return jsonResponse(403, { error: 'admin only' }, cors);
+  const admin = guard.user;
 
   if (req.method === 'POST') {
     const body = await readJsonBody(req);

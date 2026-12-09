@@ -7,11 +7,12 @@
 //   GET  /notifications/push-config?user=            {configured, publicKey}
 //   POST|DELETE /notifications/push-subscription?user=   this device (11b)
 //
-// Same guard as the rest of the browser lane (Origin + path token). WHO is
-// asking is decided by inboxUserFrom() and nowhere else.
+// Same guard as the rest of the browser lane: a server session (sec/0). WHO is
+// asking comes from that session and nowhere else — `?user=` is ignored.
 
 import { z } from 'zod';
-import { guardRequest, jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
+import { jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
+import { guardSession } from './lib/sessionGuard';
 import { getSowpostStoreStrong } from './lib/store';
 import {
   DEFAULTS_KEY,
@@ -31,16 +32,15 @@ import { allowedEndpoint, pushConfig, removeDevice, saveSubscription } from './l
  * Whose inbox this request is for. Every route reads, marks and configures
  * ONLY this user.
  *
- * TODO(sec/0-session-auth): today this trusts the username the browser CLAIMS
- * (?user=) — the browser lane has only the shared team token, so anyone
- * holding it can name anybody. When sec/0-session-auth merges, this MUST
- * return the session user from guardSession() and ignore ?user= entirely.
+ * The username comes from the verified session, never from the request. It
+ * used to be read from `?user=`, which — with only the shared team token on the
+ * browser lane — let anyone holding that token read, mark or reconfigure any
+ * teammate's inbox, and subscribe their devices to push. `?user=` is now
+ * ignored entirely; the client still sends it, harmlessly.
  */
-export async function inboxUserFrom(req: Request, store: NotifyStore): Promise<NotifyUser | null> {
-  const claimed = (new URL(req.url).searchParams.get('user') ?? '').trim().toLowerCase();
-  if (!claimed) return null;
+export async function inboxUserFrom(username: string, store: NotifyStore): Promise<NotifyUser | null> {
   const users = ((await store.get('users', { type: 'json' })) as NotifyUser[] | null) ?? [];
-  return users.find((u) => u.username === claimed && !u.deletedAt) ?? null;
+  return users.find((u) => u.username === username && !u.deletedAt) ?? null;
 }
 
 const Channel = z
@@ -79,15 +79,15 @@ const UnsubscribeSchema = z.object({ deviceId: DeviceId }).strict();
 const PAGE = 50;
 
 export default async (req: Request): Promise<Response> => {
-  const guard = guardRequest(readGuardConfig(process.env), req);
-  if (!guard.ok) return jsonResponse(guard.status ?? 403, { error: 'forbidden' }, guard.corsOrigin);
+  const guard = await guardSession(readGuardConfig(process.env), req);
+  if (!guard.ok) return jsonResponse(guard.status, { error: guard.error }, guard.corsOrigin);
   const cors = guard.corsOrigin;
   const url = new URL(req.url);
   const op = url.pathname.replace(/\/+$/, '').split('/notifications')[1]?.replace(/^\//, '') ?? '';
 
   // Strong reads: "mark read" followed by a poll must not resurrect the item.
   const store = getSowpostStoreStrong() as unknown as NotifyStore;
-  const user = await inboxUserFrom(req, store);
+  const user = await inboxUserFrom(guard.user.username, store);
   if (!user) return jsonResponse(401, { error: 'unknown user' }, cors);
 
   const body = async () => {

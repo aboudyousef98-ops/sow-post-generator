@@ -193,16 +193,20 @@ describe('scheduled flush', () => {
 
 describe('routes and the write hook', () => {
   const SITE = 'https://example.test';
-  // The cookie is only load-bearing for the board route (session-guarded since
-  // sec/0); the notifications route ignores it and reads ?user=.
-  const request = (path: string, method = 'GET', body?: unknown) =>
+  // `as` is who is signed in (null = nobody). Both lanes are session-guarded,
+  // and the notifications routes take the user from the session, not ?user=.
+  const request = (path: string, method = 'GET', body?: unknown, as: string | null = 'omar') =>
     new Request(`${SITE}/api/tok/${path}`, {
       method,
-      headers: { origin: SITE, cookie: sessionCookie('omar'), 'Content-Type': 'application/json' },
+      headers: {
+        origin: SITE,
+        'Content-Type': 'application/json',
+        ...(as ? { cookie: sessionCookie(as) } : {}),
+      },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-  const call = async (path: string, method?: string, body?: unknown) =>
-    (await import('../notifications.mts')).default(request(`notifications/${path}`, method, body));
+  const call = async (path: string, method?: string, body?: unknown, as: string | null = 'omar') =>
+    (await import('../notifications.mts')).default(request(`notifications/${path}`, method, body, as));
   const body = { deviceId: 'device-01', endpoint: FCM, keys: { p256dh: 'abc', auth: 'def' }, timezone: 'Europe/Paris' };
 
   beforeEach(() => {
@@ -225,15 +229,24 @@ describe('routes and the write hook', () => {
     expect((await call('push-subscription?user=aboud', 'DELETE', { deviceId: 'device-01' })).status).toBe(200);
   });
 
-  it('subscribes and unsubscribes only the asking user, and rejects unknown services', async () => {
+  it('subscribes and unsubscribes only the signed-in user, and rejects unknown services', async () => {
     stubVapid();
-    expect((await call('push-subscription?user=aboud', 'POST', { ...body, endpoint: 'https://evil.test/x' })).status).toBe(400);
-    expect((await call('push-subscription?user=nobody', 'POST', body)).status).toBe(401);
-    expect((await call('push-subscription?user=aboud', 'POST', body)).status).toBe(200);
+    expect((await call('push-subscription', 'POST', { ...body, endpoint: 'https://evil.test/x' }, 'aboud')).status).toBe(400);
+    expect((await call('push-subscription', 'POST', body, null)).status).toBe(401);
+    expect((await call('push-subscription', 'POST', body, 'nobody')).status).toBe(401);
+    expect((await call('push-subscription', 'POST', body, 'aboud')).status).toBe(200);
     expect(subsOf('aboud')).toEqual(['device-01']);
-    await call('push-subscription?user=omar', 'DELETE', { deviceId: 'device-01' });
+    // Omar cannot unsubscribe Aboud's device — even by naming him.
+    await call('push-subscription?user=aboud', 'DELETE', { deviceId: 'device-01' }, 'omar');
     expect(subsOf('aboud')).toEqual(['device-01']);
-    await call('push-subscription?user=aboud', 'DELETE', { deviceId: 'device-01' });
+    await call('push-subscription', 'DELETE', { deviceId: 'device-01' }, 'aboud');
+    expect(subsOf('aboud')).toEqual([]);
+  });
+
+  it('ignores ?user= on subscribe — a device is bound to the session, not the query', async () => {
+    stubVapid();
+    expect((await call('push-subscription?user=aboud', 'POST', body, 'omar')).status).toBe(200);
+    expect(subsOf('omar')).toEqual(['device-01']);
     expect(subsOf('aboud')).toEqual([]);
   });
 

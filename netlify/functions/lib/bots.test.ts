@@ -30,21 +30,31 @@ const PAST = '2026-01-01T00:00:00.000Z';
 const now = () => new Date().toISOString();
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
-const browser = async (file: string, path: string, method: string, body?: unknown): Promise<{ status: number; json: Json; text: string }> => {
+// `as` is who is signed in (null = nobody); it defaults to the admin, because
+// these routes are session-guarded since sec/0 and most of them are admin-only.
+const browser = async (
+  file: string,
+  path: string,
+  method: string,
+  body?: unknown,
+  as: string | null = 'aboud',
+): Promise<{ status: number; json: Json; text: string }> => {
   const handler = (await import(`../${file}.mts`)).default;
   const res = await handler(
     new Request(`${SITE}/api/tok/${path}`, {
       method,
-      // Signed in as the admin: the board and users routes are session-guarded
-      // since sec/0, and the users PUT below is admin-only.
-      headers: { origin: SITE, cookie: sessionCookie('aboud'), 'Content-Type': 'application/json' },
+      headers: {
+        origin: SITE,
+        'Content-Type': 'application/json',
+        ...(as ? { cookie: sessionCookie(as) } : {}),
+      },
       body: body === undefined ? undefined : JSON.stringify(body),
     }),
   );
   const text = await res.text();
   return { status: res.status, json: text ? JSON.parse(text) : {}, text };
 };
-const bots = (method: string, path = 'bots', body?: unknown) => browser('bots', path, method, body);
+const bots = (method: string, path = 'bots', body?: unknown, as: string | null = 'aboud') => browser('bots', path, method, body, as);
 
 async function asBot(token: string, method: string, path: string, body?: unknown): Promise<{ status: number; json: Json }> {
   const handler = (await import('../bot.mts')).default;
@@ -207,10 +217,12 @@ describe('admin: add and remove', () => {
     expect((await asBot(token, 'GET', '/mentions')).status).toBe(200);
   });
 
-  it('only an admin may add or remove', async () => {
-    expect((await bots('POST', 'bots?user=omar', { name: 'X Bot', handle: 'xbot' })).status).toBe(403);
-    expect((await bots('POST', 'bots', { name: 'X Bot', handle: 'xbot' })).status).toBe(403);
-    expect((await bots('DELETE', 'bots/sowbot?user=omar')).status).toBe(403);
+  it('only an admin may add or remove, and ?user= cannot claim to be one', async () => {
+    // A member is refused even while naming the admin in the query string.
+    expect((await bots('POST', 'bots?user=aboud', { name: 'X Bot', handle: 'xbot' }, 'omar')).status).toBe(403);
+    expect((await bots('DELETE', 'bots/sowbot?user=aboud', undefined, 'omar')).status).toBe(403);
+    // Nobody signed in at all is a 401, not a 403.
+    expect((await bots('POST', 'bots?user=aboud', { name: 'X Bot', handle: 'xbot' }, null)).status).toBe(401);
     expect(store.data.has('bots')).toBe(false);
   });
 

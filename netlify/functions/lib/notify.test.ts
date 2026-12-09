@@ -269,12 +269,19 @@ describe('writing inboxes', () => {
 
 describe('routes', () => {
   const SITE = 'https://example.test';
-  const call = async (path: string, init: { method?: string; body?: unknown } = {}) => {
+  // `as` is who is SIGNED IN (null = nobody). Whose inbox is touched follows
+  // from that alone — the routes ignore ?user=.
+  const call = async (path: string, init: { method?: string; body?: unknown; as?: string | null } = {}) => {
     const handler = (await import('../notifications.mts')).default;
+    const as = init.as === undefined ? 'aboud' : init.as;
     return handler(
       new Request(`${SITE}/api/tok/notifications${path}`, {
         method: init.method ?? 'GET',
-        headers: { origin: SITE, 'Content-Type': 'application/json' },
+        headers: {
+          origin: SITE,
+          'Content-Type': 'application/json',
+          ...(as ? { cookie: sessionCookie(as) } : {}),
+        },
         body: init.body === undefined ? undefined : JSON.stringify(init.body),
       }),
     );
@@ -295,33 +302,41 @@ describe('routes', () => {
   });
 
   it('pages newest first with the real unread count, and answers an unchanged poll cheaply', async () => {
-    const first = await (await call('?user=aboud&limit=2')).json();
+    const first = await (await call('?limit=2')).json();
     expect(first.items.map((i: InboxItem) => i.id)).toEqual(['n3', 'n2']);
     expect(first.unread).toBe(3);
-    const older = await (await call(`?user=aboud&limit=2&before=${first.nextBefore}`)).json();
+    const older = await (await call(`?limit=2&before=${first.nextBefore}`)).json();
     expect(older.items.map((i: InboxItem) => i.id)).toEqual(['n1']);
     expect(older.nextBefore).toBeNull();
-    expect(await (await call(`?user=aboud&etag=${encodeURIComponent(first.etag)}`)).json()).toMatchObject({ unchanged: true });
+    expect(await (await call(`?etag=${encodeURIComponent(first.etag)}`)).json()).toMatchObject({ unchanged: true });
   });
 
   it('marks some or all read — only in my own inbox', async () => {
-    expect(await (await call('/read?user=aboud', { method: 'POST', body: { ids: ['n2', 'o1'] } })).json()).toEqual({ unread: 2 });
-    expect(await (await call('/read?user=aboud', { method: 'POST', body: { all: true } })).json()).toEqual({ unread: 0 });
+    expect(await (await call('/read', { method: 'POST', body: { ids: ['n2', 'o1'] } })).json()).toEqual({ unread: 2 });
+    expect(await (await call('/read', { method: 'POST', body: { all: true } })).json()).toEqual({ unread: 0 });
     expect((store.data.get('inbox:omar') as InboxItem[])[0].readAt).toBeUndefined();
   });
 
-  it('refuses an unknown or missing user', async () => {
-    expect((await call('')).status).toBe(401);
-    expect((await call('?user=nobody')).status).toBe(401);
+  it('refuses a request with no session, or a session for someone who is gone', async () => {
+    expect((await call('', { as: null })).status).toBe(401);
+    expect((await call('', { as: 'nobody' })).status).toBe(401);
+  });
+
+  it('ignores ?user= — the session alone decides whose inbox this is', async () => {
+    // Omar naming Aboud used to read and clear ABOUD's inbox. Now it is Omar's.
+    expect(await (await call('/read?user=aboud', { method: 'POST', body: { all: true }, as: 'omar' })).json()).toEqual({ unread: 0 });
+    expect((store.data.get('inbox:aboud') as InboxItem[]).every((i) => !i.readAt)).toBe(true);
+    expect(await (await call('?user=aboud', { as: 'omar' })).json()).toMatchObject({ unread: 0 });
+    expect(await (await call('?user=omar', { as: 'aboud' })).json()).toMatchObject({ unread: 3 });
   });
 
   it('stores my settings; admin defaults are admin-only to change', async () => {
-    const saved = await (await call('/prefs?user=omar', { method: 'PUT', body: { digestHour: 17 } })).json();
+    const saved = await (await call('/prefs', { method: 'PUT', body: { digestHour: 17 }, as: 'omar' })).json();
     expect(saved.prefs.digestHour).toBe(17);
-    expect((await call('/prefs?user=omar', { method: 'PUT', body: { nope: 1 } })).status).toBe(400);
-    expect((await call('/defaults?user=omar', { method: 'PUT', body: { botChanges: true } })).status).toBe(403);
-    expect((await call('/defaults?user=aboud', { method: 'PUT', body: { botChanges: true } })).status).toBe(200);
-    expect((await (await call('/prefs?user=omar')).json()).prefs).toMatchObject({ botChanges: true, digestHour: 17 });
+    expect((await call('/prefs', { method: 'PUT', body: { nope: 1 }, as: 'omar' })).status).toBe(400);
+    expect((await call('/defaults', { method: 'PUT', body: { botChanges: true }, as: 'omar' })).status).toBe(403);
+    expect((await call('/defaults', { method: 'PUT', body: { botChanges: true }, as: 'aboud' })).status).toBe(200);
+    expect((await (await call('/prefs', { as: 'omar' })).json()).prefs).toMatchObject({ botChanges: true, digestHour: 17 });
   });
 
   it('a browser board PUT lands in the recipient\'s inbox', async () => {
