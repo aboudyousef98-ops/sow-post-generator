@@ -3,11 +3,33 @@
 // planPops decides WHEN, once, from one tab. It lives beside the server code
 // because Web Push (11b, closed-tab delivery) must make the same choice.
 
-import type { Pop, PopState } from '../../netlify/functions/lib/popPlan';
+import { type Pop, type PopItem, type PopState, planPops } from '../../netlify/functions/lib/popPlan';
+import type { NotifyPrefs } from './notifications';
 
 export { SUMMARY_OVER, planPops, type Pop, type PopState } from '../../netlify/functions/lib/popPlan';
 
-const stateKey = (user: string) => `sowpost.popped.v1.${user}`;
+/** Server and browser clocks differ a little. */
+const FOCUS_SLACK_MS = 15_000;
+
+/**
+ * With push on for this device, only a focused tab pops, and only what arrived
+ * while it had focus (the service worker stayed quiet for those). Anything
+ * older was push's to show, so it is marked seen.
+ */
+export function planBesidePush<T extends PopItem>(
+  items: T[],
+  state: PopState | null,
+  prefs: NotifyPrefs,
+  focusedSince: number,
+  now: Date = new Date(),
+): { pops: Pop<T>[]; state: PopState } {
+  const missed = items
+    .filter((i) => Date.parse(i.popAfter ?? i.at) < focusedSince - FOCUS_SLACK_MS)
+    .map((i) => i.popKey);
+  return planPops(items, state && { ...state, popped: [...new Set([...state.popped, ...missed])] }, prefs, now);
+}
+
+const stateKey =(user: string) => `sowpost.popped.v1.${user}`;
 
 export function loadPopState(user: string): PopState | null {
   try {
@@ -47,7 +69,7 @@ export function showPop(pop: Pop, onClick: () => void): void {
       n.close();
     };
   } catch {
-    // Phone browsers refuse `new Notification` without a service worker (11b).
+    // Phone browsers refuse `new Notification`; there, Web Push shows it.
   }
 }
 

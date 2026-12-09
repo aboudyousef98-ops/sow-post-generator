@@ -16,6 +16,7 @@ import NotificationSettings from './NotificationSettings';
 import { Bone, SkeletonStatus } from './Skeleton';
 import { useDesktopPopups } from './useDesktopPopups';
 import { useInbox } from './useInbox';
+import { usePushOpen } from './usePushOpen';
 
 export type NotificationTarget = InboxItem['target'];
 
@@ -52,6 +53,12 @@ export default function NotificationBell({
     if (!item) return setOpen(true); // a summary: show the list
     void inbox.read([item.id]);
     onOpen(item.projectId, item.target);
+  });
+  usePushOpen(({ projectId, target = 'activity', itemId }) => {
+    if (!projectId) return setOpen(true);
+    if (itemId) void inbox.read([itemId]);
+    setOpen(false);
+    onOpen(projectId, target);
   });
   const [filter, setFilter] = useState<InboxFilter>('all');
   const ref = useRef<HTMLDivElement>(null);

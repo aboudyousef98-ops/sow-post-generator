@@ -28,6 +28,14 @@ Spec: `../spec/` (read `00-README.md` first). Phase 1 complete — see `_CHECKPO
 | `npm run lint` | ESLint over `src` + `netlify` |
 | `npm run check:nosecrets` | scan `dist/` for key-like `sk-` strings (run after build) |
 
+## Web Push
+
+Notifications with the tool closed. Off until `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and
+`VAPID_SUBJECT` are all set (see `.env.example`). Each person turns it on per device in
+notification settings; on iPhone/iPad the tool must first be added to the Home Screen.
+Server: `netlify/functions/lib/push.ts`, `push-flush.mts` (scheduled, published deploys only).
+Browser: `public/sw.js`, `src/lib/webPush.ts`.
+
 ## Layout
 
 ```

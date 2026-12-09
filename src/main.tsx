@@ -5,6 +5,7 @@ import ErrorBoundary from './components/ErrorBoundary';
 import Login from './components/Login';
 import { clearSession, loadSession, saveSession } from './lib/auth';
 import { installStaleChunkAutoReload } from './lib/staleChunk';
+import { disablePush } from './lib/webPush';
 import type { Session } from './types';
 import './theme.css';
 
@@ -48,6 +49,8 @@ function AuthGate() {
       // nobody ever does.
       onSessionChange={onSessionChange}
       onLogout={() => {
+        // A signed-out device must stop receiving this person's notifications.
+        void disablePush(session.username).catch(() => {});
         clearSession();
         setSession(null);
       }}

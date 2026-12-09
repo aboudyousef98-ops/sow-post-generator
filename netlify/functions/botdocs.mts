@@ -1538,6 +1538,14 @@ const html = `<!DOCTYPE html>
     <li><code>GET/PUT /api/&lt;path-token&gt;/botconfig</code> &mdash; read and update bot configuration</li>
   </ul>
 
+  <h2 id="web-push">Web Push</h2>
+  <p>
+    Bot writes reach people exactly as before (inbox, then pop-up rules). People who enabled
+    <strong>push on a device</strong> now also get instant items there with the tool closed; quiet
+    hours and daily digests are sent by a scheduled job every 5 minutes. Nothing changes in the bot
+    lane and there is nothing for a bot to call.
+  </p>
+
 </div>
 </body>
 </html>`;

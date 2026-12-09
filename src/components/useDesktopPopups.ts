@@ -1,8 +1,10 @@
-// Fires the pop-ups planned by lib/desktopNotify for the leader tab.
+// Fires the pop-ups planned by lib/desktopNotify: from the leader tab, or —
+// when Web Push is on for this device — from whichever tab has focus.
 
-import { useCallback, useEffect, useState } from 'react';
-import { listenTabs, loadPopState, permission, planPops, savePopState, showPop } from '../lib/desktopNotify';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { listenTabs, loadPopState, permission, planBesidePush, planPops, savePopState, showPop } from '../lib/desktopNotify';
 import { fetchPrefs, type InboxItem, type NotifyPrefs } from '../lib/notifications';
+import { pushDevice } from '../lib/webPush';
 
 export function useDesktopPopups(
   user: string,
@@ -34,9 +36,30 @@ export function useDesktopPopups(
     };
   }, [loadPrefs]);
 
+  const focusedSince = useRef<number | null>(null);
   useEffect(() => {
-    if (!ready || !prefs || !leader.current || permission() !== 'granted') return;
-    const plan = planPops(items, loadPopState(user), prefs);
+    const gained = () => {
+      focusedSince.current = Date.now();
+    };
+    const lost = () => {
+      focusedSince.current = null;
+    };
+    if (document.hasFocus()) gained();
+    window.addEventListener('focus', gained);
+    window.addEventListener('blur', lost);
+    return () => {
+      window.removeEventListener('focus', gained);
+      window.removeEventListener('blur', lost);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!ready || !prefs || permission() !== 'granted') return;
+    const push = pushDevice(user);
+    if (push ? push.apple || !document.hasFocus() : !leader.current) return;
+    const plan = push
+      ? planBesidePush(items, loadPopState(user), prefs, (focusedSince.current ??= Date.now()))
+      : planPops(items, loadPopState(user), prefs);
     savePopState(user, plan.state);
     for (const pop of plan.pops) showPop(pop, () => onClick(pop.item));
     // onClick is a fresh closure every render; the items and clock drive this.

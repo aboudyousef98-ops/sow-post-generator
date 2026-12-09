@@ -14,7 +14,9 @@ export type { InboxItem, NotifyPrefs, NotifyType, StoredPrefs };
 
 const TOKEN = import.meta.env.VITE_API_PATH_TOKEN ?? 'changeme';
 
-function path(op: '' | 'read' | 'prefs' | 'defaults', user: string, query: Record<string, string> = {}): string {
+type PushOp = 'push-config' | 'push-subscription';
+
+function path(op: '' | 'read' | 'prefs' | 'defaults' | PushOp, user: string, query: Record<string, string> = {}): string {
   const q = new URLSearchParams({ user, ...query });
   return `/api/${TOKEN}/notifications${op ? `/${op}` : ''}?${q}`;
 }
@@ -27,6 +29,10 @@ async function json<T>(url: string, init?: { method: string; body: unknown }): P
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return (await res.json()) as T;
 }
+
+/** The Web Push routes (lib/webPush.ts). */
+export const pushRequest = <T = unknown>(op: PushOp, user: string, init?: { method: string; body: unknown }) =>
+  json<T>(path(op, user), init);
 
 export interface InboxPage {
   items: InboxItem[];

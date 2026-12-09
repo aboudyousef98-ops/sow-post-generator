@@ -13,6 +13,7 @@ import {
   type NotifyType,
   type StoredPrefs,
 } from '../lib/notifications';
+import PushControl from './PushControl';
 import { Bone, SkeletonStatus } from './Skeleton';
 
 const ROWS: [NotifyType, string][] = [
@@ -121,6 +122,7 @@ export default function NotificationSettings({
     >
       <strong>{title}</strong>
       {scope === 'prefs' && <DesktopPermission />}
+      {scope === 'prefs' && <PushControl user={user} />}
 
       {ROWS.map(([type, text]) => (
         <fieldset key={type}>
