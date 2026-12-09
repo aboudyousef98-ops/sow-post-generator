@@ -2,11 +2,14 @@
 // @mentions in the browser (item 10): parsing, autocomplete, highlighting, chip.
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import UpdatesPanel from '../board/UpdatesPanel';
 import type { BoardActivity, BoardProject, BoardState, ProjectUpdate } from '../board/types';
-import { botRequestState, matchOptions, mentionQuery, mentionRoster, mentionsIn } from '../lib/mentions';
+import { botRequestStates, matchOptions, mentionQuery, mentionRoster, mentionsIn } from '../lib/mentions';
+import { DEFAULT_BOTS, type Bot } from '../lib/bots';
 import MobileBoard from '../mobile/MobileBoard';
 import type { TeamUser } from '../types';
 import MentionTextarea from './MentionTextarea';
@@ -31,19 +34,27 @@ afterEach(() => {
 });
 
 describe('parsing', () => {
-  it('the roster is live people plus one reserved @bot (never the bot account)', () => {
-    expect(names(ROSTER)).toEqual(['bot', 'omar', 'orajab', 'sara']);
+  it('the roster is live people plus every bot by handle (never the bot account); @bot is a hidden alias', () => {
+    expect(names(ROSTER.filter((o) => !o.alias))).toEqual(['omar', 'orajab', 'sara', 'sowbot']);
+    expect(ROSTER.filter((o) => o.alias).map((o) => [o.label, o.username])).toEqual([['bot', 'sowbot']]);
+    expect(names(matchOptions(ROSTER, 'bo'))).toEqual([]); // the alias is never offered
+    expect(matchOptions(ROSTER, 'sow').map((o) => [o.username, o.bot])).toEqual([['sowbot', true]]);
   });
 
   it('finds whole names, longest first, including Arabic; not emails or longer words', () => {
-    expect(names(mentionsIn('@Omar Rajab and @سارة علي, ask @bot', ROSTER))).toEqual(['bot', 'orajab', 'sara']);
+    expect(names(mentionsIn('@Omar Rajab and @سارة علي, ask @sowbot', ROSTER))).toEqual(['orajab', 'sara', 'sowbot']);
     expect(mentionsIn('mail a@bot.com about @Omarion', ROSTER)).toEqual([]);
+  });
+
+  it('a typed "@bot" is stored as @sowbot; "@bot @sowbot" is one request', () => {
+    expect(mentionsIn('@bot look', ROSTER)).toEqual([{ username: 'sowbot', label: 'bot' }]);
+    expect(mentionsIn('@bot and @sowbot', ROSTER)).toHaveLength(1);
   });
 
   it('on edit, old plain "@name" stays plain; only newly typed names are added; removed ones drop', () => {
     const old = { text: 'ping @Omar', mentions: [] };
     expect(mentionsIn('ping @Omar again', ROSTER, old)).toEqual([]);
-    expect(names(mentionsIn('ping @Omar and @bot', ROSTER, old))).toEqual(['bot']);
+    expect(names(mentionsIn('ping @Omar and @sowbot', ROSTER, old))).toEqual(['sowbot']);
     const had = { text: '@bot hi', mentions: [{ username: 'bot', label: 'bot' }] };
     expect(mentionsIn('hi', ROSTER, had)).toEqual([]);
     // A rename keeps the stored label as long as the text still says it.
@@ -58,11 +69,15 @@ describe('parsing', () => {
     expect(names(matchOptions(ROSTER, 'عل'))).toEqual(['sara']);
   });
 
-  it('the chip reads waiting until the log holds an answer', () => {
+  it('the chip reads waiting until the log holds an answer — per bot, legacy "bot" and untagged answers included', () => {
+    const state = (u: ProjectUpdate, log: unknown[], bots?: Bot[]) => botRequestStates(u, log as BoardActivity[], bots).map((s) => [s.bot.handle, s.state]);
     const u = { id: 'u1', at: '2026-12-09', mentions: [{ username: 'bot', label: 'bot' }] } as ProjectUpdate;
-    expect(botRequestState(u, [])).toBe('waiting');
-    expect(botRequestState(u, [{ action: 'bot-answered', updateId: 'u1', at: 'x' } as BoardActivity])).toBe('answered');
-    expect(botRequestState({ ...u, mentions: [] }, [])).toBeNull();
+    expect(state(u, [])).toEqual([['sowbot', 'waiting']]);
+    expect(state(u, [{ action: 'bot-answered', updateId: 'u1', at: 'x' }])).toEqual([['sowbot', 'answered']]);
+    expect(state({ ...u, mentions: [] }, [])).toEqual([]);
+    const two = [...DEFAULT_BOTS, { handle: 'ragbot', name: 'Rag Bot', username: 'bot_ragbot' }];
+    const both = { ...u, mentions: [{ username: 'sowbot', label: 'sowbot' }, { username: 'ragbot', label: 'ragbot' }] } as ProjectUpdate;
+    expect(state(both, [{ action: 'bot-answered', updateId: 'u1', bot: 'ragbot', at: 'x' }], two)).toEqual([['sowbot', 'waiting'], ['ragbot', 'answered']]);
   });
 });
 
@@ -107,6 +122,24 @@ describe('autocomplete', () => {
     const { container } = render(<RichText text="@Omar Rajab told @Omar" mentions={['Omar Rajab']} />);
     expect([...container.querySelectorAll('bdi.mention')].map((n) => n.textContent)).toEqual(['@Omar Rajab']);
     expect(container.textContent).toBe('@Omar Rajab told @Omar');
+  });
+
+  it('a bot mention (its handle or the old @bot) is drawn differently from a person', () => {
+    const { container } = render(<RichText text="@Omar Rajab, @sowbot and @bot" mentions={['Omar Rajab', 'sowbot', 'bot']} />);
+    expect([...container.querySelectorAll('bdi.mention-bot')].map((n) => n.textContent)).toEqual(['@sowbot', '@bot']);
+    expect(container.querySelectorAll('bdi.mention:not(.mention-bot)')).toHaveLength(1);
+  });
+
+  it('the autocomplete badges a bot; people get no badge; the badge is logical-CSS only', () => {
+    render(<Box />);
+    const box = screen.getByLabelText('Note') as HTMLTextAreaElement;
+    type(box, '@s');
+    const options = screen.getAllByRole('option');
+    expect(options.map((o) => o.querySelector('.mention-badge')?.textContent ?? null)).toEqual([null, 'bot']);
+    expect(options[1].querySelector('bdi')?.textContent).toBe('@sowbot');
+    const css = readFileSync(resolve(process.cwd(), 'src/theme.css'), 'utf8');
+    const block = css.slice(css.indexOf('.mention-badge {'), css.indexOf('}', css.indexOf('.mention-badge {')));
+    expect(block).not.toMatch(/\b(margin|padding)-(left|right)\b|(?<![-\w])(left|right):/);
   });
 });
 
@@ -164,10 +197,12 @@ describe('in the comment boxes', () => {
       />,
     );
     const box = screen.getByLabelText('New update');
-    type(box, '@bo');
-    fireEvent.mouseDown(screen.getByRole('option'));
+    type(box, '@sow');
+    const option = screen.getByRole('option');
+    expect(option.querySelector('.mention-badge')?.textContent).toBe('bot'); // a bot is badged on the phone too
+    fireEvent.mouseDown(option);
     fireEvent.click(screen.getByRole('button', { name: 'Post update' }));
     const saved = (setBoard.mock.calls.at(-1)![0] as BoardState).updates![0];
-    expect(saved.mentions).toEqual([{ username: 'bot', label: 'bot' }]);
+    expect(saved.mentions).toEqual([{ username: 'sowbot', label: 'sowbot' }]);
   });
 });

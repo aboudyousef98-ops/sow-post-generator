@@ -2,7 +2,8 @@
 // 10). Arrow keys move, Enter/Tab pick, Escape closes the list only; with the
 // list closed every key goes to the caller's own handler.
 
-import { useId, useRef, useState, type ComponentPropsWithRef } from 'react';
+import { useEffect, useId, useRef, useState, type ComponentPropsWithRef } from 'react';
+import { refreshBots } from '../lib/bots';
 import { matchOptions, mentionQuery, mentionRoster, type MentionOption } from '../lib/mentions';
 
 type Props = Omit<ComponentPropsWithRef<'textarea'>, 'value' | 'onChange'> & {
@@ -16,6 +17,11 @@ type Props = Omit<ComponentPropsWithRef<'textarea'>, 'value' | 'onChange'> & {
 export default function MentionTextarea({ value, onValue, above, roster, onKeyDown, onBlur, ref, ...rest }: Props) {
   const [query, setQuery] = useState<{ from: number; query: string } | null>(null);
   const [active, setActive] = useState(0);
+  const [, setBotsVersion] = useState(0);
+  // The bot list is server-owned; a fresh copy lands in the cache and re-renders.
+  useEffect(() => {
+    void refreshBots().then((changed) => changed && setBotsVersion((n) => n + 1));
+  }, []);
   const box = useRef<HTMLTextAreaElement | null>(null);
   const listId = useId();
   const options = query ? matchOptions(roster ?? mentionRoster(), query.query) : [];
@@ -98,7 +104,8 @@ export default function MentionTextarea({ value, onValue, above, roster, onKeyDo
               }}
             >
               <bdi>@{o.label}</bdi>
-              {o.hint && <span className="muted">{o.hint}</span>}
+              {o.bot ? <span className="mention-badge">bot</span> : o.hint && <span className="muted">{o.hint}</span>}
+              {o.bot && o.hint && <span className="muted">{o.hint}</span>}
             </li>
           ))}
         </ul>

@@ -3,6 +3,7 @@
 // same result as the Copy button, because both are real <ul>/<strong> nodes.
 
 import { Fragment } from 'react';
+import { isBotLabel } from '../lib/bots';
 import { mentionPattern } from '../lib/mentions';
 import { SHORTEN_URL_OVER, parseRich, urlLinkLabel, type Line, type Span } from '../lib/richText';
 
@@ -22,7 +23,8 @@ function withHighlights(text: string, mentions: string[]) {
   return text.split(pattern).flatMap((plain, i) => [
     plain,
     names[i] ? (
-      <bdi key={i} className="mention">
+      // A bot is drawn differently from a person (see .mention-bot).
+      <bdi key={i} className={isBotLabel(names[i].slice(1)) ? 'mention mention-bot' : 'mention'}>
         {names[i]}
       </bdi>
     ) : null,

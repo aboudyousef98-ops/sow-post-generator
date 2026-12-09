@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import BoardTab from './board/BoardTab';
+import BotsSettings from './components/BotsSettings';
 import NotificationBell from './components/NotificationBell';
 import NotificationSettings from './components/NotificationSettings';
 import type { BoardProject, BoardState } from './board/types';
@@ -1157,6 +1158,7 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
             <h2>Notifications</h2>
             <NotificationSettings user={session.username} projects={boardState.projects.filter((p) => !p.deletedAt)} />
             {session.role === 'admin' && <NotificationSettings user={session.username} scope="defaults" />}
+            {session.role === 'admin' && <BotsSettings user={session.username} />}
           </section>
         )}
       </main>

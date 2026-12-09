@@ -12,7 +12,7 @@ import { useEffect, useRef, useState } from 'react';
 import FormatToolbar, { continueList, formatHotkey } from '../components/FormatToolbar';
 import MentionTextarea from '../components/MentionTextarea';
 import RichText from '../components/RichText';
-import { botRequestState, mentionRoster, mentionsIn, withMentions } from '../lib/mentions';
+import { botRequestStates, mentionRoster, mentionsIn, withMentions } from '../lib/mentions';
 import { relativeTime } from '../lib/dates';
 import { newRequest, parseSlackPaste, resolveRequest } from '../lib/requests';
 import { selectSowBotNote } from '../lib/sowBotNotes';
@@ -274,15 +274,21 @@ export default function UpdatesPanel({
           ) : (
             <RichText text={u.text} linkLabels mentions={u.mentions?.map((m) => m.label)} />
           )}
-          {botRequestState(u, activity) === 'waiting' && <p className="mention-chip">Waiting for SOW Bot</p>}
-          {botRequestState(u, activity) === 'answered' && (
-            <button
-              type="button"
-              className="mention-chip answered"
-              onClick={() => document.querySelector('[data-testid="updates-panel"] .upd-panel-scroll')?.scrollTo?.({ top: 0 })}
-            >
-              Answered · see SOW Bot note
-            </button>
+          {botRequestStates(u, activity).map(({ bot, state }) =>
+            state === 'waiting' ? (
+              <p key={bot.handle} className="mention-chip">
+                Waiting for {bot.name}
+              </p>
+            ) : (
+              <button
+                key={bot.handle}
+                type="button"
+                className="mention-chip answered"
+                onClick={() => document.querySelector('[data-testid="updates-panel"] .upd-panel-scroll')?.scrollTo?.({ top: 0 })}
+              >
+                Answered · see {bot.name} note
+              </button>
+            ),
           )}
           <div className="upd-actions">
             {isPinnedNote(u) && (

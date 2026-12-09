@@ -51,7 +51,7 @@ import type { NoteGate, ProjectUpdate, UpdateKind } from '../board/types';
 import RichText from '../components/RichText';
 import BottomSheet from './BottomSheet';
 import MentionTextarea from '../components/MentionTextarea';
-import { botRequestState, mentionRoster, mentionsIn, withMentions } from '../lib/mentions';
+import { botRequestStates, mentionRoster, mentionsIn, withMentions } from '../lib/mentions';
 
 interface Props {
   board: BoardState;
@@ -768,11 +768,11 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
                   )}
                 </div>
                 <RichText text={u.text} mentions={u.mentions?.map((m) => m.label)} />
-                {botRequestState(u, board.activity) && (
-                  <p className={`mention-chip${botRequestState(u, board.activity) === 'answered' ? ' answered' : ''}`}>
-                    {botRequestState(u, board.activity) === 'answered' ? 'Answered · see SOW Bot note' : 'Waiting for SOW Bot'}
+                {botRequestStates(u, board.activity).map(({ bot, state }) => (
+                  <p key={bot.handle} className={`mention-chip${state === 'answered' ? ' answered' : ''}`}>
+                    {state === 'answered' ? `Answered · see ${bot.name} note` : `Waiting for ${bot.name}`}
                   </p>
-                )}
+                ))}
                 {(u.by === me || isAdmin) && (
                   <button
                     className="m-upd-del"

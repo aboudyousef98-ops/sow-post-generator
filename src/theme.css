@@ -8413,6 +8413,79 @@ span.board-date,
   padding-inline: 3px;
 }
 
+/* A bot is a handle, not a person: dashed outline instead of the filled chip. */
+.mention.mention-bot {
+  background: none;
+  border: 1px dashed var(--dyn-navy);
+  padding-inline: 4px;
+}
+
+.mention-list li {
+  align-items: center;
+}
+
+.mention-badge {
+  margin-inline-end: auto;
+  padding-block: 0;
+  padding-inline: 6px;
+  border: 1px solid var(--dyn-navy);
+  border-radius: 999px;
+  color: var(--dyn-navy);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+/* Admin → Settings → Bots */
+.bots-settings {
+  display: grid;
+  gap: 10px;
+  margin-block-start: 18px;
+}
+
+.bots-settings ul {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bots-settings li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-block: 6px;
+  padding-inline: 10px;
+  border: 1px solid var(--dyn-line);
+  border-radius: 8px;
+}
+
+.bots-settings li > span:first-child {
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.bots-settings form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: end;
+}
+
+.bots-token {
+  padding: 10px;
+  border: 1px solid var(--dyn-navy);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+
+.bots-token code {
+  display: block;
+  margin-block: 6px;
+  user-select: all;
+}
+
 .mention-chip {
   display: inline-block;
   margin-block: 4px 0;
