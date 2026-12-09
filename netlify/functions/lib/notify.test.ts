@@ -101,13 +101,31 @@ describe('who hears what', () => {
     expect(derive(board({ projects: [row({ coordinator: '' })] }), after)).toMatchObject([{ kind: 'assigned', role: 'Checker' }]);
   });
 
-  it('comments on my card go to the inbox with a DIGEST pop-up; a mention replaces the comment and is instant', () => {
+  it('a comment on my card is INSTANT by default; a comment that is also a mention is one item, the mention', () => {
     const plain = derive(board(), board({ updates: [note()] }));
     expect(plain).toMatchObject([{ kind: 'comment', recipient: 'aboud' }]);
-    expect(applyEvents([], plain, defaults, NOW)[0]).toMatchObject({ popup: 'digest', target: 'thread' });
+    expect(applyEvents([], plain, defaults, NOW)[0]).toMatchObject({ popup: 'instant', target: 'thread' });
     const mention = derive(board(), board({ updates: [note({ mentions: [{ username: 'aboud' }] })] }));
     expect(mention).toMatchObject([{ kind: 'mention' }]);
+    expect(applyEvents([], mention, defaults, NOW)).toHaveLength(1);
     expect(applyEvents([], mention, defaults, NOW)[0].popup).toBe('instant');
+  });
+
+  it('comments on a card where I am a Person-column, reviewer or SVT partner pop too', () => {
+    const fields = [{ id: 'f_1', label: 'Checker', type: 'people', updatedAt: iso() }];
+    for (const over of [{ coordinator: '', reviewer: 'Aboud' }, { coordinator: '', svtPartner: 'Aboud' }, { coordinator: '', fields: { f_1: 'Aboud' } }]) {
+      const events = derive(board({ projects: [row(over)], fields }), board({ projects: [row(over)], fields, updates: [note()] }));
+      expect(applyEvents([], events, defaults, NOW)[0]).toMatchObject({ type: 'comment', popup: 'instant' });
+    }
+  });
+
+  it('a second comment on the same card (folded into one line) still pops', () => {
+    const comment = (source: string) => ev({ kind: 'comment', old: undefined, new: undefined, source });
+    const first = applyEvents([], [comment('u1:comment')], defaults, NOW);
+    const next = applyEvents(first, [comment('u2:comment')], defaults, at(2));
+    expect(next).toHaveLength(1);
+    expect(next[0].count).toBe(2);
+    expect(next[0].popKey).not.toBe(first[0].popKey);
   });
 
   it('only a NEWLY added mention notifies on edit', () => {
@@ -194,6 +212,19 @@ describe('noise control', () => {
     expect(applyEvents([], [ev()], resolvePrefs({ types: { status: { inbox: false } } }), NOW)).toEqual([]);
     const p = resolvePrefs({ types: { status: { popup: 'digest' }, assigned: { popup: 'digest' }, comment: { popup: 'off' } } });
     expect([p.types.status.popup, p.types.assigned.popup, p.types.comment.popup]).toEqual(['instant', 'instant', 'off']);
+  });
+
+  it('instant for the four triggers; digest stays an opt-in; saved choices are kept', () => {
+    const popups = (p: ReturnType<typeof resolvePrefs>) => Object.fromEntries(Object.entries(p.types).map(([t, c]) => [t, c.popup]));
+    const expected = { assigned: 'instant', status: 'instant', mention: 'instant', comment: 'instant' };
+    expect(popups(resolvePrefs())).toEqual(expected);
+    // Team defaults saved without a comment choice, and a person who never saved anything.
+    expect(popups(resolvePrefs({ digestHour: 7 }, {}))).toEqual(expected);
+    expect(popups(resolvePrefs({}, null))).toEqual(expected);
+    // Explicit choices win — own over team, digest and off included.
+    expect(resolvePrefs({ types: { comment: { popup: 'digest' } } }).types.comment.popup).toBe('digest');
+    expect(resolvePrefs({ types: { comment: { popup: 'digest' } } }, { types: { comment: { popup: 'off' } } }).types.comment.popup).toBe('off');
+    expect(resolvePrefs({ types: { comment: { popup: 'off' } } }, { types: { comment: { popup: 'digest' } } }).types.comment.popup).toBe('digest');
   });
 
   it('admin defaults sit under the person\'s own settings', () => {

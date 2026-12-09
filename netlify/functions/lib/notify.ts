@@ -38,7 +38,9 @@ export const BUILT_IN_PREFS: NotifyPrefs = {
     assigned: { inbox: true, popup: 'instant' },
     status: { inbox: true, popup: 'instant' },
     mention: { inbox: true, popup: 'instant' },
-    comment: { inbox: true, popup: 'digest' },
+    // Aboud 2026-12-09: every comment on my card is a notification. Digest
+    // stays available as an opt-in. Computed when absent — no stored-pref migration.
+    comment: { inbox: true, popup: 'instant' },
     card: { inbox: false, popup: 'off' },
   },
   mutedProjects: [],
@@ -521,7 +523,9 @@ export function applyEvents(items: InboxItem[], events: NotifyEvent[], prefs: No
       sources: [...cur.sources, ev.source].slice(-100),
       ...(ev.note ? { note: ev.note } : {}),
       // A bot run pops once; a person's further change pops again.
-      popKey: cur.bot ? cur.popKey : `${cur.id}:${ev.new ?? ''}`,
+      // A comment has no `new` value, so its own source tells the pushes apart:
+      // every further comment on the card pops, even folded into one line.
+      popKey: cur.bot ? cur.popKey : `${cur.id}:${ev.new ?? ev.source}`,
     };
     next.text = itemText(next, projectIds.length === 1 ? ev.role : undefined);
     out.splice(i, 1);
