@@ -3,6 +3,7 @@
 // same result as the Copy button, because both are real <ul>/<strong> nodes.
 
 import { Fragment } from 'react';
+import { mentionPattern } from '../lib/mentions';
 import { SHORTEN_URL_OVER, parseRich, urlLinkLabel, type Line, type Span } from '../lib/richText';
 
 /**
@@ -12,10 +13,26 @@ import { SHORTEN_URL_OVER, parseRich, urlLinkLabel, type Line, type Span } from 
  */
 const isBareLongUrl = (s: Span) => !!s.link && s.text === s.link && s.text.length > SHORTEN_URL_OVER;
 
-const spanNodes = (spans: Span[], linkLabels: boolean) =>
+/** "@label" for a STORED mention is highlighted; <bdi> keeps mixed RTL/LTR names intact. */
+function withHighlights(text: string, mentions: string[]) {
+  if (!mentions.length) return text;
+  const pattern = mentionPattern(mentions);
+  const names = text.match(pattern);
+  if (!names) return text;
+  return text.split(pattern).flatMap((plain, i) => [
+    plain,
+    names[i] ? (
+      <bdi key={i} className="mention">
+        {names[i]}
+      </bdi>
+    ) : null,
+  ]);
+}
+
+const spanNodes = (spans: Span[], linkLabels: boolean, mentions: string[] = []) =>
   spans.map((s, i) => {
     const shorten = linkLabels && isBareLongUrl(s);
-    let node = <>{shorten ? urlLinkLabel(s.link as string) : s.text}</>;
+    let node = <>{shorten ? urlLinkLabel(s.link as string) : s.link ? s.text : withHighlights(s.text, mentions)}</>;
     // Innermost mark first, matching the tag nesting in renderMarksHtml.
     for (const m of s.marks) {
       node = m === 'bold' ? <strong>{node}</strong> : m === 'italic' ? <em>{node}</em> : <s>{node}</s>;
@@ -66,9 +83,12 @@ export default function RichText({
   text,
   className,
   linkLabels = false,
+  mentions,
 }: {
   text: string;
   className?: string;
+  /** Labels of the stored mentions to highlight. */
+  mentions?: string[];
   /**
    * Replace a LONG bare URL's visible text with its destination
    * ("Slack thread", "Salesforce") — opt-in, and off by default on purpose:
@@ -84,12 +104,12 @@ export default function RichText({
     <div className={className ? `rich ${className}` : 'rich'}>
       {groups.map((g, gi) => {
         if (g.type === 'br') return <br key={gi} />;
-        if (g.type === 'p') return <div key={gi}>{spanNodes(g.lines[0].spans, linkLabels)}</div>;
+        if (g.type === 'p') return <div key={gi}>{spanNodes(g.lines[0].spans, linkLabels, mentions)}</div>;
         if (g.type === 'ol')
           return (
             <ol key={gi} start={g.start}>
               {g.lines.map((l, li) => (
-                <li key={li}>{spanNodes(l.spans, linkLabels)}</li>
+                <li key={li}>{spanNodes(l.spans, linkLabels, mentions)}</li>
               ))}
             </ol>
           );
@@ -98,7 +118,7 @@ export default function RichText({
             {g.lines.map((l, li) => (
               <li key={li} className={l.kind === 'bullet' ? undefined : 'rich-check'}>
                 {l.kind === 'bullet' ? null : <span className="rich-box">{l.kind === 'check-done' ? '☑' : '☐'}</span>}
-                {l.kind === 'check-done' ? <s>{spanNodes(l.spans, linkLabels)}</s> : spanNodes(l.spans, linkLabels)}
+                {l.kind === 'check-done' ? <s>{spanNodes(l.spans, linkLabels, mentions)}</s> : spanNodes(l.spans, linkLabels, mentions)}
               </li>
             ))}
           </ul>

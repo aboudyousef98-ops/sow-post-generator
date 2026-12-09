@@ -20,6 +20,8 @@ const ACTION_TEXT: Record<BoardActivity['action'], string> = {
   restore: 'restored the project',
   delete: 'deleted the project',
   'update-post': 'posted an update',
+  'bot-request': 'asked SOW Bot (@bot)',
+  'bot-answered': 'answered an @bot request',
   'update-edit': 'edited an update',
   'update-delete': 'deleted an update',
 };

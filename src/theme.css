@@ -8354,6 +8354,88 @@ span.board-date,
   margin-top: 6px;
 }
 
+/* ---- @mentions (item 10) ------------------------------------------------- */
+
+.mention-box {
+  position: relative;
+  display: block;
+  inline-size: 100%;
+}
+
+.mention-box textarea {
+  inline-size: 100%;
+  box-sizing: border-box;
+}
+
+.mention-list {
+  position: absolute;
+  inset-block-start: 100%;
+  inset-inline-start: 0;
+  min-inline-size: min(260px, 100%);
+  max-block-size: 220px;
+  overflow: auto;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: #fff;
+  border: 1px solid var(--dyn-line);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+  z-index: 80;
+  text-align: start;
+}
+
+.mention-list.above {
+  inset-block-start: auto;
+  inset-block-end: 100%;
+}
+
+.mention-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding-block: 6px;
+  padding-inline: 10px;
+  border-radius: 6px;
+  color: var(--dyn-ink);
+  cursor: pointer;
+}
+
+.mention-list li[aria-selected='true'] {
+  background: var(--dyn-bg);
+}
+
+.mention {
+  font-weight: 700;
+  color: var(--dyn-navy);
+  background: var(--dyn-bg);
+  border-radius: 4px;
+  padding-inline: 3px;
+}
+
+.mention-chip {
+  display: inline-block;
+  margin-block: 4px 0;
+  margin-inline: 0;
+  padding-block: 2px;
+  padding-inline: 10px;
+  border: 1px solid var(--dyn-line);
+  border-radius: 999px;
+  background: none;
+  color: var(--dyn-muted);
+  font: inherit;
+  font-size: 12px;
+}
+
+.mention-chip.answered {
+  color: var(--dyn-navy);
+  font-weight: 700;
+}
+
+button.mention-chip {
+  cursor: pointer;
+}
+
 /* ---- Notification bell (Aboud 2026-10-17 #10) --------------------------- */
 
 .notif {

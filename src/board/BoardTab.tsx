@@ -4249,6 +4249,7 @@ export default function BoardTab({
           project={updatesFor}
           statusName={labelById(board.labels, updatesFor.statusId)?.name ?? ''}
           updates={board.updates ?? []}
+          activity={board.activity}
           requests={board.requests ?? []}
           installFeedback={installFeedbackOf(postsByProject.get(updatesFor.id))}
           me={me}

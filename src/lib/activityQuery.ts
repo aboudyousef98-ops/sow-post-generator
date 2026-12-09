@@ -68,6 +68,8 @@ const ACTION_WORDS: Record<string, string> = {
   restore: 'restored it',
   delete: 'deleted it',
   'update-post': 'posted an update',
+  'bot-request': 'asked SOW Bot',
+  'bot-answered': 'answered an @bot request',
   'update-edit': 'edited an update',
   'update-delete': 'deleted an update',
 };

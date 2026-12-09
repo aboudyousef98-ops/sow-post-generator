@@ -259,7 +259,12 @@ export interface BoardActivity {
    * detailed activity log, whatever action we take on a project it must be
    * recorded". Readers must tolerate an unknown action from a newer client.
    */
-  action: 'create' | 'update' | 'archive' | 'restore' | 'delete' | 'update-post' | 'update-edit' | 'update-delete';
+  action:
+    | 'create' | 'update' | 'archive' | 'restore' | 'delete' | 'update-post' | 'update-edit' | 'update-delete'
+    // Server-written (item 10): a comment asked @bot, and SOW Bot answered it.
+    | 'bot-request' | 'bot-answered';
+  /** `bot-request` / `bot-answered`: the comment concerned. */
+  updateId?: string;
   /** key → old/new. Label/person values are stored as display strings. */
   changes?: Record<string, { old: string; new: string }>;
   /**
@@ -307,7 +312,14 @@ export interface NoteGate {
  * Separate from BoardActivity on purpose: activity is machine-written field
  * history, this is human prose. Both are merged the same way.
  */
+/** Someone named with "@" in a comment; `label` is what the text says, so a rename keeps highlighting. */
+export interface Mention {
+  username: string;
+  label: string;
+}
+
 export interface ProjectUpdate {
+  mentions?: Mention[];
   id: string; // uuid — merge/dedup key
   projectId: string;
   /**

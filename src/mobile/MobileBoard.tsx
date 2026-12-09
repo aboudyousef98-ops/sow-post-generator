@@ -50,6 +50,8 @@ import SowBotAvatar from '../board/SowBotAvatar';
 import type { NoteGate, ProjectUpdate, UpdateKind } from '../board/types';
 import RichText from '../components/RichText';
 import BottomSheet from './BottomSheet';
+import MentionTextarea from '../components/MentionTextarea';
+import { botRequestState, mentionRoster, mentionsIn, withMentions } from '../lib/mentions';
 
 interface Props {
   board: BoardState;
@@ -723,18 +725,18 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
       {sheet?.kind === 'updates' && target && (
         <BottomSheet title="Updates" sub={target.name} onClose={close}>
           <div className="m-upd-composer">
-            <textarea
+            <MentionTextarea
               value={updDraft}
               aria-label="New update"
               rows={3}
-              placeholder="Post an update for the team…"
-              onChange={(e) => setUpdDraft(e.target.value)}
+              placeholder="Post an update for the team…  (@ to mention)"
+              onValue={setUpdDraft}
             />
             <button
               className="m-sheet-primary"
               disabled={!updDraft.trim()}
               onClick={() => {
-                putUpdateHere(newUpdate(target.id, updDraft, me));
+                putUpdateHere(withMentions(newUpdate(target.id, updDraft, me), mentionsIn(updDraft, mentionRoster())));
                 setUpdDraft('');
                 toast('Update posted.');
               }}
@@ -765,7 +767,12 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
                     </span>
                   )}
                 </div>
-                <RichText text={u.text} />
+                <RichText text={u.text} mentions={u.mentions?.map((m) => m.label)} />
+                {botRequestState(u, board.activity) && (
+                  <p className={`mention-chip${botRequestState(u, board.activity) === 'answered' ? ' answered' : ''}`}>
+                    {botRequestState(u, board.activity) === 'answered' ? 'Answered · see SOW Bot note' : 'Waiting for SOW Bot'}
+                  </p>
+                )}
                 {(u.by === me || isAdmin) && (
                   <button
                     className="m-upd-del"
