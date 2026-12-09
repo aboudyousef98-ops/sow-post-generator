@@ -214,9 +214,9 @@ describe('noise control', () => {
     expect([p.types.status.popup, p.types.assigned.popup, p.types.comment.popup]).toEqual(['instant', 'instant', 'off']);
   });
 
-  it('instant for the four triggers; digest stays an opt-in; saved choices are kept', () => {
+  it('instant for the four triggers, card changes off; digest stays an opt-in; saved choices are kept', () => {
     const popups = (p: ReturnType<typeof resolvePrefs>) => Object.fromEntries(Object.entries(p.types).map(([t, c]) => [t, c.popup]));
-    const expected = { assigned: 'instant', status: 'instant', mention: 'instant', comment: 'instant' };
+    const expected = { assigned: 'instant', status: 'instant', mention: 'instant', comment: 'instant', card: 'off' };
     expect(popups(resolvePrefs())).toEqual(expected);
     // Team defaults saved without a comment choice, and a person who never saved anything.
     expect(popups(resolvePrefs({ digestHour: 7 }, {}))).toEqual(expected);
