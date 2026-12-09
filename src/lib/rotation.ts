@@ -27,6 +27,24 @@ export interface RotationConfig {
 /** Weekday slots the rotation covers: Mon…Fri. */
 export const SLOTS_PER_WEEK = 5;
 
+/** The default hour, used when an admin first sets the rotation up. */
+export const DEFAULT_HOUR = '10:00';
+
+/**
+ * 'HH:MM' → 'HH:MM–HH:MM', the one-hour window as the banner shows it.
+ * Returns the input untouched when it is not a time, so a hand-edited value
+ * degrades to being displayed rather than to 'NaN:NaN'.
+ */
+export function hourWindow(hour: string): string {
+  const m = hour.match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return hour;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h > 23 || min > 59) return hour;
+  const end = (h + 1) % 24;
+  return `${String(h).padStart(2, '0')}:${m[2]}–${String(end).padStart(2, '0')}:${m[2]}`;
+}
+
 /**
  * Days since the epoch for an ISO calendar date, via `Date.UTC` so the answer
  * is exact. Deliberately NOT a local-midnight subtraction: Palestine observes
@@ -94,6 +112,56 @@ export function generatedDuty(config: RotationConfig, iso: string): string | nul
   const week = weekIndex(config.startDate, iso);
   if (week === null) return null;
   return config.order[((slot - week) % n + n) % n] ?? null;
+}
+
+// ---- Seeding the order from real accounts ---------------------------------
+
+/**
+ * The five Aboud named for the channel rotation (2026-12-09), as he wrote
+ * them. First names only on purpose — the real display names come from the
+ * account roster, so this list does not rot when somebody's name is corrected.
+ *
+ * Five is also the size that makes the cycle never-off: everyone walks
+ * Mon→Tue→Wed→Thu→Fri→Mon with no week out. See _PLAN_rotation.md §2.
+ */
+export const REQUESTED_ROTATION: readonly string[] = ['Anas', 'Aboud', 'Yarob', 'Rajab', 'Refai'];
+
+export interface SeedOrder {
+  /** Full display names, in the order asked for. */
+  order: string[];
+  /** Names that matched no account, or more than one. Never guessed. */
+  unresolved: string[];
+}
+
+/**
+ * Resolve a list of first names (or full names) against the live account
+ * roster, for seeding the rotation order.
+ *
+ * Deliberately refuses to guess. A name that matches NO account, or more than
+ * one, comes back in `unresolved` for the admin to pick by hand — there are
+ * two Anases on the real roster, and silently taking the first would put the
+ * wrong person on the channel every fifth week.
+ */
+export function seedOrderFrom(wanted: readonly string[], roster: readonly string[]): SeedOrder {
+  const order: string[] = [];
+  const unresolved: string[] = [];
+  for (const name of wanted) {
+    const hits = roster.filter((full) => nameMatches(full, name) && !order.includes(full));
+    if (hits.length === 1) order.push(hits[0]);
+    else unresolved.push(name);
+  }
+  return { order, unresolved };
+}
+
+/** Whole-word, case-insensitive: 'Aboud' matches 'Aboud Yousef', 'Ana' does not match 'Anas'. */
+function nameMatches(fullName: string, wanted: string): boolean {
+  const want = wanted.trim().toLowerCase();
+  if (!want) return false;
+  if (fullName.trim().toLowerCase() === want) return true;
+  return fullName
+    .toLowerCase()
+    .split(/[\s'’-]+/)
+    .includes(want);
 }
 
 // ---- Overrides ------------------------------------------------------------

@@ -10272,3 +10272,264 @@ div.notif-item:not(:has(.notif-item-main)) {
     font-size: 9px;
   }
 }
+
+/* ---- Rotation: SVT_SOW_Collab channel duty (Aboud 2026-12-09) -------------
+   One vertical column of cards, dense lists, one line per person — the house
+   layout (no box per row). The week grid is a real <table> because it IS
+   tabular: a weekday header and one row per week. ------------------------- */
+.rot-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* "On the channel now" — the one thing most people open this tab to read, so
+   it leads and is the only type on the screen allowed to be large. */
+.rot-now-card {
+  border-inline-start: 4px solid var(--dyn-teal);
+}
+.rot-now-label {
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--dyn-muted);
+}
+.rot-now-name {
+  font-size: 26px;
+  font-weight: 700;
+  color: var(--dyn-navy);
+  line-height: 1.2;
+  margin-block-start: 2px;
+}
+.rot-now-name.rot-now-none {
+  font-size: 19px;
+  font-weight: 600;
+  color: var(--dyn-muted);
+}
+.rot-now-when {
+  font-size: 13px;
+  color: var(--dyn-text);
+  margin-block-start: 2px;
+}
+.rot-now-note {
+  font-size: 13px;
+  color: var(--dyn-warn-ink);
+  background: var(--dyn-warn-bg);
+  border-radius: var(--radius-input);
+  padding: 4px 8px;
+  margin-block-start: 6px;
+  display: inline-block;
+}
+.rot-flag {
+  color: var(--dyn-teal-ink);
+  font-weight: 600;
+}
+.rot-next {
+  margin-block-start: 10px;
+  padding-block-start: 10px;
+  border-block-start: 1px solid var(--dyn-line);
+  font-size: 13px;
+  color: var(--dyn-text);
+}
+
+.rot-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.rot-head h3 {
+  margin: 0;
+}
+
+.rot-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-block-start: 10px;
+  font-size: 13px;
+  table-layout: fixed;
+}
+.rot-table th {
+  text-align: start;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--dyn-muted);
+  font-weight: 600;
+  padding: 6px 8px;
+  border-block-end: 1px solid var(--dyn-border);
+}
+.rot-table .rot-weekof {
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--dyn-muted);
+  font-variant-numeric: tabular-nums;
+  width: 4.5rem;
+}
+.rot-cell {
+  padding: 7px 8px;
+  border-block-end: 1px solid var(--dyn-line);
+  color: var(--dyn-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rot-cell.rot-nobody {
+  color: var(--dyn-dash);
+}
+/* Today reads at a glance without colour alone carrying it — it is also the
+   only bold cell in the grid. */
+.rot-cell.rot-today {
+  background: var(--dyn-teal-soft);
+  box-shadow: inset 0 0 0 1px var(--dyn-teal-line);
+  font-weight: 700;
+  color: var(--dyn-navy);
+}
+/* An override is marked with a leading bullet as well as the tint, so it is
+   not colour-only information. */
+.rot-cell.rot-overridden::before {
+  content: '• ';
+  color: var(--dyn-orange);
+  font-weight: 700;
+}
+.rot-cell.rot-overridden {
+  background: #fff6ec;
+}
+
+.rot-blurb {
+  font-size: 13px;
+  color: var(--dyn-muted);
+  margin-block: 6px 0;
+  max-width: 62ch;
+}
+.rot-warn {
+  font-size: 13px;
+  color: var(--dyn-warn-ink);
+  background: var(--dyn-warn-bg);
+  border-radius: var(--radius-input);
+  padding: 6px 10px;
+  margin-block-start: 8px;
+}
+.rot-seed {
+  margin-block: 8px;
+  padding-inline-start: 1.25rem;
+  font-size: 14px;
+  color: var(--dyn-text);
+}
+.rot-seed li {
+  padding-block: 1px;
+}
+
+/* The order list: one line per person, no card per row. */
+.rot-order {
+  list-style: none;
+  margin-block: 10px;
+  padding: 0;
+  border-block-start: 1px solid var(--dyn-line);
+}
+.rot-order-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 2px;
+  border-block-end: 1px solid var(--dyn-line);
+  font-size: 14px;
+}
+.rot-order-row::marker {
+  color: var(--dyn-muted);
+}
+.rot-order-name {
+  color: var(--dyn-ink);
+}
+.rot-order-actions {
+  display: flex;
+  gap: 4px;
+  flex: none;
+}
+.rot-order-actions .btn {
+  min-width: 28px;
+  padding-inline: 7px;
+  line-height: 1.1;
+}
+.rot-consequence {
+  font-size: 13px;
+  color: var(--dyn-teal-ink);
+  background: var(--dyn-teal-soft);
+  border-radius: var(--radius-input);
+  padding: 6px 10px;
+  margin-block: 0 10px;
+}
+
+.rot-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+  margin-block-start: 8px;
+}
+.rot-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--dyn-muted);
+}
+.rot-field-wide {
+  flex: 1 1 14rem;
+}
+.rot-field input,
+.rot-field select {
+  font: inherit;
+  font-size: 13px;
+  color: var(--dyn-text);
+  padding: 6px 8px;
+  border: 1px solid var(--dyn-border);
+  border-radius: var(--radius-input);
+  background: var(--dyn-surface);
+}
+
+.rot-ovr-list {
+  list-style: none;
+  margin-block: 10px 0;
+  padding: 0;
+  font-size: 13px;
+}
+.rot-ovr-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 2px;
+  border-block-end: 1px solid var(--dyn-line);
+}
+.rot-ovr-when {
+  font-variant-numeric: tabular-nums;
+  color: var(--dyn-muted);
+  flex: none;
+}
+.rot-ovr-who {
+  color: var(--dyn-ink);
+  font-weight: 600;
+}
+.rot-ovr-note {
+  color: var(--dyn-muted);
+}
+.rot-ovr-list .btn {
+  margin-inline-start: auto;
+  min-width: 28px;
+  padding-inline: 7px;
+}
+
+/* The grid is the only thing here that cannot simply reflow: five weekday
+   columns need the width. Below the board's own breakpoint it scrolls
+   sideways rather than crushing the names. */
+@media (max-width: 760px) {
+  .rot-table {
+    display: block;
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+  .rot-now-name {
+    font-size: 22px;
+  }
+}

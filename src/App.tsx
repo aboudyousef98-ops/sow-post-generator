@@ -11,6 +11,7 @@ import DraftsTab from './components/DraftsTab';
 import ExtraWorkTab from './components/ExtraWorkTab';
 import HistoryTab from './components/HistoryTab';
 import InsightsTab from './components/InsightsTab';
+import RotationTab from './components/RotationTab';
 import SettingsTab from './components/SettingsTab';
 import SowNotesTab from './components/SowNotesTab';
 import UsersTab from './components/UsersTab';
@@ -74,12 +75,13 @@ type Tab =
   | 'utility'
   | 'funding'
   | 'sownotes'
+  | 'rotation'
   | 'extrawork'
   | 'settings'
   | 'users'
   | 'progress'
   | 'insights';
-type MainTab = 'board' | 'compose' | 'ahj' | 'sownotes' | 'extrawork' | 'admin';
+type MainTab = 'board' | 'compose' | 'ahj' | 'sownotes' | 'rotation' | 'extrawork' | 'admin';
 
 const MAIN_OF: Record<Tab, MainTab> = {
   board: 'board',
@@ -90,6 +92,7 @@ const MAIN_OF: Record<Tab, MainTab> = {
   utility: 'ahj',
   funding: 'ahj',
   sownotes: 'sownotes',
+  rotation: 'rotation',
   extrawork: 'extrawork',
   settings: 'admin',
   users: 'admin',
@@ -144,6 +147,7 @@ const MAIN_HOME: Record<MainTab, Tab> = {
   compose: 'compose',
   ahj: 'ahj',
   sownotes: 'sownotes',
+  rotation: 'rotation',
   extrawork: 'extrawork',
   admin: 'settings',
 };
@@ -851,6 +855,9 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
               ['compose', 'Compose'],
               ['ahj', 'Requirements'],
               ['sownotes', 'SOW Notes'],
+              // Everyone signed in, SVT included: the channel this rota covers
+              // exists to connect the two teams (_PLAN_rotation.md §5).
+              ['rotation', 'Rotation'],
               // SOW-team only (Aboud 2026-12-07/08 — lib/teamPerms.canSeeExtraWork):
               // SVT/designer/lead don't see it, even as admin.
               ...(canSeeExtraWork(session) ? [['extrawork', 'Extra Work'] as [MainTab, string]] : []),
@@ -1057,6 +1064,15 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
             setSettings={setSettings}
             toast={toast}
             lockedAuthor={session?.displayName}
+          />
+        )}
+        {tab === 'rotation' && (
+          <RotationTab
+            board={boardState}
+            setBoard={setBoard}
+            session={session}
+            roster={accountRoster}
+            toast={toast}
           />
         )}
         {(['ahj', 'utility', 'funding'] as const).includes(tab as 'ahj' | 'utility' | 'funding') && (

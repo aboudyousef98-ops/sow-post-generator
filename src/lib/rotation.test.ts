@@ -11,10 +11,13 @@ import { shiftIsoDays } from './dates';
 import {
   dutyFor,
   generatedDuty,
+  hourWindow,
   liveOverrides,
   nextDutyDay,
   rotationText,
+  REQUESTED_ROTATION,
   rotationWeeks,
+  seedOrderFrom,
   type RotationConfig,
   type RotationOverride,
 } from './rotation';
@@ -256,5 +259,71 @@ describe('rotationText', () => {
     const text = rotationText(config(FIVE), [override('2026-12-09', '')], '2026-12-07', 1);
     expect(text).not.toContain('2026-12-09');
     expect(text.split('\n')).toHaveLength(4);
+  });
+});
+
+// ---- Seeding the order from real accounts ---------------------------------
+
+describe('seedOrderFrom', () => {
+  const ROSTER = ['Aboud Yousef', 'Omar Rajab', 'Anas Yaghmour', 'Yarob Alnabelsi', 'Hisham Refai', 'Khaled Mattar'];
+
+  it('resolves the names Aboud gave to full display names, in his order', () => {
+    const { order, unresolved } = seedOrderFrom(REQUESTED_ROTATION, ROSTER);
+    expect(order).toEqual([
+      'Anas Yaghmour',
+      'Aboud Yousef',
+      'Yarob Alnabelsi',
+      'Omar Rajab',
+      'Hisham Refai',
+    ]);
+    expect(unresolved).toEqual([]);
+  });
+
+  it('refuses to guess between two people with the same first name', () => {
+    // There are two Anases on the real roster. Picking one silently would put
+    // the wrong person on the channel every fifth week.
+    const { order, unresolved } = seedOrderFrom(['Anas'], [...ROSTER, 'Anas Jaber']);
+    expect(order).toEqual([]);
+    expect(unresolved).toEqual(['Anas']);
+  });
+
+  it('reports a name with no account rather than dropping it', () => {
+    const { order, unresolved } = seedOrderFrom(['Aboud', 'Nobody'], ROSTER);
+    expect(order).toEqual(['Aboud Yousef']);
+    expect(unresolved).toEqual(['Nobody']);
+  });
+
+  it('matches whole words only', () => {
+    expect(seedOrderFrom(['Ana'], ROSTER).unresolved).toEqual(['Ana']);
+    expect(seedOrderFrom(['Yaro'], ROSTER).unresolved).toEqual(['Yaro']);
+  });
+
+  it('ignores case', () => {
+    expect(seedOrderFrom(['aBOUd'], ROSTER).order).toEqual(['Aboud Yousef']);
+  });
+
+  it('never lists the same person twice', () => {
+    const { order } = seedOrderFrom(['Aboud', 'Yousef'], ROSTER);
+    expect(order).toEqual(['Aboud Yousef']);
+  });
+
+  it('matches a full display name given verbatim', () => {
+    expect(seedOrderFrom(['Omar Rajab'], ROSTER).order).toEqual(['Omar Rajab']);
+  });
+});
+
+describe('hourWindow', () => {
+  it('renders the one-hour slot', () => {
+    expect(hourWindow('10:00')).toBe('10:00–11:00');
+    expect(hourWindow('09:30')).toBe('09:30–10:30');
+  });
+
+  it('wraps past midnight', () => {
+    expect(hourWindow('23:30')).toBe('23:30–00:30');
+  });
+
+  it('falls back to the raw value when it is not a time', () => {
+    expect(hourWindow('')).toBe('');
+    expect(hourWindow('whenever')).toBe('whenever');
   });
 });
