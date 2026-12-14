@@ -6,7 +6,8 @@
 // also carries `bot-request` / `bot-answered` activity entries (visible in
 // /changes), each tagged with the bot's handle; the answered entry is written
 // in the SAME board write as the bot's note, so it is the atomic record and the
-// blob follows it. No webhooks.
+// blob follows it. New human @sowbot requests also ping SOW Bot via
+// lib/mentionWebhook.ts (board.mts only); the feed stays the source of truth.
 //
 // One comment can address several bots: that is one request PER BOT, each with
 // its own queue and its own answer. `@bot` (the old spelling) means `@sowbot`;

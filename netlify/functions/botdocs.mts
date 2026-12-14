@@ -1296,7 +1296,25 @@ const html = `<!DOCTYPE html>
   <div class="endpoint">
     <p>
       When a person writes your <strong>handle</strong> (for example <code>@sowbot</code>) in a
-      comment, that is a <strong>request to you</strong>. There is no webhook: poll the feed.
+      comment, that is a <strong>request to you</strong>.
+    </p>
+    <h3>Mention webhook (SOW Bot)</h3>
+    <p>
+      When a person saves a comment that <strong>newly</strong> mentions <code>@sowbot</code> (or the
+      <code>@bot</code> alias), the server POSTs to SOW Bot's webhook &mdash; the same endpoint and
+      <code>Authorization</code> header as the <em>Run SOW Bot</em> button. One call per save, listing
+      every newly asked update in it:
+    </p>
+    <pre><code>{ "source": "mention",
+  "mentions": [ { "updateId": "u_9", "projectId": "p_123", "projectName": "123 Main St",
+                  "by": "Omar Rajab", "at": "2026-12-09T10:00:00.000Z" } ],
+  "requestedBy": "Omar Rajab" }</code></pre>
+    <p class="muted">
+      It carries <strong>no comment text</strong>: read the text from <code>GET /mentions</code>. At
+      most <strong>one call per update, ever</strong> (edits that keep the mention, withdrawals,
+      other bots' handles and bot-written comments never fire). Best-effort and fire-and-forget: a
+      short timeout, no retries, and a failure never affects the save. <strong>Polling the feed stays
+      the fallback</strong> &mdash; keep polling so nothing is missed.
     </p>
     <h3>The bot registry</h3>
     <p>
