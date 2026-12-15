@@ -22,7 +22,10 @@ export default function AhjBanner({ projectAhj, noteText, jurisdiction }: Props)
   const j = (jurisdiction ?? '').trim();
   const showHint = !j || j.toLowerCase() !== ahj.name.toLowerCase();
   return (
-    <div className="ahj-banner" data-testid="ahj-banner">
+    // `ahj-banner` gives the card (cream, yellow border — the approved demo
+    // look, from the requirement-banner rule in theme.css); `ahj-line` adds the
+    // one-line flex layout without leaking it onto the requirement banners.
+    <div className="ahj-banner ahj-line" data-testid="ahj-banner">
       <span className="ahj-pill ahj-pill-kind">{ahj.kind}</span>
       <strong className="ahj-name">{ahj.name}</strong>
       {ahj.floodZone && <span className={`ahj-pill ahj-flood-${ahj.floodClass}`}>Flood zone: {ahj.floodZone}</span>}

@@ -1065,21 +1065,21 @@ table.list tr.row:hover {
 }
 
 /* AHJ banner (2026-12-09) — display-only AHJ line from the SOW Bot note, top
-   of the Compose form. Neutral card; only the flood pill carries warn color. */
-.ahj-banner {
-  grid-column: 1 / -1;
+   of the Compose form. Only the flood pill carries warn color.
+   The element is `.ahj-banner.ahj-line`: its card (grid-column, cream
+   background, yellow border, radius, overflow, bottom margin) comes from the
+   requirement-banner `.ahj-banner` rule further down — the look Aboud approved
+   in the demo. This rule adds ONLY the one-line layout, scoped to `.ahj-line`
+   so it never reaches the requirement banners (which share `.ahj-banner`). */
+.ahj-banner.ahj-line {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 8px;
-  background: var(--dyn-subtle);
-  border: 1px solid var(--dyn-border);
-  border-radius: var(--radius-card);
   color: var(--dyn-text);
   padding-block: 6px;
   padding-inline: 12px;
   font-size: 13px;
-  margin-block-end: 8px;
 }
 
 .ahj-pill {

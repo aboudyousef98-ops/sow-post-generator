@@ -29,6 +29,17 @@ describe('PutSchema', () => {
     expect(parsed.success).toBe(true);
   });
 
+  test('a browser board save keeps a project row\'s structured ahj (no strip, no 400)', () => {
+    const ahj = { name: 'City of Sherman', type: 'CITY', floodZone: 'X', source: 'Census', checkedAt: '2026-12-09' };
+    const body = { projects: [{ ...project('p1', '2026-12-09T10:00:00Z'), ahj }], labels: [], activity: [] };
+
+    const parsed = PutSchema.safeParse(body);
+
+    if (!parsed.success) throw new Error('PutSchema rejected a row carrying ahj');
+    expect(parsed.data.projects[0]).toMatchObject({ ahj });
+    expect(mergeBoard(null, parsed.data).projects[0]).toMatchObject({ ahj });
+  });
+
   test('accepts a body with no updates key, as pre-2026-10-17 clients send', () => {
     const parsed = PutSchema.safeParse({ projects: [], labels: [], activity: [] });
 

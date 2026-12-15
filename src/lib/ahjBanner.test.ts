@@ -44,6 +44,21 @@ describe('parseAhjBullet', () => {
     });
   });
 
+  it('parses the live bullet with no Source segment (source = "")', () => {
+    expect(parseAhjBullet(note('• *AHJ*: City of Sherman — CITY · Flood zone: X'))).toEqual({
+      name: 'City of Sherman',
+      kind: 'CITY',
+      floodZone: 'X',
+      floodClass: 'minimal',
+      source: '',
+    });
+    expect(parseAhjBullet(note('• *AHJ*: Grayson County — COUNTY · Flood zone: pending'))).toMatchObject({
+      floodZone: 'pending',
+      floodClass: 'unknown',
+      source: '',
+    });
+  });
+
   it('classifies pending / not checked as unknown', () => {
     expect(parseAhjBullet(note('• *AHJ*: Katy — CITY · Flood zone: pending AHJ helper · Source: AHJ helper'))?.floodClass).toBe('unknown');
     expect(parseAhjBullet(note('• *AHJ*: Katy — CITY · Flood zone: Not checked · Source: Census'))?.floodClass).toBe('unknown');

@@ -46,6 +46,23 @@ describe('AhjBanner', () => {
   });
 });
 
+describe('AhjBanner — live note format and class scoping', () => {
+  it('renders a live bullet with no Source segment, without a Source line', () => {
+    render(<AhjBanner noteText={note('• *AHJ*: City of Sherman — CITY · Flood zone: X')} jurisdiction="" />);
+    expect(screen.getByText('City of Sherman')).toBeTruthy();
+    expect(screen.getByText('Flood zone: X').className).toContain('ahj-flood-minimal');
+    expect(screen.queryByText(/^Source:/)).toBeNull();
+    expect(screen.getByText('AHJ is City of Sherman')).toBeTruthy();
+  });
+
+  it('carries both ahj-banner (card look) and ahj-line (one-line layout)', () => {
+    render(<AhjBanner noteText={AE} jurisdiction="" />);
+    const el = screen.getByTestId('ahj-banner');
+    expect(el.classList.contains('ahj-banner')).toBe(true);
+    expect(el.classList.contains('ahj-line')).toBe(true);
+  });
+});
+
 describe('AhjBanner — project.ahj preference (2026-12-09)', () => {
   const HARRIS = { name: 'Harris County', type: 'COUNTY' as const, floodZone: 'AE', source: 'AHJ Registry' };
 

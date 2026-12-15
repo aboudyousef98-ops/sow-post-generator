@@ -32,8 +32,11 @@ export function classifyFloodZone(zone: string): FloodClass {
   return 'unknown';
 }
 
+// "· Source: …" is OPTIONAL: live SOW Bot notes write the bullet without it
+// ("• *AHJ*: City of Sherman — CITY · Flood zone: X"); the banner then simply
+// shows no Source.
 const BULLET_RE =
-  /^\s*•\s*\*AHJ\*:\s*(.+?)\s+(?:—|–|-)\s+(CITY|COUNTY)\s*·\s*Flood zone:\s*(.+?)\s*·\s*Source:\s*(.+?)\s*$/i;
+  /^\s*•\s*\*AHJ\*:\s*(.+?)\s+(?:—|–|-)\s+(CITY|COUNTY)\s*·\s*Flood zone:\s*(.+?)(?:\s*·\s*Source:\s*(.+?))?\s*$/i;
 
 /** First "• *AHJ*:" bullet of a SOW Bot note, or null when absent/malformed. */
 export function parseAhjBullet(noteText: string): AhjBullet | null {
@@ -45,8 +48,8 @@ export function parseAhjBullet(noteText: string): AhjBullet | null {
   if (!line) return null;
   const m = BULLET_RE.exec(line);
   if (!m) return null;
-  const [, name, kind, floodZone, source] = m;
-  if (!name.trim() || !floodZone.trim() || !source.trim()) return null;
+  const [, name, kind, floodZone, source = ''] = m;
+  if (!name.trim() || !floodZone.trim()) return null;
   return {
     name: name.trim(),
     kind: kind.toUpperCase() as AhjKind,
