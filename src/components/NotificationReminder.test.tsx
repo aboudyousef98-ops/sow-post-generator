@@ -247,4 +247,105 @@ describe('NotificationReminder', () => {
     fireEvent.focus(window);
     await waitFor(() => expect(card()).toBeNull());
   });
+
+  describe('phones', () => {
+    const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 Safari/604.1';
+    const ANDROID = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36';
+    const device = (ua: string, standalone = false) => {
+      for (const [k, value] of Object.entries({ userAgent: ua, maxTouchPoints: 5, standalone })) {
+        Object.defineProperty(navigator, k, { configurable: true, value });
+      }
+    };
+    afterEach(() => {
+      for (const k of ['userAgent', 'maxTouchPoints', 'standalone']) Reflect.deleteProperty(navigator, k);
+    });
+    /** iOS Safari tab: no Notification, no PushManager. */
+    const iosTab = () => {
+      device(IPHONE);
+      vi.stubGlobal('Notification', undefined);
+      Reflect.deleteProperty(globalThis, 'Notification');
+      Reflect.deleteProperty(window, 'PushManager');
+    };
+
+    it('iOS Safari tab + push configured: install card; Got it snoozes 15 days', async () => {
+      iosTab();
+      render(<NotificationReminder user="aboud" />);
+      await screen.findByText('Get notifications on this iPhone?');
+      expect(screen.getByText(/Share → Add to Home Screen/)).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Yes, turn on' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Got it' }));
+      expect(card()).toBeNull();
+      const at = JSON.parse(localStorage.getItem(KEY)!).at as number;
+      expect(Date.now() - at).toBeLessThan(5000);
+      cleanup();
+      daysAgo(14);
+      render(<NotificationReminder user="aboud" />);
+      await act(() => Promise.resolve());
+      expect(card()).toBeNull();
+      cleanup();
+      daysAgo(15);
+      render(<NotificationReminder user="aboud" />);
+      await screen.findByText('Get notifications on this iPhone?');
+    });
+
+    it('iOS Safari tab but push not configured: silent', async () => {
+      iosTab();
+      configured = false;
+      render(<NotificationReminder user="aboud" />);
+      await waitFor(() => expect(calls.some((c) => c.url.includes('push-config'))).toBe(true));
+      await act(() => Promise.resolve());
+      expect(card()).toBeNull();
+    });
+
+    it('iOS installed (standalone) with permission default: the normal ask card', async () => {
+      device(IPHONE, true);
+      render(<NotificationReminder user="aboud" />);
+      await screen.findByText('Turn on notifications?');
+      expect(screen.queryByText(/Home Screen/)).toBeNull();
+    });
+
+    it('desktop browser without the API: nothing, and no request', async () => {
+      vi.unstubAllGlobals();
+      Reflect.deleteProperty(globalThis, 'Notification');
+      const fetchStub = vi.fn();
+      vi.stubGlobal('fetch', fetchStub);
+      render(<NotificationReminder user="aboud" />);
+      await act(() => Promise.resolve());
+      expect(card()).toBeNull();
+      expect(fetchStub).not.toHaveBeenCalled();
+    });
+
+    it('blocked on Android: phone steps, no address bar', async () => {
+      device(ANDROID);
+      fakeNotification('denied');
+      render(<NotificationReminder user="aboud" />);
+      await screen.findByText(/Site settings/);
+      expect(card()!.textContent).not.toMatch(/address bar|click/i);
+      expect(card()!.textContent).toMatch(/tap the lock icon/);
+    });
+
+    it('blocked in the installed iOS app: Settings steps', async () => {
+      device(IPHONE, true);
+      fakeNotification('denied');
+      render(<NotificationReminder user="aboud" />);
+      await screen.findByText(/Allow Notifications/);
+      expect(card()!.textContent).not.toMatch(/address bar|click/i);
+    });
+
+    it('no answer on a phone says Tap, not Click', async () => {
+      device(ANDROID);
+      fakeNotification('default', 'default');
+      render(<NotificationReminder user="aboud" />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Yes, turn on' }));
+      const alert = await screen.findByRole('alert');
+      expect(alert.textContent).toMatch(/Tap Yes again/);
+      expect(alert.textContent).not.toMatch(/address bar/);
+    });
+
+    it('blocked on desktop keeps the address-bar wording', async () => {
+      fakeNotification('denied');
+      render(<NotificationReminder user="aboud" />);
+      await screen.findByText(/address bar \(lock or sliders\)/);
+    });
+  });
 });

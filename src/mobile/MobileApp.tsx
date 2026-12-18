@@ -60,6 +60,20 @@ export default function MobileApp(props: Props) {
   const canSeeHours = canSeeExtraWork(session);
   const [screen, setScreen] = useState<MobileScreen>('board');
   const [draftOpenId, setDraftOpenId] = useState<string | null>(null);
+  // "Open History" on a "lives in History" toast (2026-12-18): the phone now
+  // has a History, so the posted-project notices point at it.
+  const [historyRequest, setHistoryRequest] = useState(false);
+  const openHistory = () => {
+    setHistoryRequest(true);
+    setScreen('drafts');
+  };
+  const toastWithHistory: Props['toast'] = (text, action) =>
+    props.toast(text, action ?? (/lives in History/.test(text) ? { label: 'Open History', fn: openHistory } : undefined));
+  // The note-check audit stamp (the web writes it through its record updater).
+  const stampNoteCheck = (id: string, stamp: NonNullable<PostRecord['noteCheck']>) =>
+    props.setRecords(
+      props.records.map((r) => (r.id === id ? { ...r, noteCheck: stamp, updatedAt: new Date().toISOString() } : r)),
+    );
   const [boardOpen, setBoardOpen] = useState<{ id: string; target: 'thread' | 'activity' } | null>(null);
 
   // "Open Rotation" on the duty toast (2026-12-18): the phone has no Rotation
@@ -119,7 +133,7 @@ export default function MobileApp(props: Props) {
           isAdmin={isAdmin}
           team={session.team}
           authors={props.roster}
-          toast={props.toast}
+          toast={toastWithHistory}
           onOpenDraft={openDraftFromBoard}
           openRequest={boardOpen}
           onOpenHandled={() => setBoardOpen(null)}
@@ -136,6 +150,10 @@ export default function MobileApp(props: Props) {
           duplicateDraft={props.duplicateDraft}
           deleteRecord={props.deleteRecord}
           toast={props.toast}
+          records={props.records}
+          openHistory={historyRequest}
+          onHistoryConsumed={() => setHistoryRequest(false)}
+          stampNoteCheck={stampNoteCheck}
         />
       )}
       {/* AHJ boards only — the same store now also holds Utility / Funding /

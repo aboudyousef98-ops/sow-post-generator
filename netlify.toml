@@ -89,6 +89,13 @@
   to = "/.netlify/functions/extrawork"
   status = 200
 
+# Team settings (2026-12-18, Phase 1.1) — the one shared copy of Admin ›
+# Settings (rosters, region leads, default phrases). GET any session, PUT admin.
+[[redirects]]
+  from = "/api/:token/settings"
+  to = "/.netlify/functions/settings"
+  status = 200
+
 # "Run SOW Bot" board button (2026-11-27). This block was MISSING until
 # 2026-12-01: the function shipped and its env vars were set, but without a
 # redirect the path the browser calls fell through to the SPA fallback and

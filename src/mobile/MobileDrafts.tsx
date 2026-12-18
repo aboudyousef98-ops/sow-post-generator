@@ -2,15 +2,23 @@
 // with a readiness checklist, the real Slack preview (buildPostText), and a
 // pinned "Copy for Slack / Mark posted" bar. Editing fields stays a desktop
 // Compose job — the phone is for reviewing and shipping.
+//
+// 2026-12-18 (phone parity 1.7 / 1.8): Copy for Slack now runs the same
+// pre-post note check as the web and copies rich text + plain text
+// (lib/slackCopy.ts), and a "Drafts | History" switch opens MobileHistory.
 
 import MobileAccountButton from './MobileAccount';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Ahj, PostRecord, Settings } from '../types';
 import { matchAhj } from '../lib/ahj';
 import { isoToUs, relativeTime } from '../lib/dates';
 import { LEVEL_NAMES } from '../lib/classify';
 import { buildPostText, missingRequired } from '../lib/template';
 import BottomSheet from './BottomSheet';
+import MobileHistory, { LEVEL_PILL } from './MobileHistory';
+import { buildPostHtml } from '../lib/template';
+import { copyRichGated, noteCheckStamp, runNoteCheck } from '../lib/slackCopy';
+import type { NoteHit } from '../lib/noteMatch';
 
 interface Props {
   drafts: PostRecord[]; // live drafts, newest first (App's allDrafts)
@@ -23,14 +31,20 @@ interface Props {
   duplicateDraft: (id: string) => void;
   deleteRecord: (id: string) => void;
   toast: (text: string, action?: { label: string; fn: () => void }) => void;
+  /** Every record (History reads the posted ones). Optional: no History rows without it. */
+  records?: PostRecord[];
+  /** A "Open History" toast action asks for the History segment, consumed once. */
+  openHistory?: boolean;
+  onHistoryConsumed?: () => void;
+  /** Skeleton for History while records are still loading (no such signal exists yet). */
+  historyLoading?: boolean;
+  /**
+   * Saves the confirmed note-check stamp on the record (the web does this via
+   * its `update`). Optional: without it the copy still works, only the audit
+   * trail on the record is skipped.
+   */
+  stampNoteCheck?: (id: string, stamp: NonNullable<PostRecord['noteCheck']>) => void;
 }
-
-const LEVEL_PILL: Record<number, { bg: string; fg: string }> = {
-  1: { bg: '#6baa3d', fg: '#1a1a1a' },
-  2: { bg: '#f2b32b', fg: '#1a1a1a' },
-  3: { bg: '#e8792b', fg: '#fff' },
-  4: { bg: '#c1121f', fg: '#fff' },
-};
 
 export default function MobileDrafts({
   drafts,
@@ -42,9 +56,32 @@ export default function MobileDrafts({
   duplicateDraft,
   deleteRecord,
   toast,
+  records = [],
+  openHistory = false,
+  onHistoryConsumed,
+  historyLoading = false,
+  stampNoteCheck,
 }: Props) {
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [segment, setSegment] = useState<'drafts' | 'history'>('drafts');
+  // Pre-post note check (_PLAN_note_check.md), phone edition: the warning is a
+  // bottom sheet; the copy button inside it is its own tap, so it is always
+  // inside a user gesture.
+  const [checking, setChecking] = useState(false);
+  const [pending, setPending] = useState<{
+    recordId: string;
+    text: string;
+    html: string;
+    hits: NoteHit[];
+    source: 'ai' | 'keyword';
+  } | null>(null);
+  const currentIdRef = useRef<string | null>(currentId);
+  currentIdRef.current = currentId;
+
+  useEffect(() => {
+    setPending(null);
+  }, [currentId]);
 
   // A board "Open draft" tap lands here with the draft preselected.
   useEffect(() => {
@@ -54,7 +91,31 @@ export default function MobileDrafts({
     }
   }, [openId, onOpenConsumed]);
 
+  // "Open History" on the 'lives in History' toast (see MobileApp).
+  useEffect(() => {
+    if (openHistory) {
+      setCurrentId(null);
+      setSegment('history');
+      onHistoryConsumed?.();
+    }
+  }, [openHistory, onHistoryConsumed]);
+
   const current = currentId ? drafts.find((d) => d.id === currentId) : undefined;
+
+  const switcher = (
+    <div className="m-segment bordered" role="tablist" aria-label="Drafts or History">
+      <button role="tab" aria-selected={segment === 'drafts'} className={segment === 'drafts' ? 'on' : ''} onClick={() => setSegment('drafts')}>
+        Drafts
+      </button>
+      <button role="tab" aria-selected={segment === 'history'} className={segment === 'history' ? 'on' : ''} onClick={() => setSegment('history')}>
+        History
+      </button>
+    </div>
+  );
+
+  if (!current && segment === 'history') {
+    return <MobileHistory records={records} settings={settings} switcher={switcher} loading={historyLoading} toast={toast} />;
+  }
 
   if (!current) {
     return (
@@ -66,6 +127,7 @@ export default function MobileDrafts({
             <span className="m-spacer" />
             <MobileAccountButton />
           </div>
+          {switcher}
         </header>
         <div className="m-list-scroll">
           {drafts.length === 0 && <p className="m-empty">No drafts — start one on desktop Compose.</p>}
@@ -126,17 +188,54 @@ export default function MobileDrafts({
     },
   ];
 
+  const html = buildPostHtml(current, settings, ahjs);
+
+  const copiedToast = () =>
+    toast('Copied. Paste into Slack, then re-type the @mentions if they appear as plain text.');
+
+  // Same rules as the web's copyForSlack (lib/slackCopy.runNoteCheck): if the
+  // check has nothing to say the copy happens straight away from this one tap.
+  //
+  // iOS Safari only lets a clipboard write start inside the tap's gesture, and
+  // the check is a network call. So the ClipboardItem is created HERE,
+  // synchronously, before any await, with promise-valued parts that resolve
+  // only if the check comes back clear (copyRichGated). If it finds notes the
+  // parts reject, nothing is copied, and the warning sheet opens; its own
+  // button is a fresh tap that writes with an already-open gate.
   const copySlack = async () => {
     if (!ready) {
       toast(`Fill in: ${missing.join(', ')} first.`);
       return;
     }
-    try {
-      await navigator.clipboard.writeText(postText);
-      toast('Copied. Paste into Slack, then re-type the @mentions if they appear as plain text.');
-    } catch {
-      toast('Could not copy to the clipboard.');
+    if (checking) return;
+    const targetId = current.id;
+    const targetText = postText;
+    const targetHtml = html;
+    setChecking(true);
+    const check = runNoteCheck(current, targetText, ahjs);
+    const result = await copyRichGated(targetHtml, targetText, check.then((o) => o.kind === 'clear'));
+    setChecking(false);
+    if (currentIdRef.current !== targetId) return;
+    if (result === 'copied') copiedToast();
+    else if (result === 'failed') toast('Could not copy to the clipboard.');
+    else {
+      const o = await check;
+      if (currentIdRef.current !== targetId) return;
+      if (o.kind === 'hits') {
+        setPending({ recordId: targetId, text: targetText, html: targetHtml, hits: o.hits, source: o.source });
+      }
     }
+  };
+
+  const confirmAndCopy = async () => {
+    if (!pending || pending.recordId !== current.id) return;
+    const { hits, source, html: targetHtml, text: targetText } = pending;
+    // The write starts first (inside this tap); the stamp is bookkeeping.
+    const done = copyRichGated(targetHtml, targetText, Promise.resolve(true));
+    stampNoteCheck?.(current.id, noteCheckStamp(current, targetText, hits, source));
+    setPending(null);
+    if ((await done) === 'copied') copiedToast();
+    else toast('Could not copy to the clipboard.');
   };
 
   return (
@@ -184,8 +283,8 @@ export default function MobileDrafts({
       </div>
 
       <div className="m-pinned-bar">
-        <button className="m-btn-orange" style={{ opacity: ready ? 1 : 0.55 }} onClick={() => void copySlack()}>
-          Copy for Slack
+        <button className="m-btn-orange" style={{ opacity: ready ? 1 : 0.55 }} disabled={checking} onClick={() => void copySlack()}>
+          {checking ? 'Checking notes…' : 'Copy for Slack'}
         </button>
         <button
           className="m-btn-ghost"
@@ -203,6 +302,38 @@ export default function MobileDrafts({
         </button>
       </div>
 
+      {pending && (
+        <BottomSheet
+          title={`Before posting — ${pending.hits.length} note${pending.hits.length === 1 ? '' : 's'} may apply`}
+          onClose={() => setPending(null)}
+        >
+          {pending.source === 'keyword' && (
+            <p className="m-empty">⚠ AI unavailable — showing keyword matches only. The list may be less precise.</p>
+          )}
+          <ul className="m-checklist">
+            {pending.hits.map((h) => (
+              <li key={h.noteId}>
+                <span>
+                  <strong>{h.text}</strong>
+                  <br />
+                  <span className="m-head-sub">{h.board}</span>
+                  <br />
+                  <span className="m-head-sub">{h.why}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+          <div className="m-sheet-list">
+            <button className="m-sheet-item strong" onClick={() => void confirmAndCopy()}>
+              Confirm and copy to Slack
+            </button>
+            <button className="m-sheet-item" onClick={() => setPending(null)}>
+              Go back and fix
+            </button>
+          </div>
+        </BottomSheet>
+      )}
+
       {moreOpen && (
         <BottomSheet title="More" sub={current.sf.customerName || 'Untitled draft'} onClose={() => setMoreOpen(false)}>
           <div className="m-sheet-list">
@@ -210,6 +341,10 @@ export default function MobileDrafts({
               className="m-sheet-item"
               onClick={() => {
                 setMoreOpen(false);
+                if (!ready) {
+                  toast(`Fill in: ${missing.join(', ')} first.`);
+                  return;
+                }
                 void navigator.clipboard.writeText(postText).then(
                   () => toast('Plain text copied.'),
                   () => toast('Could not copy.'),

@@ -15,13 +15,18 @@
 // An eventual read can return a copy older than the write that just happened,
 // so device B's poll answered "unchanged" or old data after device A saved.
 // The poll is still cheap: metadata first, body only for a store that changed.
+//
+// Team settings (2026-12-18, Phase 1.1) ride along as a fifth key, but only
+// for a client that ASKS by sending `etags.settings` (an empty string when it
+// has none yet). A tab opened before this deploy never sends it, so it gets
+// exactly the four stores it always got and costs no extra blob read.
 
 import { z } from 'zod';
 import { jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
 import { guardSession } from './lib/sessionGuard';
 import { getSowpostStoreStrong } from './lib/store';
 
-const KEYS = ['records', 'ahjs', 'board', 'extrawork'] as const;
+const KEYS = ['records', 'ahjs', 'board', 'extrawork', 'settings'] as const;
 type Key = (typeof KEYS)[number];
 
 const PostSchema = z
@@ -32,6 +37,8 @@ const PostSchema = z
         ahjs: z.string().optional(),
         board: z.string().optional(),
         extrawork: z.string().optional(),
+        // Optional: an old open tab does not send it (see the header).
+        settings: z.string().max(200).optional(),
       })
       .strict(),
   })
@@ -45,6 +52,8 @@ const DEFAULTS: Record<Key, unknown> = {
   ahjs: [],
   board: { projects: [], labels: [], activity: [], updates: [] },
   extrawork: { entries: [] },
+  // Same as GET /settings with no team copy yet.
+  settings: { settings: null },
 };
 
 interface StoreAnswer {
@@ -66,10 +75,11 @@ export default async (req: Request): Promise<Response> => {
   if (!parsed.success) return jsonResponse(400, { error: 'bad payload' }, cors);
 
   const store = getSowpostStoreStrong();
-  const stores: Record<Key, StoreAnswer> = { records: {}, ahjs: {}, board: {}, extrawork: {} };
+  const stores: Partial<Record<Key, StoreAnswer>> = {};
+  const wanted = KEYS.filter((key) => key !== 'settings' || parsed.data.etags.settings !== undefined);
 
   await Promise.all(
-    KEYS.map(async (key) => {
+    wanted.map(async (key) => {
       const clientEtag = parsed.data.etags[key];
       const meta = await store.getMetadata(key).catch(() => null);
       const etag = meta?.etag;

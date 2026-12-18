@@ -2,7 +2,8 @@ import { useMemo, useRef, useState } from 'react';
 import { downloadExport, readImportFile } from '../lib/dataio';
 import { isoToUs } from '../lib/dates';
 import { applyQuery, authorsIn, defaultQuery } from '../lib/listQuery';
-import { buildPostHtml, buildPostText } from '../lib/template';
+import { buildPostText } from '../lib/template';
+import { copyPosted } from '../lib/slackCopy';
 import type { Ahj, PostRecord, Settings } from '../types';
 import ListControls from './ListControls';
 
@@ -25,25 +26,9 @@ export default function HistoryTab({ history, settings, records, setRecords, set
   const shown = useMemo(() => applyQuery(history, query), [history, query]);
   const open = history.find((r) => r.id === openId);
 
-  // Posted records copy their FROZEN text/html (finalText/finalHtml). The
-  // rebuild fallbacks (old records posted before finalHtml existed) never see
-  // live AHJ boards, so History output can't drift after posting.
+  // Frozen-text rules live in lib/slackCopy.ts (shared with the phone, 2026-12-18).
   const copy = async (rec: PostRecord, rich: boolean) => {
-    const text = rec.finalText ?? buildPostText(rec, settings);
-    if (rich) {
-      try {
-        await navigator.clipboard.write([
-          new ClipboardItem({
-            'text/html': new Blob([rec.finalHtml ?? buildPostHtml(rec, settings)], { type: 'text/html' }),
-            'text/plain': new Blob([text], { type: 'text/plain' }),
-          }),
-        ]);
-      } catch {
-        await navigator.clipboard.writeText(text);
-      }
-    } else {
-      await navigator.clipboard.writeText(text);
-    }
+    await copyPosted(rec, settings, rich);
     toast('Copied.');
   };
 

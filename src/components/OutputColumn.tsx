@@ -16,9 +16,9 @@ import {
   CLEAR_REQUIRED_DEFAULT,
   SVT_PATHS,
 } from '../lib/svtPost';
-import { noteCheck } from '../lib/api';
+import { noteCheckNeeded, noteCheckStamp, runNoteCheck, writeRich } from '../lib/slackCopy';
 import { SHORT, wireStatus } from '../lib/wireMaterial';
-import { eligibleNotes, keywordMatches, mergeHits, postHash, triggerIsGrounded, type NoteHit } from '../lib/noteMatch';
+import type { NoteHit } from '../lib/noteMatch';
 import type { BoardProject } from '../board/types';
 import type { Ahj, PostRecord, Settings } from '../types';
 import SfSubmissionCard from './SfSubmissionCard';
@@ -98,82 +98,36 @@ export default function OutputColumn({ record, settings, ahjs, boardProjects, up
 
   /** The copy itself, with no checking — every path ends here. */
   const copyNow = useCallback(async () => {
-    try {
-      await navigator.clipboard.write([
-        new ClipboardItem({
-          'text/html': new Blob([html], { type: 'text/html' }),
-          'text/plain': new Blob([text], { type: 'text/plain' }),
-        }),
-      ]);
-    } catch {
-      await navigator.clipboard.writeText(text);
-    }
+    await writeRich(html, text);
     toast('Copied. Paste into Slack, then re-type the @mentions if they appear as plain text.');
   }, [html, text, toast]);
 
+  // The check itself lives in lib/slackCopy.ts so the phone runs the very same
+  // rules (2026-12-18).
   const copyForSlack = useCallback(async () => {
     if (missingRequired(record).length) return; // also blocks the Ctrl+Shift+C shortcut
     if (checking) return;
 
-    const hash = postHash(text);
-    // Already confirmed THIS exact post — don't nag twice.
-    if (record.noteCheck?.postHash === hash) return copyNow();
+    if (!noteCheckNeeded(record, text, ahjs)) return copyNow();
 
-    const notes = eligibleNotes(record, ahjs);
-    if (notes.length === 0) return copyNow(); // nothing on file for this project
-
-    let hits: NoteHit[];
-    let source: 'ai' | 'keyword' = 'ai';
     setChecking(true);
+    let outcome;
     try {
-      const res = await noteCheck(
-        text,
-        notes.map((n) => ({ lineId: n.lineId, text: n.text })),
-      );
-      const byId = new Map(notes.map((n) => [n.lineId, n]));
-      // AI ONLY when the AI answered (Aboud 2026-10-08: "i need it as AI not
-      // only to match by keyword but to match by logic"). Unioning in keyword
-      // hits put noise like 'matched "elevation"' — from the post's own
-      // "elevation drawing" line — beside good reasoning, which made the whole
-      // list look untrustworthy.
-      hits = res.hits
-        // Verify the model's EVIDENCE, not its judgement: the quoted trigger
-        // must really appear in the project-specific part of the post. Without
-        // this, always-true lines ("install date set, so NTP must exist")
-        // surfaced on every routine post — see triggerIsGrounded().
-        .filter((h) => triggerIsGrounded(text, h.trigger))
-        .map((h) => {
-          const n = byId.get(h.lineId);
-          return n ? { ...n, why: h.why } : null;
-        })
-        .filter((h): h is NoteHit => h !== null);
-    } catch {
-      // AI down → fall back to the local keyword pass so the team is never
-      // blocked by OpenAI being unavailable (Aboud's explicit choice).
-      source = 'keyword';
-      hits = mergeHits(keywordMatches(text, notes), []);
+      outcome = await runNoteCheck(record, text, ahjs);
     } finally {
       setChecking(false);
     }
-    // Nothing to say → stay invisible, copy exactly as before.
-    if (hits.length === 0) return copyNow();
-    setPending({ hits, source });
+    if (outcome.kind === 'clear') return copyNow();
+    setPending({ hits: outcome.hits, source: outcome.source });
   }, [record, ahjs, text, checking, copyNow]);
 
   const confirmAndCopy = useCallback(async () => {
     if (!pending) return;
-    const stamp = {
-      at: new Date().toISOString(),
-      by: record.author,
-      postHash: postHash(text),
-      source: pending.source,
-      // Snapshot the text: editing the note later must not rewrite history.
-      items: pending.hits.map((h) => ({ noteId: h.lineId, board: h.board, text: h.text, why: h.why })),
-    };
+    const stamp = noteCheckStamp(record, text, pending.hits, pending.source);
     update((r) => ({ ...r, noteCheck: stamp }));
     setPending(null);
     await copyNow();
-  }, [pending, record.author, text, update, copyNow]);
+  }, [pending, record, text, update, copyNow]);
 
   const copyPlain = useCallback(async () => {
     await navigator.clipboard.writeText(text);

@@ -6,8 +6,10 @@
 
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { useState } from 'react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defaultSettings } from '../lib/storage';
+import { normaliseTeam } from '../lib/teamSettings';
+import { TeamSettingsSyncContext, type TeamSettingsSync } from '../lib/teamSettingsSync';
 import { makeRecord } from '../lib/__fixtures__/makeRecord';
 import type { PostRecord, Settings } from '../types';
 import SettingsTab from './SettingsTab';
@@ -117,18 +119,69 @@ describe('SettingsTab v2', () => {
     const input = within(row).getByPlaceholderText(/Enter to add/);
     fireEvent.change(input, { target: { value: 'Temp Person' } });
     fireEvent.keyDown(input, { key: 'Enter' });
+    // Two steps since 2026-12-18 — the reset is for the whole team now.
     fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+    expect(screen.getByText(/Reset the team's settings for everyone\?/)).toBeTruthy();
+    expect(latestSettings?.authors).toContain('Temp Person');
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, reset' }));
     expect(latestSettings?.authors).toEqual(defaultSettings().authors);
     const undo = toasts.filter((t) => t.action).pop()!;
     undo.action!.fn();
     expect(latestSettings?.authors).toContain('Temp Person');
   });
 
-  // 2026-12-18: rosters/leads/phrases are stored in this browser only — the page
-  // must not claim a team sync.
-  it('says settings stay on this device, never "synced to the team"', () => {
+  // Wording (Phase 1.1, 2026-12-18): settings are ONE team copy on the server
+  // now, so the page says so — and says "synced to the team" only once the save
+  // has actually landed (the state comes from App through context).
+  function withSync(sync: Partial<TeamSettingsSync>) {
+    const value: TeamSettingsSync = {
+      status: 'idle',
+      savedAt: null,
+      backup: null,
+      adoptBackup: vi.fn(),
+      discardBackup: vi.fn(),
+      ...sync,
+    };
+    render(
+      <TeamSettingsSyncContext.Provider value={value}>
+        <Harness />
+      </TeamSettingsSyncContext.Provider>,
+    );
+    return value;
+  }
+
+  it('says settings are shared with the whole team, not "on this device only"', () => {
     render(<Harness />);
-    expect(screen.getByText(/on this device only/)).toBeTruthy();
-    expect(document.body.textContent).not.toMatch(/sync to the whole team|synced to the team/);
+    expect(screen.getByText(/shared with the whole team and sync to every device/)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/on this device only/);
+  });
+
+  it('says "synced to the team" only once the save landed', () => {
+    withSync({ status: 'saving' });
+    expect(screen.getByText('Saving…')).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/synced to the team/);
+    cleanup();
+    withSync({ status: 'failed' });
+    expect(screen.getByText(/Not saved yet/)).toBeTruthy();
+    cleanup();
+    withSync({ status: 'saved', savedAt: new Date(2026, 11, 18, 15, 42) });
+    expect(screen.getByText(/^Saved · .*3:42.* · synced to the team$/)).toBeTruthy();
+    cleanup();
+    withSync({ status: 'unavailable' });
+    expect(screen.getByText(/on this device only — team sync is not available/)).toBeTruthy();
+  });
+
+  it('no backup → no notice', () => {
+    withSync({});
+    expect(screen.queryByText(/had different settings before team sync/)).toBeNull();
+  });
+
+  it('a backup from before team sync: use it for the team, or discard it', () => {
+    const sync = withSync({ backup: normaliseTeam(defaultSettings()) });
+    expect(screen.getByText('This device had different settings before team sync was turned on.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: "Use this device's earlier settings for the team" }));
+    expect(sync.adoptBackup).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    expect(sync.discardBackup).toHaveBeenCalledTimes(1);
   });
 });

@@ -8931,6 +8931,17 @@ div.notif-item:not(:has(.notif-item-main)) {
     /* Clears the bottom tab bar. */
     inset-block-end: calc(84px + env(safe-area-inset-bottom, 0px) + 12px);
   }
+  /* Comfortable tap targets (Aboud 2026-12-18, phone parity). */
+  .notif-remind .btn {
+    min-block-size: 44px;
+    padding-inline: 18px;
+  }
+  /* .m-app is position: fixed, i.e. its own stacking context, so the sheets (41)
+     and scrims (40) inside it still paint UNDER this card (35). Hide the card
+     while one is open; it comes back when the sheet closes. */
+  .m-app:has(.m-scrim) ~ .notif-remind {
+    display: none;
+  }
 }
 
 /* "Last update" is the way into the activity log (Aboud 2026-10-17). It must
@@ -8981,7 +8992,7 @@ div.notif-item:not(:has(.notif-item-main)) {
   padding: 12px;
   border: none;
   border-radius: 10px;
-  background: var(--dyn-accent, #ff7a1a);
+  background: var(--dyn-orange, #f98f30);
   color: #fff;
   font-size: 15px;
   font-weight: 700;
@@ -10800,4 +10811,274 @@ div.notif-item:not(:has(.notif-item-main)) {
 .m-rot-close {
   margin: 14px 16px 4px;
   width: calc(100% - 32px);
+}
+
+/* ---- Phone Updates thread: edit / reply, and the Activity sheet -----------
+   (parity audit items 1.4 / 1.5, 2026-12-18.) Logical properties only. */
+.m-upd-avatar {
+  inline-size: 20px;
+  block-size: 20px;
+  flex: 0 0 20px;
+  border-radius: 50%;
+  background: var(--dyn-navy);
+  color: #fff;
+  font-size: 9px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.m-upd-actions {
+  display: flex;
+  gap: 8px;
+  margin-block-start: 6px;
+}
+.m-upd-btn {
+  border: 1px solid var(--dyn-line);
+  background: var(--dyn-surface);
+  border-radius: 999px;
+  padding-block: 4px;
+  padding-inline: 12px;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--dyn-muted);
+}
+.m-upd-btn.primary {
+  background: var(--dyn-orange, #f98f30);
+  border-color: transparent;
+  color: #fff;
+}
+.m-upd-btn.danger {
+  color: var(--dyn-danger, #e2445c);
+}
+.m-upd-btn:disabled {
+  opacity: 0.45;
+}
+.m-upd-edit textarea,
+.m-upd-reply textarea {
+  inline-size: 100%;
+  font-size: 15px;
+}
+.m-upd-replies {
+  margin-block-start: 8px;
+  margin-inline-start: 14px;
+  padding-inline-start: 10px;
+  border-inline-start: 2px solid var(--dyn-line);
+}
+.m-upd-reply + .m-upd-reply {
+  margin-block-start: 10px;
+}
+.m-act-list {
+  max-block-size: 60vh;
+  overflow: auto;
+  padding-block: 0 12px;
+  padding-inline: 16px;
+}
+.m-act-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding-block: 9px;
+  border-block-start: 1px solid var(--dyn-line);
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+.m-act-body {
+  flex: 1;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.m-act-old {
+  color: var(--dyn-muted);
+}
+.m-act-when {
+  font-size: 11.5px;
+  color: var(--dyn-muted);
+}
+.m-act-more {
+  margin-block-start: 10px;
+  inline-size: 100%;
+  padding-block: 10px;
+}
+
+/* ---- Phone project detail + Archived card (Phase 1 items 1.3 / 1.6,
+   2026-12-18) -----------------------------------------------------------
+   One row per field: label, value, and a "View only" tag when the web would
+   refuse this person the edit. Logical properties only (RTL-safe); the app's
+   own tokens. Skeleton rows pulse on the bones only (.skel-bone). */
+.m-detail-list {
+  display: flex;
+  flex-direction: column;
+}
+.m-detail-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-block-size: 48px;
+  padding-block: 8px;
+  padding-inline: 6px;
+  border: 0;
+  border-block-end: 1px solid var(--dyn-line);
+  background: none;
+  font: inherit;
+  font-size: 15px;
+  color: var(--dyn-text);
+  text-align: start;
+  inline-size: 100%;
+  box-sizing: border-box;
+}
+button.m-detail-row {
+  cursor: pointer;
+}
+.m-detail-row:last-child {
+  border-block-end: 0;
+}
+.m-detail-label {
+  flex: 0 0 38%;
+  color: var(--dyn-muted);
+  font-size: 13.5px;
+}
+.m-detail-value {
+  flex: 1;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  color: var(--dyn-ink);
+}
+.m-detail-tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.m-detail-pill {
+  display: inline-block;
+  border-radius: 4px;
+  padding-block: 2px;
+  padding-inline: 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.m-detail-src a {
+  color: var(--dyn-teal-ink);
+}
+.m-detail-ro {
+  flex: 0 0 auto;
+  font-size: 11.5px;
+  color: var(--dyn-muted);
+}
+.m-detail-edit,
+.m-detail-back,
+.m-detail-restore,
+.m-archived-restore {
+  flex: 0 0 auto;
+  border: 1px solid var(--dyn-border);
+  border-radius: 100px;
+  background: var(--dyn-surface);
+  color: var(--dyn-navy);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  padding-block: 6px;
+  padding-inline: 12px;
+  cursor: pointer;
+}
+.m-detail-back {
+  margin-block-end: 8px;
+}
+.m-detail-archived {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: space-between;
+  margin-block-end: 8px;
+  padding-block: 8px;
+  padding-inline: 12px;
+  border-radius: 10px;
+  background: var(--dyn-warn-bg);
+  color: var(--dyn-warn-ink);
+  font-size: 14px;
+}
+/* Section rows open the detail sheet: the name is a button, styled as text. */
+.m-done-open {
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.m-archived {
+  margin-block-start: 12px;
+}
+.m-archived .m-done-toggle {
+  color: var(--dyn-muted);
+}
+.m-archived .m-done-count {
+  background: var(--dyn-muted);
+}
+.m-archived-empty {
+  padding-block: 12px;
+}
+.m-skel-row {
+  justify-content: space-between;
+}
+.m-detail-skel-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-block-size: 48px;
+  border-block-end: 1px solid var(--dyn-line);
+  padding-inline: 6px;
+}
+
+/* ---- Return-to-app refresh gate (Phase 1.2, 2026-12-18) ------------------
+   App.tsx holds input for at most ~4 s while the first refresh after a real
+   absence runs. The layer is transparent (it only catches real pointers);
+   the small pill appears only if the wait outlasts 300 ms. Both layouts.
+   Below the mid-session sign-in (.login-screen-overlay, z-index 1000). */
+.refresh-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 950;
+  background: transparent;
+  cursor: progress;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-block-start: calc(env(safe-area-inset-top, 0px) + 12px);
+  pointer-events: auto;
+}
+.refresh-gate-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding-block: 6px;
+  padding-inline: 14px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--dyn-border);
+  background: var(--dyn-surface);
+  color: var(--dyn-navy);
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 2px 10px rgba(4, 61, 79, 0.12);
+}
+.refresh-gate-dot {
+  inline-size: 8px;
+  block-size: 8px;
+  border-radius: 50%;
+  background: var(--dyn-teal);
+  animation: refresh-gate-pulse 0.9s ease-in-out infinite alternate;
+}
+@keyframes refresh-gate-pulse {
+  from {
+    opacity: 0.35;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .refresh-gate-dot {
+    animation: none;
+  }
 }

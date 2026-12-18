@@ -446,6 +446,8 @@ const syncEtags: Partial<Record<SyncStore, string>> = {};
 /** Test-only: module state survives between vitest cases. */
 export function resetSyncEtags(): void {
   for (const key of SYNC_STORES) delete syncEtags[key];
+  settingsEtag = undefined;
+  settingsPollSupported = true;
 }
 
 function rememberEtag(store: SyncStore, etag: unknown): void {
@@ -458,6 +460,8 @@ export interface PollSyncChanges {
   ahjs?: Ahj[];
   board?: BoardState;
   extrawork?: ExtraWorkEntry[];
+  /** Team settings (2026-12-18): absent = no news; null = the team has no copy yet. */
+  settings?: TeamSettingsDoc | null;
 }
 
 interface PollStoreAnswer {
@@ -466,13 +470,26 @@ interface PollStoreAnswer {
 }
 
 export async function pollSync(): Promise<PollSyncChanges> {
-  const res = await apiFetch(`/api/${TOKEN}/pollsync`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ etags: syncEtags }),
-  });
+  const send = (withSettings: boolean) =>
+    apiFetch(`/api/${TOKEN}/pollsync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      // `settings` is sent even with no etag yet (''): that is how the server
+      // knows this tab wants the settings key at all — see pollsync.mts.
+      body: JSON.stringify({ etags: withSettings ? { ...syncEtags, settings: settingsEtag ?? '' } : syncEtags }),
+    });
+  let res = await send(settingsPollSupported);
+  // A server from before team settings has a strict schema and answers 400
+  // to the unknown key. Stop asking (for this page load) and poll as before,
+  // so a version mismatch never turns every poll red.
+  if (res.status === 400 && settingsPollSupported) {
+    settingsPollSupported = false;
+    res = await send(false);
+  }
   if (!res.ok) throw { status: res.status, message: `HTTP ${res.status}` } satisfies ApiError;
-  const json = (await res.json()) as { stores?: Partial<Record<SyncStore, PollStoreAnswer>> };
+  const json = (await res.json()) as {
+    stores?: Partial<Record<SyncStore, PollStoreAnswer>> & { settings?: PollStoreAnswer };
+  };
   const stores = json.stores;
   if (!stores) throw { status: 502, message: 'Bad pollsync response' } satisfies ApiError;
 
@@ -484,10 +501,101 @@ export async function pollSync(): Promise<PollSyncChanges> {
   const extrawork = stores.extrawork?.data as { entries?: ExtraWorkEntry[] } | undefined;
   if (extrawork && Array.isArray(extrawork.entries)) out.extrawork = extrawork.entries;
 
+  let settingsOk = true;
+  if (stores.settings?.data !== undefined) {
+    const doc = parseSettingsAnswer(stores.settings.data);
+    if (doc === undefined) settingsOk = false;
+    else out.settings = doc;
+  }
+
   // Remember etags only after the payload parsed — a half-read answer must
   // not stop the next tick from re-asking.
   for (const key of SYNC_STORES) rememberEtag(key, stores[key]?.etag);
+  if (settingsOk && typeof stores.settings?.etag === 'string' && stores.settings.etag) settingsEtag = stores.settings.etag;
   return out;
+}
+
+// ---- Team settings: /api/settings (Phase 1.1, 2026-12-18) -----------------
+// One shared copy of Admin › Settings. GET for every session; PUT for admins,
+// carrying only the changed parts (`patch`) and/or the device's whole copy as
+// a `seed` that the server uses ONLY when no team copy exists yet. See
+// netlify/functions/settings.mts for the contract and lib/teamSettings.ts for
+// the client half.
+
+import type { SettingsPatch, TeamSettings, TeamSettingsDoc } from './teamSettings';
+export type { TeamSettingsDoc } from './teamSettings';
+
+let settingsEtag: string | undefined;
+let settingsPollSupported = true;
+
+function settingsPath(): string {
+  return `/api/${TOKEN}/settings`;
+}
+
+/**
+ * A /settings (or pollsync `settings`) answer → the doc, null for "no team
+ * copy yet", or undefined when it is not a settings answer at all.
+ */
+function parseSettingsAnswer(json: unknown): TeamSettingsDoc | null | undefined {
+  if (!json || typeof json !== 'object' || !('settings' in json)) return undefined;
+  const j = json as { settings: unknown; rev?: unknown; updatedAt?: unknown; updatedBy?: unknown };
+  if (j.settings === null) return null;
+  if (!j.settings || typeof j.settings !== 'object' || !Array.isArray((j.settings as TeamSettings).authors)) return undefined;
+  return {
+    settings: j.settings as TeamSettings,
+    rev: typeof j.rev === 'number' ? j.rev : 0,
+    updatedAt: typeof j.updatedAt === 'string' ? j.updatedAt : undefined,
+    updatedBy: typeof j.updatedBy === 'string' ? j.updatedBy : undefined,
+  };
+}
+
+/**
+ * The thrown ApiError carries `unavailable: true` when this deploy has no
+ * settings endpoint: a 404/405, or a 200 that is not a settings answer (a
+ * missing redirect falls through to the SPA's index.html). The caller then
+ * keeps settings local instead of reporting "Not saved" forever.
+ */
+export interface SettingsApiError extends ApiError {
+  unavailable?: boolean;
+}
+
+export function isSettingsUnavailable(e: unknown): boolean {
+  return !!(e && typeof e === 'object' && (e as SettingsApiError).unavailable);
+}
+
+async function readSettingsResponse(res: Response): Promise<TeamSettingsDoc | null> {
+  if (res.status === 404 || res.status === 405) {
+    throw { status: res.status, message: 'settings sync unavailable', unavailable: true } satisfies SettingsApiError;
+  }
+  if (!res.ok) {
+    const json = (await res.json().catch(() => null)) as { error?: string; code?: string } | null;
+    throw { status: res.status, message: json?.code || json?.error || `HTTP ${res.status}` } satisfies ApiError;
+  }
+  const json = (await res.json().catch(() => undefined)) as { etag?: unknown } | undefined;
+  const doc = parseSettingsAnswer(json);
+  if (doc === undefined) {
+    throw { status: res.status, message: 'settings sync unavailable', unavailable: true } satisfies SettingsApiError;
+  }
+  if (json && typeof json.etag === 'string' && json.etag) settingsEtag = json.etag;
+  return doc;
+}
+
+/** The team copy, or null when none exists yet. */
+export async function fetchTeamSettings(): Promise<TeamSettingsDoc | null> {
+  return readSettingsResponse(await apiFetch(settingsPath()));
+}
+
+export interface TeamSettingsPut {
+  patch?: SettingsPatch;
+  seed?: TeamSettings;
+}
+
+/** Admin only. Answers the full current team copy after the write. */
+export async function putTeamSettings(body: TeamSettingsPut, opts?: PutOptions): Promise<TeamSettingsDoc> {
+  const doc = await readSettingsResponse(await putFetch(settingsPath(), JSON.stringify(body), opts));
+  // A PUT always answers a doc; null here would be a server bug — treat as failed.
+  if (!doc) throw { status: 502, message: 'Bad settings response' } satisfies ApiError;
+  return doc;
 }
 
 // ---- Bot API: tokens + webhook config (Netlify Functions behind /api) ------

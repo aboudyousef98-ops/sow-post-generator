@@ -1,5 +1,7 @@
 // localStorage persistence — spec/02-data-model.md. Keys: sowpost.records,
-// sowpost.settings, sowpost.currentId, sowpost.ahjs. No credentials are ever stored.
+// sowpost.settings, sowpost.currentId, sowpost.ahjs (+ the team-settings sync
+// keys sowpost.settings.pending / .presync / .synced, 2026-12-18). No
+// credentials are ever stored.
 
 import type { BoardState } from '../board/types';
 import type { ExtraWorkState } from '../extrawork/types';
@@ -384,6 +386,66 @@ export function loadSettings(): Settings {
 
 export function saveSettings(settings: Settings): void {
   safeWrite(KEY_SETTINGS, JSON.stringify(settings));
+}
+
+// ---- Team settings sync bookkeeping (Phase 1.1, 2026-12-18) -----------------
+// `sowpost.settings` stays the offline copy of the TEAM settings (+ this
+// device's lastAuthor). These three keys are the sync's own state — see
+// lib/teamSettings.ts and the team-settings block in App.tsx.
+
+/** Unsent admin edits, as a patch. Survives a reload so an edit made offline still goes up. */
+const KEY_SETTINGS_PENDING = 'sowpost.settings.pending';
+/** This device's own settings from before it first received the team copy. Written once. */
+const KEY_SETTINGS_PRESYNC = 'sowpost.settings.presync';
+/** Set once this device has received a team copy — the backup is only ever taken before that. */
+const KEY_SETTINGS_SYNCED = 'sowpost.settings.synced';
+
+export function loadPendingSettingsPatch<T>(): T | null {
+  const p = read<T>(KEY_SETTINGS_PENDING);
+  return p && typeof p === 'object' ? p : null;
+}
+
+export function savePendingSettingsPatch(patch: unknown): void {
+  if (patch === null || patch === undefined) {
+    try {
+      localStorage.removeItem(KEY_SETTINGS_PENDING);
+    } catch {
+      /* ignore */
+    }
+    return;
+  }
+  safeWrite(KEY_SETTINGS_PENDING, JSON.stringify(patch));
+}
+
+export function loadSettingsBackup<T>(): T | null {
+  const b = read<T>(KEY_SETTINGS_PRESYNC);
+  return b && typeof b === 'object' ? b : null;
+}
+
+/** Writes the backup only if none exists — a later sync never replaces it. */
+export function saveSettingsBackupOnce(backup: unknown): boolean {
+  if (read(KEY_SETTINGS_PRESYNC) !== null) return false;
+  return safeWrite(KEY_SETTINGS_PRESYNC, JSON.stringify(backup));
+}
+
+export function clearSettingsBackup(): void {
+  try {
+    localStorage.removeItem(KEY_SETTINGS_PRESYNC);
+  } catch {
+    /* ignore */
+  }
+}
+
+export function hasReceivedTeamSettings(): boolean {
+  try {
+    return localStorage.getItem(KEY_SETTINGS_SYNCED) !== null;
+  } catch {
+    return false;
+  }
+}
+
+export function markTeamSettingsReceived(): void {
+  safeWrite(KEY_SETTINGS_SYNCED, '1');
 }
 
 export function loadCurrentId(): string | null {

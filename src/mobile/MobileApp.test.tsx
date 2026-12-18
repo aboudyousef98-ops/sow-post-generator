@@ -3,7 +3,7 @@
 // review gating, admin roster sheet. Mobile components reuse the tested libs;
 // these tests pin the glue.
 
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BoardState } from '../board/types';
@@ -424,18 +424,20 @@ describe('MobileBoard — the SVT pairing', () => {
     expect(toasts.some((t) => /SVT edits the Pre-Design analysis on the desktop board/.test(t.text))).toBe(true);
   });
 
-  it('the pre-design card is read-only for everyone — nothing on it to tap', () => {
-    // Pre-existing and deliberate: the mobile Pre-Design section is a list,
-    // not a table, and the analysis is edited on the desktop board. Pinned
-    // here so "show the partner on the card" is not mistaken for "the card is
-    // now an editor" by the next person to touch it.
+  it('the pre-design card has no inline editing — the name opens the read-only-where-forbidden details', () => {
+    // Phone parity 1.3 (2026-12-18): the name now opens the detail sheet so
+    // Reviewer / install date / team columns are readable on Pre-Design rows.
+    // Still no inline cell editing on the card, and the pre-design analysis
+    // itself (sub-status, flag reasons, pick up) stays on the desktop.
     render(<Harness who={SARA} board={predesignBoard()} />);
     openPredesign();
     const card = document.querySelector('.m-predesign') as HTMLElement;
 
     expect(within(card).getByText('Paired Customer')).toBeTruthy();
-    // One button: the section's own collapse toggle.
-    expect(within(card).getAllByRole('button')).toHaveLength(1);
+    // Two buttons: the collapse toggle and the name (details).
+    expect(within(card).getAllByRole('button')).toHaveLength(2);
+    fireEvent.click(within(card).getByRole('button', { name: 'Paired Customer' }));
+    expect(screen.getByRole('dialog', { name: 'Project details' })).toBeTruthy();
   });
 
   it('refuses a coordinator change from a phone for an svt session', () => {
@@ -541,5 +543,51 @@ describe('MobileBoard — the SVT pairing', () => {
     expect(screen.queryByTestId('m-rot-strip')).toBeNull();
     rerender(<Harness board={board} rotationSignal={1} />);
     expect(screen.getByRole('dialog', { name: 'Channel rotation' })).toBeTruthy();
+  });
+
+  // Phone History (2026-12-18, parity 1.8).
+  it('drafts: the Drafts | History switch shows posted records and opens a read-only review', () => {
+    const posted = makeRecord({
+      id: 'p1',
+      status: 'posted',
+      postedAt: '2026-12-10T10:00:00.000Z',
+      finalText: 'FROZEN POST BODY',
+      finalHtml: '<p>FROZEN POST BODY</p>',
+    });
+    posted.sf = { ...posted.sf, customerName: 'Posted Customer' };
+    const draft = makeRecord({ id: 'd1', status: 'draft' });
+    draft.sf = { ...draft.sf, customerName: 'Draft Customer' };
+    render(<Harness drafts={[draft, posted]} />);
+    fireEvent.click(screen.getByRole('button', { name: /Drafts/ }));
+    expect(screen.getByText('Draft Customer')).toBeTruthy();
+    expect(screen.queryByText('Posted Customer')).toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: 'History' }));
+    expect(screen.getByText('Posted Customer')).toBeTruthy();
+    expect(screen.queryByText('Draft Customer')).toBeNull();
+    fireEvent.click(screen.getByText('Posted Customer'));
+    expect(screen.getByText('FROZEN POST BODY')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Copy again' })).toBeTruthy();
+  });
+
+  it('a "lives in History" board toast gets an Open History action that switches the segment', () => {
+    const board = emptyBoard();
+    const p = { ...newProject('Done Customer', 'Aboud Yousef', board.labels, '2026-10-01T00:00:00.000Z'), id: 'p1' };
+    board.projects = [p];
+    const posted = makeRecord({
+      id: 'p1',
+      status: 'posted',
+      projectId: p.id,
+      postedAt: '2026-12-10T10:00:00.000Z',
+      finalText: 'DONE BODY',
+      finalHtml: '<p>DONE BODY</p>',
+    });
+    posted.sf = { ...posted.sf, customerName: 'Done Customer' };
+    render(<Harness board={board} drafts={[posted]} />);
+    fireEvent.click(screen.getByText(/^Posted .* ✓$/));
+    const t = toasts.find((x) => /lives in History/.test(x.text));
+    expect(t?.action?.label).toBe('Open History');
+    act(() => t!.action!.fn());
+    expect(screen.getByRole('tab', { name: 'History', selected: true })).toBeTruthy();
+    expect(screen.getByText('Done Customer')).toBeTruthy();
   });
 });

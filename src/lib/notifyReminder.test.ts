@@ -1,6 +1,16 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { REMIND_EVERY_MS, loadSnooze, reminderDue, reminderKind, saveSnooze } from './notifyReminder';
+import {
+  REMIND_EVERY_MS,
+  blockedHelp,
+  iosDeviceName,
+  loadSnooze,
+  noAnswerHelp,
+  reminderDue,
+  reminderKind,
+  reminderPlatform,
+  saveSnooze,
+} from './notifyReminder';
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -26,6 +36,54 @@ describe('reminderKind', () => {
     expect(reminderKind({ permission: 'granted', pushAvailable: true, pushOn: true })).toBeNull();
     expect(reminderKind({ permission: 'granted', pushAvailable: false, pushOn: false })).toBeNull();
     expect(reminderKind({ permission: 'granted', pushAvailable: false, pushOn: true })).toBeNull();
+  });
+});
+
+describe('reminderKind install variant', () => {
+  it('unsupported + needs Home Screen + push configured -> install', () => {
+    expect(reminderKind({ permission: 'unsupported', pushAvailable: true, pushOn: false, needsHomeScreen: true })).toBe('install');
+  });
+  it('stays silent when push is not configured or the device is not an uninstalled iOS one', () => {
+    expect(reminderKind({ permission: 'unsupported', pushAvailable: false, pushOn: false, needsHomeScreen: true })).toBeNull();
+    expect(reminderKind({ permission: 'unsupported', pushAvailable: true, pushOn: false, needsHomeScreen: false })).toBeNull();
+    expect(reminderKind({ permission: 'unsupported', pushAvailable: true, pushOn: false })).toBeNull();
+  });
+  it('the flag never changes a supported browser', () => {
+    expect(reminderKind({ permission: 'default', pushAvailable: true, pushOn: false, needsHomeScreen: true })).toBe('ask');
+  });
+});
+
+describe('reminderPlatform and wording', () => {
+  const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 Safari/604.1';
+  const IPADOS = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Safari/605.1.15';
+  const ANDROID = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36';
+  const WIN = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0 Safari/537.36';
+  it('picks the platform', () => {
+    expect(reminderPlatform({ userAgent: IPHONE, maxTouchPoints: 5, coarsePointer: true })).toBe('ios');
+    expect(reminderPlatform({ userAgent: IPADOS, maxTouchPoints: 5, coarsePointer: true })).toBe('ios');
+    expect(reminderPlatform({ userAgent: ANDROID, maxTouchPoints: 5, coarsePointer: true })).toBe('android');
+    expect(reminderPlatform({ userAgent: WIN, maxTouchPoints: 0, coarsePointer: false })).toBe('desktop');
+    // A real Mac has no touch points.
+    expect(reminderPlatform({ userAgent: IPADOS, maxTouchPoints: 0, coarsePointer: false })).toBe('desktop');
+    // Touch-first with an unknown UA still gets phone steps.
+    expect(reminderPlatform({ userAgent: WIN, maxTouchPoints: 1, coarsePointer: true })).toBe('android');
+  });
+  it('names the device', () => {
+    expect(iosDeviceName(IPHONE)).toBe('iPhone');
+    expect(iosDeviceName(IPADOS)).toBe('iPad');
+    expect(iosDeviceName('Mozilla/5.0 (iPad; CPU OS 17_4 like Mac OS X)')).toBe('iPad');
+  });
+  it('phones never mention the address bar or clicking; desktop keeps its text', () => {
+    for (const p of ['ios', 'android'] as const) {
+      for (const t of [blockedHelp(p), noAnswerHelp(p)]) {
+        expect(t).not.toMatch(/address bar|click|sliders/i);
+        expect(t).toMatch(/[Tt]ap|Settings/);
+      }
+    }
+    expect(blockedHelp('ios')).toContain('Allow Notifications');
+    expect(blockedHelp('android')).toContain('Site settings');
+    expect(blockedHelp('desktop')).toContain('click the icon to the left of the address bar (lock or sliders)');
+    expect(noAnswerHelp('desktop')).toContain('Click Yes again');
   });
 });
 

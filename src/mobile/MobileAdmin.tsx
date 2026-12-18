@@ -6,13 +6,19 @@
 
 import type { SyncIndicatorView } from '../lib/syncIndicator';
 import MobileAccountButton from './MobileAccount';
-import { useRef, useState } from 'react';
+import { useContext, useRef, useState } from 'react';
 import type { BoardState } from '../board/types';
 import type { Ahj, PostRecord, Region, Session, Settings } from '../types';
 import DailyProgressTab from '../components/DailyProgressTab';
 import UsersTab from '../components/UsersTab';
 import { downloadExport, readImportFile } from '../lib/dataio';
 import { defaultSettings } from '../lib/storage';
+import {
+  BACKUP_NOTICE_TEXT,
+  TEAM_SETTINGS_SHARED_TEXT,
+  TeamSettingsSyncContext,
+  savedLine,
+} from '../lib/teamSettingsSync';
 import BottomSheet from './BottomSheet';
 
 interface Props {
@@ -74,7 +80,11 @@ export default function MobileAdmin({
   const [rosterInput, setRosterInput] = useState('');
   const [phraseInput, setPhraseInput] = useState('');
   const [clearArmed, setClearArmed] = useState(false);
+  const [resetArmed, setResetArmed] = useState(false);
   const importInput = useRef<HTMLInputElement>(null);
+  // Team settings save state (Phase 1.1, 2026-12-18) — App provides it
+  // around both layouts; the web SettingsTab reads the same value.
+  const teamSync = useContext(TeamSettingsSyncContext);
 
   const close = () => setSheet(null);
   const leadPool = [...new Set([...settings.fixedTags, ...settings.authors, ...settings.designers])];
@@ -132,6 +142,30 @@ export default function MobileAdmin({
                 {sync.label}
               </span>
             </div>
+
+            {/* Same notice as web Settings (parity rule): this phone's own
+                settings from before team sync, when they differed. */}
+            {teamSync?.backup && (
+              <div className="m-card m-pad">
+                <p className="m-sheet-hint left">{BACKUP_NOTICE_TEXT}</p>
+                <button
+                  className="m-btn-orange full"
+                  onClick={() => {
+                    teamSync.adoptBackup();
+                    toast("This phone's earlier settings are now the team's settings.");
+                  }}
+                >
+                  Use this device's earlier settings for the team
+                </button>
+                <button className="m-chip" onClick={() => teamSync.discardBackup()}>
+                  Discard
+                </button>
+              </div>
+            )}
+
+            <p className="m-sheet-hint left">
+              {TEAM_SETTINGS_SHARED_TEXT} <span role="status">{savedLine(teamSync)}</span>
+            </p>
 
             <div className="m-section-label">Rosters</div>
             <div className="m-card">
@@ -207,20 +241,36 @@ export default function MobileAdmin({
               <button className="m-admin-row" onClick={() => importInput.current?.click()}>
                 <span className="m-admin-main">
                   <span className="m-admin-label">Import</span>
-                  <span className="m-admin-preview">Merge a teammate's backup into this phone</span>
+                  <span className="m-admin-preview">Merge a teammate's backup · its settings become the team's</span>
                 </span>
                 <span className="m-chev">›</span>
               </button>
-              <button
-                className="m-admin-row"
-                onClick={() => {
-                  const snapshot = settings;
-                  setSettings({ ...defaultSettings(), lastAuthor: settings.lastAuthor });
-                  toast('Settings reset to defaults.', { label: 'Undo', fn: () => setSettings(snapshot) });
-                }}
-              >
-                <span className="m-admin-label grow">Reset settings to defaults</span>
-              </button>
+              {/* Two steps since 2026-12-18: settings are the TEAM's now, so a
+                  reset changes every device — same as web Settings. */}
+              {!resetArmed ? (
+                <button className="m-admin-row" onClick={() => setResetArmed(true)}>
+                  <span className="m-admin-label grow">Reset settings to defaults…</span>
+                  <span className="m-admin-preview">whole team</span>
+                </button>
+              ) : (
+                <div className="m-admin-row m-clear-armed">
+                  <span className="m-admin-label grow">Reset the team's settings for everyone?</span>
+                  <button className="m-chip" onClick={() => setResetArmed(false)}>
+                    Cancel
+                  </button>
+                  <button
+                    className="m-chip danger"
+                    onClick={() => {
+                      const snapshot = settings;
+                      setSettings({ ...defaultSettings(), lastAuthor: settings.lastAuthor });
+                      setResetArmed(false);
+                      toast('Team settings reset to defaults.', { label: 'Undo', fn: () => setSettings(snapshot) });
+                    }}
+                  >
+                    Yes, reset
+                  </button>
+                </div>
+              )}
               {!clearArmed ? (
                 <button className="m-admin-row" onClick={() => setClearArmed(true)}>
                   <span className="m-admin-label grow danger">Clear all records…</span>
@@ -312,7 +362,9 @@ export default function MobileAdmin({
               Add
             </button>
           </div>
-          <p className="m-sheet-hint left">{sheet.hint} Changes save on this device only; they do not sync to other devices or teammates yet.</p>
+          <p className="m-sheet-hint left">
+            {sheet.hint} Changes save to the team and sync to every device. {savedLine(teamSync)}
+          </p>
         </BottomSheet>
       )}
 

@@ -5,10 +5,16 @@
 // fixedTags ∪ authors ∪ designers, live Slack phrase preview, and Data rows
 // with a two-step inline "Clear all" confirm.
 
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { getBotConfig, putBotConfig, sendTestWebhook, type BotConfigView } from '../lib/api';
 import { downloadExport, readImportFile } from '../lib/dataio';
 import { defaultSettings } from '../lib/storage';
+import {
+  BACKUP_NOTICE_TEXT,
+  TEAM_SETTINGS_SHARED_TEXT,
+  TeamSettingsSyncContext,
+  savedLine as teamSavedLine,
+} from '../lib/teamSettingsSync';
 import type { Ahj, PostRecord, Region, Settings } from '../types';
 
 interface Props {
@@ -71,7 +77,9 @@ export default function SettingsTab({ settings, setSettings, records, setRecords
   const [adding, setAdding] = useState<RosterKey | null>(null);
   const [input, setInput] = useState('');
   const [clearArmed, setClearArmed] = useState(false);
-  const [savedAt, setSavedAt] = useState<Date | null>(null);
+  const [resetArmed, setResetArmed] = useState(false);
+  // Save state of the TEAM copy, from App (lib/teamSettingsSync.ts).
+  const teamSync = useContext(TeamSettingsSyncContext);
 
   // Bot API webhook (item 18). The stored secret is never sent back by the
   // server — only `hasSecret`. The secret input is write-only: blank on save
@@ -144,7 +152,6 @@ export default function SettingsTab({ settings, setSettings, records, setRecords
 
   const patch = (p: Partial<Settings>) => {
     setSettings({ ...settings, ...p });
-    setSavedAt(new Date());
   };
 
   const commitAdd = (key: RosterKey) => {
@@ -174,13 +181,13 @@ export default function SettingsTab({ settings, setSettings, records, setRecords
   const leadPool = [...new Set([...settings.fixedTags, ...settings.authors, ...settings.designers])];
   const liveCount = records.filter((r) => !r.deletedAt).length;
 
-  // 2026-12-18: rosters / region leads / phrases live in this browser's
-  // localStorage — there is no server copy, so "synced to the team" was false.
-  // (The Bot API section below does live on the server; the wording is scoped
-  // to the first three so it stays true.)
-  const savedLine = savedAt
-    ? `Saved on this device · ${savedAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
-    : 'All changes saved';
+  // Wording history: until 2026-12-18 (Phase 0.5) this said "save instantly on
+  // this device only" — true then, because rosters / leads / phrases lived only
+  // in localStorage. Since Phase 1.1 (same day) they are ONE team copy on the
+  // server, so the page says they are shared — and "synced to the team" only
+  // once the save has actually landed (teamSavedLine). The Bot API section
+  // below was always on the server.
+  const savedLine = teamSavedLine(teamSync);
 
   const navItems: [string, string, string][] = [
     ['sv2-rosters', 'Rosters', String(ROSTERS.reduce((n, [k]) => n + settings[k].length, 0))],
@@ -194,10 +201,38 @@ export default function SettingsTab({ settings, setSettings, records, setRecords
     <div className="settings-page sv2">
       <div className="sv2-head">
         <h1>Settings</h1>
-        <span className="sv2-subtitle">Rosters, region leads and default phrases save instantly on this device only. They do not sync to other devices or teammates yet.</span>
+        <span className="sv2-subtitle">{TEAM_SETTINGS_SHARED_TEXT}</span>
         <span className="sv2-spacer" />
-        <span className="sv2-saved">{savedLine}</span>
+        <span className="sv2-saved" role="status">
+          {savedLine}
+        </span>
       </div>
+
+      {/* This device's own settings from before team sync, when they differed
+          from the team copy it received (Phase 1.1) — the way back if the
+          wrong device seeded the team first. Same notice on the phone. */}
+      {teamSync?.backup && (
+        <section className="sv2-card sv2-backup-notice">
+          <div className="sv2-card-head">
+            <h3>Earlier settings on this device</h3>
+            <span>{BACKUP_NOTICE_TEXT}</span>
+          </div>
+          <div className="sv2-bot-actions">
+            <button
+              className="sv2-btn"
+              onClick={() => {
+                teamSync.adoptBackup();
+                toast("This device's earlier settings are now the team's settings.");
+              }}
+            >
+              Use this device's earlier settings for the team
+            </button>
+            <button className="sv2-btn" onClick={() => teamSync.discardBackup()}>
+              Discard
+            </button>
+          </div>
+        </section>
+      )}
 
       <div className="sv2-grid">
         <aside className="sv2-nav">
@@ -442,12 +477,12 @@ export default function SettingsTab({ settings, setSettings, records, setRecords
           <section id="sv2-data" className="sv2-card">
             <div className="sv2-card-head">
               <h3>Data</h3>
-              <span>History and AHJ boards sync to the team automatically. JSON is an offline backup.</span>
+              <span>History, AHJ boards and these settings sync to the team automatically. JSON is an offline backup.</span>
             </div>
             <div className="sv2-data-row">
               <div>
                 <div className="sv2-data-label">Export all</div>
-                <div className="sv2-data-hint">Records, AHJ boards and these settings as one JSON file.</div>
+                <div className="sv2-data-hint">Records, AHJ boards and the team's settings as one JSON file.</div>
               </div>
               <button className="sv2-btn" onClick={() => downloadExport(settings, records, ahjs)}>
                 Export
@@ -457,7 +492,8 @@ export default function SettingsTab({ settings, setSettings, records, setRecords
               <div>
                 <div className="sv2-data-label">Import</div>
                 <div className="sv2-data-hint">
-                  Merge a teammate's backup — newer edits win, nothing is overwritten blindly.
+                  Merge a teammate's backup — newer edits win, nothing is overwritten blindly. Settings in the file
+                  become the team's settings.
                 </div>
               </div>
               <button className="sv2-btn" onClick={() => importInput.current?.click()}>
@@ -468,21 +504,36 @@ export default function SettingsTab({ settings, setSettings, records, setRecords
               <div>
                 <div className="sv2-data-label">Reset settings to defaults</div>
                 <div className="sv2-data-hint">
-                  Rosters, leads and phrases go back to the seeded values. Records are untouched.
+                  Rosters, leads and phrases go back to the seeded values for the <b>whole team</b>, on every
+                  device. Records are untouched.
                 </div>
               </div>
-              <button
-                className="sv2-btn"
-                onClick={() => {
-                  const snapshot = settings;
-                  const d = defaultSettings();
-                  setSettings({ ...d, lastAuthor: settings.lastAuthor });
-                  setSavedAt(new Date());
-                  toast('Settings reset to defaults.', { label: 'Undo', fn: () => setSettings(snapshot) });
-                }}
-              >
-                Reset
-              </button>
+              {/* Two steps since 2026-12-18: settings are the TEAM's now, so a
+                  reset changes every device, not just this one. */}
+              {!resetArmed ? (
+                <button className="sv2-btn" onClick={() => setResetArmed(true)}>
+                  Reset
+                </button>
+              ) : (
+                <>
+                  <span className="sv2-armed">Reset the team's settings for everyone?</span>
+                  <button className="sv2-btn" onClick={() => setResetArmed(false)}>
+                    Cancel
+                  </button>
+                  <button
+                    className="sv2-btn danger-solid"
+                    onClick={() => {
+                      const snapshot = settings;
+                      const d = defaultSettings();
+                      setSettings({ ...d, lastAuthor: settings.lastAuthor });
+                      setResetArmed(false);
+                      toast('Team settings reset to defaults.', { label: 'Undo', fn: () => setSettings(snapshot) });
+                    }}
+                  >
+                    Yes, reset
+                  </button>
+                </>
+              )}
             </div>
             <div className="sv2-data-row sv2-danger-row">
               <div>

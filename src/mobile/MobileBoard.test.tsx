@@ -18,7 +18,15 @@ const T0 = '2026-12-01T10:00:00.000Z';
 const toasts: string[] = [];
 let lastBoard: BoardState | undefined;
 
-function Harness({ board: initial, isAdmin = true }: { board: BoardState; isAdmin?: boolean }) {
+function Harness({
+  board: initial,
+  isAdmin = true,
+  openRequest = null,
+}: {
+  board: BoardState;
+  isAdmin?: boolean;
+  openRequest?: { id: string; target: 'thread' | 'activity' } | null;
+}) {
   const [board, setBoard] = useState(initial);
   return (
     <MobileBoard
@@ -34,6 +42,7 @@ function Harness({ board: initial, isAdmin = true }: { board: BoardState; isAdmi
       authors={[ME, 'Aboud Yousef']}
       toast={(t) => toasts.push(t)}
       onOpenDraft={() => {}}
+      openRequest={openRequest}
     />
   );
 }
@@ -186,9 +195,105 @@ describe('MobileBoard — Installation Review section', () => {
 
     // Desktop order: Pre-Design, Installation Review, Out of SOW scope, Completed.
     const headings = [...document.querySelectorAll('.m-done-toggle')].map((el) => el.textContent?.replace(/[▸\d]/g, '').trim());
-    expect(headings).toEqual(['Pre-Design', 'Installation Review', 'Out of SOW scope', 'Completed projects']);
+    expect(headings).toEqual(['Pre-Design', 'Installation Review', 'Out of SOW scope', 'Completed projects', 'Archived']);
 
     fireEvent.click(toggle);
     expect(within(card).queryByText('Patrick Lingwall')).toBeNull();
+  });
+});
+
+// Phone parity 1.4 / 1.5 / 1.3 (2026-12-18): the Updates thread (edit, reply),
+// the Activity log sheet, and the Pre-Design card reaching the detail sheet.
+describe('MobileBoard — updates thread, activity log, Pre-Design details', () => {
+  beforeEach(() => {
+    toasts.length = 0;
+    lastBoard = undefined;
+    localStorage.clear();
+  });
+  afterEach(cleanup);
+
+  const withThread = (): BoardState => {
+    const b = boardWith([]);
+    const at = new Date().toISOString();
+    b.updates = [
+      { id: 'u-mine', projectId: 'p1', text: 'my note', by: ME, at, kind: 'note', updatedAt: at },
+      { id: 'u-their', projectId: 'p1', text: 'their note', by: 'Aboud Yousef', at, kind: 'note', updatedAt: at },
+    ];
+    return b;
+  };
+
+  it('edit own update writes the edit and logs update-edit; others have no Edit', () => {
+    render(<Harness board={withThread()} openRequest={{ id: 'p1', target: 'thread' }} />);
+    const sheet = screen.getByRole('dialog', { name: 'Updates' });
+    expect(within(sheet).getAllByRole('button', { name: 'Edit' })).toHaveLength(1);
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Edit' }));
+    fireEvent.change(within(sheet).getByLabelText('Edit update', { selector: 'textarea' }), { target: { value: 'my note, fixed' } });
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Save' }));
+
+    const u = lastBoard!.updates!.find((x) => x.id === 'u-mine')!;
+    expect(u).toMatchObject({ text: 'my note, fixed', editedBy: ME });
+    expect(lastBoard!.activity.map((a) => a.action)).toEqual(['update-edit']);
+  });
+
+  it('a reply is stored under its parent and logs update-post; delete logs update-delete', () => {
+    render(<Harness board={withThread()} openRequest={{ id: 'p1', target: 'thread' }} />);
+    const sheet = screen.getByRole('dialog', { name: 'Updates' });
+    fireEvent.click(within(sheet).getAllByRole('button', { name: /Reply$/ })[0]);
+    fireEvent.change(within(sheet).getByLabelText('Reply'), { target: { value: 'thanks' } });
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Post reply' }));
+    const reply = lastBoard!.updates!.find((x) => x.text === 'thanks')!;
+    expect(reply.parentId).toMatch(/^u-/);
+    expect(lastBoard!.activity.map((a) => a.action)).toEqual(['update-post']);
+
+    fireEvent.click(within(sheet).getAllByRole('button', { name: 'Delete' })[0]);
+    expect(lastBoard!.activity.map((a) => a.action)).toEqual(['update-delete', 'update-post']);
+  });
+
+  it('the row menu\'s "Activity log" opens the activity list', () => {
+    const b = boardWith([]);
+    b.activity = [{ id: 'a1', projectId: 'p1', actor: 'Aboud Yousef', action: 'update-post', at: T0 }];
+    render(<Harness board={b} />);
+    fireEvent.click(screen.getByText('Patrick Lingwall'));
+    fireEvent.click(screen.getByRole('button', { name: /Activity log/ }));
+    const sheet = screen.getByRole('dialog', { name: 'Activity' });
+    expect(within(sheet).getByText('posted an update')).toBeTruthy();
+  });
+
+  it('a notification tap with target "activity" opens the activity list', () => {
+    const b = boardWith([]);
+    b.activity = [{ id: 'a1', projectId: 'p1', actor: 'Aboud Yousef', action: 'archive', at: T0 }];
+    render(<Harness board={b} openRequest={{ id: 'p1', target: 'activity' }} />);
+    const sheet = screen.getByRole('dialog', { name: 'Activity' });
+    expect(within(sheet).getByText('archived the project')).toBeTruthy();
+  });
+
+  const preBoard = (): BoardState => {
+    const b = boardWith([]);
+    const pre = b.labels.find((l) => l.name === 'Pre-Design')!;
+    b.projects = [{ ...b.projects[0], name: 'Pre Customer', statusId: pre.id, reviewer: 'Sara Al Najjar' }];
+    return b;
+  };
+
+  it('the Pre-Design card name opens the detail sheet, with no inline cell editing on the card', () => {
+    render(<Harness board={preBoard()} isAdmin={false} />);
+    fireEvent.click(screen.getByRole('button', { name: /Pre-Design/ }));
+    const card = document.querySelector('.m-predesign') as HTMLElement;
+    fireEvent.click(within(card).getByRole('button', { name: 'Pre Customer' }));
+    const sheet = screen.getByRole('dialog', { name: 'Project details' });
+    expect(within(sheet).getByText('Sara Al Najjar')).toBeTruthy();
+  });
+
+  it('on a Pre-Design row a restricted column is read-only and refused, as on the web', () => {
+    const b = preBoard();
+    b.columnPerms = [{ id: 'reviewer', columnKey: 'reviewer', editors: ['someone-else'], updatedAt: T0, updatedBy: 'x' }];
+    render(<Harness board={b} isAdmin={false} />);
+    fireEvent.click(screen.getByRole('button', { name: /Pre-Design/ }));
+    const card = document.querySelector('.m-predesign') as HTMLElement;
+    fireEvent.click(within(card).getByRole('button', { name: 'Pre Customer' }));
+    const sheet = screen.getByRole('dialog', { name: 'Project details' });
+    fireEvent.click(within(sheet).getByText('Sara Al Najjar'));
+    expect(screen.queryByRole('dialog', { name: 'Reviewer' })).toBeNull();
+    expect(toasts.some((t) => /View only — the Reviewer column is restricted/.test(t))).toBe(true);
+    expect(lastBoard).toBeUndefined();
   });
 });

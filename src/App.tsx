@@ -24,14 +24,18 @@ import {
   fetchSharedExtraWork,
   fetchSharedRecords,
   fetchSharedUsers,
+  fetchTeamSettings,
   health,
+  isSettingsUnavailable,
   pollSync,
   type PutOptions,
   type SyncStore,
+  type TeamSettingsDoc,
   putSharedAhjs,
   putSharedBoard,
   putSharedExtraWork,
   putSharedRecords,
+  putTeamSettings,
 } from './lib/api';
 import { boardsOfKind, mergeAhjs, replaceKind } from './lib/ahj';
 import { boardSignature, linkedPosts, mergeBoard } from './lib/board';
@@ -65,7 +69,31 @@ import {
   saveSettings,
   onBoardCacheEvicted,
   trimCachedActivity,
+  clearSettingsBackup,
+  defaultSettings,
+  hasReceivedTeamSettings,
+  loadPendingSettingsPatch,
+  loadSettingsBackup,
+  markTeamSettingsReceived,
+  savePendingSettingsPatch,
+  saveSettingsBackupOnce,
 } from './lib/storage';
+import {
+  applyPatch,
+  diffSettings,
+  fullPatch,
+  isPatchEmpty,
+  mergePatch,
+  normaliseTeam,
+  shouldKeepBackup,
+  shouldSeed,
+  subtractPatch,
+  toTeam,
+  withLocal,
+  type SettingsPatch,
+  type TeamSettings,
+} from './lib/teamSettings';
+import { TeamSettingsSyncContext, type TeamSettingsStatus, type TeamSettingsSync } from './lib/teamSettingsSync';
 import { syncIndicator, syncIndicatorView } from './lib/syncIndicator';
 import { buildPostHtml, buildPostText } from './lib/template';
 import type { Ahj, PostRecord, RequirementKind, Session, Settings } from './types';
@@ -172,6 +200,35 @@ const PUSH_DEBOUNCE_MS: Record<SyncStore, number> = {
 /** A /pollsync still unanswered after this long no longer blocks the next one. */
 const POLL_GUARD_MS = 30_000;
 
+/** Admin settings edit → push debounce (Phase 1.1), same as the small stores. */
+const SETTINGS_DEBOUNCE_MS = 600;
+
+// Return-to-app refresh gate (audit 4.4 "stale phone", Phase 1.2, 2026-12-18).
+/** Hidden for longer than this → coming back refreshes before input is allowed. */
+const GATE_MIN_HIDDEN_MS = 5_000;
+/** The "Refreshing…" pill appears only if the wait outlasts this — no flicker. */
+const GATE_SHOW_MS = 300;
+/** Input is released after this even if the refresh is still running. */
+const GATE_CAP_MS = 4_000;
+/** Events swallowed while the gate is up (capture phase, on window). */
+const GATE_BLOCKED_EVENTS = [
+  'click',
+  'dblclick',
+  'auxclick',
+  'contextmenu',
+  'pointerdown',
+  'pointerup',
+  'mousedown',
+  'mouseup',
+  'keydown',
+  'keypress',
+  'beforeinput',
+  'paste',
+  'cut',
+  'drop',
+  'submit',
+] as const;
+
 interface AppProps {
   /** Absent only in tests, which render the inner app without the login gate. */
   session?: Session;
@@ -274,29 +331,44 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
     return found ?? blankRecord(session?.displayName ?? loadSettings().lastAuthor ?? 'Aboud Yousef', loadSettings());
   });
 
+  // ---- team settings: memory + local parts (Phase 1.1, 2026-12-18) --------
+  // Settings are ONE team copy now (lib/teamSettings.ts). Like the four stores,
+  // the ref is the newest value and every write goes through commitSettings,
+  // which also keeps the offline copy. `renderedSettings` is what the screen
+  // showed when the user acted: an edit is diffed against THAT, so a team copy
+  // that arrived between the render and the click is never reverted by it.
+  const settingsRef = useRef(settings);
+  const renderedSettings = useRef(settings);
+  renderedSettings.current = settings;
+  const commitSettings = useCallback((next: Settings) => {
+    settingsRef.current = next;
+    setSettingsState(next);
+    saveSettings(next);
+  }, []);
+  // Who this device is, read at call time by the long-lived sync callbacks.
+  const meRef = useRef(session?.displayName);
+  meRef.current = session?.displayName;
+  // Only an admin session pushes settings (the server refuses anyone else).
+  // Members — and the gateless test render — adopt the team copy and keep
+  // any local change (lastAuthor) to themselves.
+  const canPushSettingsRef = useRef(false);
+  canPushSettingsRef.current = session?.role === 'admin';
+
   // The signed-in identity IS the author (Phase 9). Pinning lastAuthor keeps
   // every author consumer (blankRecord, AhjTab's "posting as") on the session
-  // name without threading the session through them all.
+  // name without threading the session through them all. Both are LOCAL parts
+  // (2026-12-18): the own-name append is never sent to the team by itself, and
+  // is put back on top of every team copy received (withLocal).
   useEffect(() => {
     if (!session) return;
-    setSettingsState((s) => {
-      if (s.lastAuthor === session.displayName && s.authors.includes(session.displayName)) return s;
-      const next = {
-        ...s,
-        lastAuthor: session.displayName,
-        authors: s.authors.includes(session.displayName) ? s.authors : [...s.authors, session.displayName],
-      };
-      saveSettings(next);
-      return next;
+    const s = settingsRef.current;
+    if (s.lastAuthor === session.displayName && s.authors.includes(session.displayName)) return;
+    commitSettings({
+      ...s,
+      lastAuthor: session.displayName,
+      authors: s.authors.includes(session.displayName) ? s.authors : [...s.authors, session.displayName],
     });
-  }, [session]);
-
-  // ---- persistence -------------------------------------------------------
-
-  const setSettings = useCallback((s: Settings) => {
-    setSettingsState(s);
-    saveSettings(s);
-  }, []);
+  }, [session, commitSettings]);
 
   // Per-store sync health; the pill is green only when ALL stores are ok.
   const storeSync = useRef<Record<SyncStore, boolean>>({
@@ -305,11 +377,33 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
     board: false,
     extrawork: false,
   });
-  const reportSync = useCallback((store: SyncStore, ok: boolean) => {
-    storeSync.current[store] = ok;
+  // Team settings health (2026-12-18). Starts true and only an admin's failed
+  // settings push makes it false — a member never pushes settings, so this
+  // can never hold the pill on "checking" or "Not saved" for them. A server
+  // without the settings endpoint does not make it false either.
+  const settingsSyncOk = useRef(true);
+  // The pill leaves "checking" only when the four stores report (mount sync);
+  // a settings answer arriving before that must not decide it on its own.
+  const pillDecided = useRef(false);
+  const recomputePill = useCallback(() => {
     const s = storeSync.current;
-    setSyncStatus(s.records && s.ahjs && s.board && s.extrawork ? 'synced' : 'local');
+    setSyncStatus(s.records && s.ahjs && s.board && s.extrawork && settingsSyncOk.current ? 'synced' : 'local');
   }, []);
+  const reportSync = useCallback(
+    (store: SyncStore, ok: boolean) => {
+      storeSync.current[store] = ok;
+      pillDecided.current = true;
+      recomputePill();
+    },
+    [recomputePill],
+  );
+  const reportSettingsSync = useCallback(
+    (ok: boolean) => {
+      settingsSyncOk.current = ok;
+      if (pillDecided.current) recomputePill();
+    },
+    [recomputePill],
+  );
 
   // Per-store OFFLINE-CACHE health (audit 4.1, 2026-12-18). False while the
   // last localStorage write of that store was refused (storage full — the
@@ -567,6 +661,256 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
     [pushStore],
   );
 
+  // ---- team settings sync (audit 4.2, Phase 1.1, 2026-12-18) --------------
+  //
+  // One team copy on the server (netlify/functions/settings.mts). Everyone
+  // adopts it — on open, on every poll that brings a new one, and on the
+  // return-to-app refresh. Only an admin pushes, and only the PARTS that
+  // changed (a pending patch, accumulated across edits, kept on disk until a
+  // push lands). The server applies the patch to its current copy, so a stale
+  // device cannot undo another device's change to a different part. A team
+  // copy that arrives while a patch is pending is applied with the patch put
+  // back on top, so the edit stays on screen until it has landed.
+  //
+  // First copy: "no team copy yet" + an admin device whose settings differ
+  // from the built-in defaults → that device seeds. An admin still on the
+  // defaults does not; its first real edit sends the whole copy as the seed.
+  // Members never seed. A device whose own customised settings differ from the
+  // team copy it receives first keeps them as a backup (Admin › Settings).
+  const teamRef = useRef<TeamSettings | null>(null);
+  const teamRev = useRef(0);
+  /** null = not known yet (never answered on this page). */
+  const serverHasSettings = useRef<boolean | null>(null);
+  const pendingSettings = useRef<SettingsPatch | null>(loadPendingSettingsPatch<SettingsPatch>());
+  /** An edit waiting on the debounce — the page-hide flush sends it at once. */
+  const settingsDirty = useRef(false);
+  /** The last push failed — retried on the poll tick. */
+  const settingsPushFailed = useRef(false);
+  /** This deploy has no settings endpoint; settings stay local for this page. */
+  const settingsUnavailable = useRef(false);
+  const settingsSeq = useRef(0);
+  const settingsInFlight = useRef(0);
+  const seedInFlight = useRef(false);
+  const settingsTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [settingsSync, setSettingsSync] = useState<{ status: TeamSettingsStatus; savedAt: Date | null }>({
+    status: 'idle',
+    savedAt: null,
+  });
+  const [settingsBackup, setSettingsBackup] = useState<TeamSettings | null>(() => {
+    const b = loadSettingsBackup<TeamSettings>();
+    return b ? normaliseTeam(b) : null;
+  });
+
+  /** The reference roster for telling the own-name auto-append apart from a team entry. */
+  const teamAuthors = () => teamRef.current?.authors ?? defaultSettings().authors;
+  const setPending = (p: SettingsPatch | null) => {
+    pendingSettings.current = p;
+    savePendingSettingsPatch(p);
+  };
+
+  const markSettingsUnavailable = useCallback(() => {
+    settingsUnavailable.current = true;
+    settingsPushFailed.current = false;
+    reportSettingsSync(true);
+    setSettingsSync((s) => ({ ...s, status: 'unavailable' }));
+  }, [reportSettingsSync]);
+
+  // pushSettings ↔ applyServerSettings call each other (a push answers a team
+  // copy; a "no copy yet" answer may start the seeding push), so the push is
+  // reached through a ref.
+  const pushSettingsRef = useRef<(opts?: PutOptions) => void>(() => {});
+
+  const applyServerSettings = useCallback(
+    (doc: TeamSettingsDoc | null) => {
+      if (!mounted.current) return;
+      const me = meRef.current;
+      if (!doc) {
+        serverHasSettings.current = false;
+        if (!canPushSettingsRef.current || settingsUnavailable.current) return;
+        if (pendingSettings.current) {
+          // The pending push carries the seed (see pushSettings).
+          if (settingsInFlight.current === 0) pushSettingsRef.current();
+          return;
+        }
+        if (seedInFlight.current || !shouldSeed(settingsRef.current, true, me)) return;
+        seedInFlight.current = true;
+        putTeamSettings({ seed: toTeam(settingsRef.current, me, defaultSettings().authors) })
+          .then((answer) => {
+            serverHasSettings.current = true;
+            applyServerSettingsRef.current(answer);
+          })
+          .catch((e) => {
+            // A failed seed is retried by the next poll ("no copy yet" again).
+            if (isSettingsUnavailable(e)) markSettingsUnavailable();
+          })
+          .finally(() => {
+            seedInFlight.current = false;
+          });
+        return;
+      }
+      // Answers can overtake each other (a poll vs. a push response): never
+      // go back to an older team copy.
+      if (doc.rev < teamRev.current) return;
+      teamRev.current = doc.rev;
+      serverHasSettings.current = true;
+      const team = normaliseTeam(doc.settings);
+      teamRef.current = team;
+      if (!hasReceivedTeamSettings()) {
+        const before = settingsRef.current;
+        if (shouldKeepBackup(before, team, me)) {
+          const backup = toTeam(before, me, defaultSettings().authors);
+          if (saveSettingsBackupOnce(backup)) setSettingsBackup(backup);
+        }
+        markTeamSettingsReceived();
+      }
+      const cur = settingsRef.current;
+      const next = withLocal(applyPatch(team, pendingSettings.current), { lastAuthor: cur.lastAuthor, me });
+      if (JSON.stringify(next) !== JSON.stringify(cur)) commitSettings(next);
+    },
+    [commitSettings, markSettingsUnavailable],
+  );
+  const applyServerSettingsRef = useRef(applyServerSettings);
+  applyServerSettingsRef.current = applyServerSettings;
+
+  const pushSettings = useCallback(
+    (opts?: PutOptions) => {
+      const sent = pendingSettings.current;
+      if (!sent || !canPushSettingsRef.current || settingsUnavailable.current) return;
+      settingsDirty.current = false;
+      clearTimeout(settingsTimer.current);
+      const seq = ++settingsSeq.current;
+      settingsInFlight.current++;
+      setSettingsSync((s) => ({ ...s, status: 'saving' }));
+      const me = meRef.current;
+      // Until the server is known to hold a copy, the device's whole copy
+      // (this edit included) rides along as the seed — used only if none exists.
+      const body =
+        serverHasSettings.current === true
+          ? { patch: sent }
+          : { patch: sent, seed: toTeam(settingsRef.current, me, teamAuthors()) };
+      putTeamSettings(body, opts).then(
+        (doc) => {
+          settingsInFlight.current--;
+          setPending(subtractPatch(pendingSettings.current, sent));
+          serverHasSettings.current = true;
+          applyServerSettings(doc);
+          if (seq !== settingsSeq.current) return; // a newer push reports
+          settingsPushFailed.current = false;
+          reportSettingsSync(true);
+          setSettingsSync({ status: pendingSettings.current ? 'saving' : 'saved', savedAt: new Date() });
+        },
+        (e: { status?: number }) => {
+          settingsInFlight.current--;
+          if (seq !== settingsSeq.current) return;
+          if (isSettingsUnavailable(e)) {
+            markSettingsUnavailable();
+            return;
+          }
+          if (e?.status === 403) {
+            // No longer an admin: this device cannot write the team copy, and
+            // retrying would only 403 every 10 s. Keep it local.
+            canPushSettingsRef.current = false;
+            setPending(null);
+            settingsPushFailed.current = false;
+            reportSettingsSync(true);
+            setSettingsSync({ status: 'idle', savedAt: null });
+            return;
+          }
+          // 409 not-seeded: the server lost its copy — send the seed next time.
+          if (e?.status === 409) serverHasSettings.current = null;
+          settingsPushFailed.current = true;
+          reportSettingsSync(false);
+          setSettingsSync((s) => ({ ...s, status: 'failed' }));
+        },
+      );
+    },
+    [applyServerSettings, markSettingsUnavailable, reportSettingsSync],
+  );
+  pushSettingsRef.current = pushSettings;
+
+  /** Apply a team-settings patch here, and (admin) queue it for the team. */
+  const applyLocalSettingsPatch = useCallback(
+    (patch: SettingsPatch, lastAuthor: string | undefined) => {
+      const me = meRef.current;
+      const cur = settingsRef.current;
+      if (isPatchEmpty(patch)) {
+        if (lastAuthor !== cur.lastAuthor) commitSettings({ ...cur, lastAuthor });
+        return;
+      }
+      commitSettings(withLocal(applyPatch(toTeam(cur, me, teamAuthors()), patch), { lastAuthor, me }));
+      if (!canPushSettingsRef.current) return;
+      setPending(mergePatch(pendingSettings.current, patch));
+      if (settingsUnavailable.current) return;
+      settingsDirty.current = true;
+      setSettingsSync((s) => ({ ...s, status: 'saving' }));
+      clearTimeout(settingsTimer.current);
+      settingsTimer.current = setTimeout(() => pushSettings(), SETTINGS_DEBOUNCE_MS);
+    },
+    [commitSettings, pushSettings],
+  );
+
+  // The user-edit path (SettingsTab, MobileAdmin, import, reset, the
+  // "posting as" pickers). Only what changed against what was ON SCREEN is
+  // taken from `next`, and applied to the newest copy — see renderedSettings.
+  const setSettings = useCallback(
+    (next: Settings) => {
+      const me = meRef.current;
+      const base = renderedSettings.current;
+      const patch = diffSettings(toTeam(base, me, teamAuthors()), toTeam(next, me, teamAuthors()));
+      // A signed-in device's author is pinned to the session (effect above).
+      const lastAuthor = me ?? (next.lastAuthor !== base.lastAuthor ? next.lastAuthor : settingsRef.current.lastAuthor);
+      applyLocalSettingsPatch(patch, lastAuthor);
+    },
+    [applyLocalSettingsPatch],
+  );
+
+  const teamSettingsSync = useMemo<TeamSettingsSync>(
+    () => ({
+      status: settingsSync.status,
+      savedAt: settingsSync.savedAt,
+      backup: settingsBackup,
+      adoptBackup: () => {
+        if (!settingsBackup) return;
+        // A full replacement, sent through the patch path like any edit.
+        applyLocalSettingsPatch(fullPatch(settingsBackup), settingsRef.current.lastAuthor);
+        clearSettingsBackup();
+        setSettingsBackup(null);
+      },
+      discardBackup: () => {
+        clearSettingsBackup();
+        setSettingsBackup(null);
+      },
+    }),
+    [settingsSync, settingsBackup, applyLocalSettingsPatch],
+  );
+
+  // On open: everyone fetches the team copy. A patch left pending by an
+  // earlier session (edited offline, or closed before it landed) goes up now.
+  // A non-admin session cannot send it, so it is dropped rather than shown
+  // forever on top of the team copy (an admin signed out, a member signed in).
+  useEffect(() => {
+    if (!canPushSettingsRef.current && pendingSettings.current) setPending(null);
+    fetchTeamSettings().then(
+      (doc) => {
+        applyServerSettings(doc);
+        if (doc && pendingSettings.current && settingsInFlight.current === 0) pushSettings();
+      },
+      (e) => {
+        if (isSettingsUnavailable(e)) {
+          markSettingsUnavailable();
+          return;
+        }
+        // Offline / server error: a pending admin edit is retried on the tick.
+        if (pendingSettings.current && canPushSettingsRef.current) {
+          settingsPushFailed.current = true;
+          reportSettingsSync(false);
+          setSettingsSync((s) => ({ ...s, status: 'failed' }));
+        }
+      },
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- run once on mount
+  }, []);
+
   // Phase 4: every records change is pushed to the shared Netlify Blobs store
   // (debounced). localStorage stays the offline cache; a failed push flips the
   // pill to "not saved" and the poll tick retries it until it lands.
@@ -617,45 +961,210 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
   // after POLL_GUARD_MS so one hung request cannot stop polling for good — and
   // it is OWNED by the pull that set it: a hung pull answering late must not
   // clear the guard of the newer pull now in flight (hence the token).
+  //
+  // The pull answers a promise (2026-12-18, Phase 1.2) that settles — true =
+  // the round trip worked — when the pull has been applied, and a second
+  // caller while one is in flight gets the SAME promise: the return-to-app
+  // gate below waits on it instead of starting a duplicate. Team settings
+  // ride in the same request (Phase 1.1).
+  const pullRef = useRef<() => Promise<boolean>>(() => Promise.resolve(false));
   useEffect(() => {
     let pullStartedAt = 0;
     let pullToken = 0;
-    const pull = () => {
-      if (document.visibilityState !== 'visible') return;
-      if (pullStartedAt && Date.now() - pullStartedAt < POLL_GUARD_MS) return;
+    let inFlight: Promise<boolean> | null = null;
+    const pull = (): Promise<boolean> => {
+      if (document.visibilityState !== 'visible') return Promise.resolve(false);
+      if (inFlight && pullStartedAt && Date.now() - pullStartedAt < POLL_GUARD_MS) return inFlight;
       pullStartedAt = Date.now();
       const mine = ++pullToken;
-      pollSync()
+      const p = pollSync()
         .then((changed) => {
           if (changed.records) applyServerRecords(changed.records);
           if (changed.ahjs) applyServerAhjs(changed.ahjs);
           if (changed.board) applyServerBoard(changed.board);
           if (changed.extrawork) applyServerExtraWork(changed.extrawork);
+          if (changed.settings !== undefined) applyServerSettings(changed.settings);
           for (const store of ['records', 'ahjs', 'board', 'extrawork'] as const) {
             if (pendingPush.current.has(store)) pushStore(store);
             else reportSync(store, true);
           }
+          // A failed settings push is retried on the tick like the stores.
+          if (settingsPushFailed.current && settingsInFlight.current === 0) pushSettings();
+          return true;
         })
         .catch(() => {
           // The poll itself failed — nothing round-tripped, say so for all four.
           for (const store of ['records', 'ahjs', 'board', 'extrawork'] as const) reportSync(store, false);
+          return false;
         })
         .finally(() => {
-          if (mine === pullToken) pullStartedAt = 0;
+          if (mine === pullToken) {
+            pullStartedAt = 0;
+            inFlight = null;
+          }
         });
+      inFlight = p;
+      return p;
     };
+    pullRef.current = pull;
+    const tick = () => void pull();
     const onVisible = () => {
-      if (document.visibilityState === 'visible') pull();
+      if (document.visibilityState === 'visible') void pull();
     };
-    const interval = setInterval(pull, 10000);
-    window.addEventListener('focus', pull);
+    const interval = setInterval(tick, 10000);
+    window.addEventListener('focus', tick);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       clearInterval(interval);
-      window.removeEventListener('focus', pull);
+      window.removeEventListener('focus', tick);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [applyServerRecords, applyServerAhjs, applyServerBoard, applyServerExtraWork, pushStore, reportSync]);
+  }, [
+    applyServerRecords,
+    applyServerAhjs,
+    applyServerBoard,
+    applyServerExtraWork,
+    applyServerSettings,
+    pushStore,
+    pushSettings,
+    reportSync,
+  ]);
+
+  // ---- return-to-app gate (audit 4.4 "stale phone", Phase 1.2, 2026-12-18)
+  //
+  // A phone that sat in a pocket comes back showing an old board; a tap made
+  // before the first refresh lands stamps the OLD row with a new time, and it
+  // then overwrites a teammate's newer change (whole-row newest-wins). So when
+  // the page comes back after being hidden for more than GATE_MIN_HIDDEN_MS —
+  // or is restored from the back/forward cache, or the network returns after
+  // being offline — the refresh runs first (all stores + team settings, the
+  // same /pollsync as the tick, joined if already in flight) and input is held
+  // until it settles.
+  //
+  // It must never trap anyone: released the moment the pull settles (ok or
+  // failed), at GATE_CAP_MS whatever happens, at once when the device goes
+  // offline, and never engaged while offline, for a short hide, or on first
+  // load. One implementation for BOTH layouts.
+  //
+  // How input is held: capture-phase listeners on window swallow clicks,
+  // pointer/mouse presses and key presses before React (or dnd-kit) sees them
+  // — that covers bottom sheets and anything portalled to <body> too — plus a
+  // transparent full-screen layer for real pointers. NOT `inert`: making the
+  // focused element inert blurs it, and someone mid-Compose who switched tabs
+  // for a minute must come back with their caret where it was. Nothing is
+  // unmounted; the layer is a sibling appended after the app.
+  //
+  // Edits made before hiding were already pushed by the page-hide flush, and
+  // the pull's own merge keeps a pending push (pendingPush / pending settings
+  // patch are re-sent from the pull, exactly as on the tick).
+  const [gate, setGate] = useState<'off' | 'quiet' | 'shown'>('off');
+  const gateUp = useRef(false);
+  useEffect(() => {
+    let hiddenAt = 0;
+    let wentOffline = false;
+    let token = 0;
+    let timers: ReturnType<typeof setTimeout>[] = [];
+    const clearTimers = () => {
+      timers.forEach(clearTimeout);
+      timers = [];
+    };
+    const release = (mine: number) => {
+      if (mine !== token || !gateUp.current) return;
+      clearTimers();
+      gateUp.current = false;
+      setGate('off');
+    };
+    const engage = () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      const mine = ++token;
+      clearTimers();
+      gateUp.current = true;
+      setGate('quiet');
+      timers = [
+        setTimeout(() => {
+          if (mine === token && gateUp.current) setGate('shown');
+        }, GATE_SHOW_MS),
+        setTimeout(() => release(mine), GATE_CAP_MS),
+      ];
+      pullRef.current().then(
+        () => release(mine),
+        () => release(mine),
+      );
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        if (!hiddenAt) hiddenAt = Date.now();
+        return;
+      }
+      const away = hiddenAt ? Date.now() - hiddenAt : 0;
+      hiddenAt = 0;
+      if (away > GATE_MIN_HIDDEN_MS) engage();
+    };
+    const onPageHide = () => {
+      if (!hiddenAt) hiddenAt = Date.now();
+    };
+    const onPageShow = (e: PageTransitionEvent) => {
+      // Restored from the back/forward cache: frozen for an unknown time.
+      if (e.persisted) {
+        hiddenAt = 0;
+        engage();
+      }
+    };
+    const onOffline = () => {
+      wentOffline = true;
+      release(token);
+    };
+    const onOnline = () => {
+      if (!wentOffline) return;
+      wentOffline = false;
+      if (document.visibilityState === 'visible') engage();
+    };
+    const block = (e: Event) => {
+      if (!gateUp.current) return;
+      // The mid-session sign-in sits above everything and must stay usable.
+      const target = e.target as Element | null;
+      if (target && typeof target.closest === 'function' && target.closest('.login-screen')) return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    // touchstart: stop it reaching React / dnd-kit, but do not preventDefault —
+    // scrolling stays possible while the refresh runs.
+    const blockTouch = (e: Event) => {
+      if (!gateUp.current) return;
+      const target = e.target as Element | null;
+      if (target && typeof target.closest === 'function' && target.closest('.login-screen')) return;
+      e.stopPropagation();
+    };
+    for (const type of GATE_BLOCKED_EVENTS) window.addEventListener(type, block, true);
+    window.addEventListener('touchstart', blockTouch, { capture: true, passive: true });
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('pageshow', onPageShow);
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
+    return () => {
+      clearTimers();
+      gateUp.current = false;
+      for (const type of GATE_BLOCKED_EVENTS) window.removeEventListener(type, block, true);
+      window.removeEventListener('touchstart', blockTouch, { capture: true });
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', onOnline);
+    };
+  }, []);
+  const gateLayer =
+    gate === 'off' ? null : (
+      <div className={`refresh-gate${gate === 'shown' ? ' shown' : ''}`} data-testid="refresh-gate">
+        {gate === 'shown' && (
+          <div className="refresh-gate-pill" role="status">
+            <span className="refresh-gate-dot" aria-hidden="true" />
+            Refreshing…
+          </div>
+        )}
+      </div>
+    );
 
   // AHJ boards sync the same way (Phase 5): debounced deep-merge push.
   const setAhjs = useCallback(
@@ -827,6 +1336,11 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
         // budget — see PutOptions in lib/api.ts.
         pushStore(store, { keepalive: true });
       }
+      // Team settings (2026-12-18): an admin edit still on its debounce, or a
+      // failed push not being retried right now, goes up with the rest.
+      if (settingsDirty.current || (settingsPushFailed.current && settingsInFlight.current === 0)) {
+        pushSettings({ keepalive: true });
+      }
     };
     const onLeave = () => {
       flushCompose();
@@ -846,7 +1360,7 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
       window.removeEventListener('pagehide', onLeave);
       document.removeEventListener('visibilitychange', onHide);
     };
-  }, [commitRecords, pushStore, reportCache]);
+  }, [commitRecords, pushStore, pushSettings, reportCache]);
 
   // Another tab of this app wrote to a store. The save* functions merge on
   // write, so the DISK copy holds both tabs' rows; this brings the other tab's
@@ -1135,7 +1649,7 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
   // session) always use the desktop tree.
   if (isMobile && session) {
     return (
-      <>
+      <TeamSettingsSyncContext.Provider value={teamSettingsSync}>
         <MobileApp
           session={session}
           onLogout={onLogout ?? (() => {})}
@@ -1161,12 +1675,13 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
         />
         <Toasts toasts={toasts} />
         {session && <NotificationReminder key={session.username} user={session.username} />}
-      </>
+        {gateLayer}
+      </TeamSettingsSyncContext.Provider>
     );
   }
 
   return (
-    <>
+    <TeamSettingsSyncContext.Provider value={teamSettingsSync}>
       <header className="topbar">
         <img src="/dyn-logo.png" alt="Dynamic EcoHome" />
         <span className="title">SOW Operational Tool</span>
@@ -1495,6 +2010,7 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
 
       <Toasts toasts={toasts} />
       {session && <NotificationReminder key={session.username} user={session.username} />}
-    </>
+      {gateLayer}
+    </TeamSettingsSyncContext.Provider>
   );
 }

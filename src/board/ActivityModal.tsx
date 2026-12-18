@@ -13,7 +13,7 @@ import { isSowBotAuthor } from '../lib/sowBotNotes';
 import SowBotAvatar from './SowBotAvatar';
 import type { BoardActivity, BoardProject } from './types';
 
-const ACTION_TEXT: Record<BoardActivity['action'], string> = {
+export const ACTION_TEXT: Record<BoardActivity['action'], string> = {
   create: 'created the project',
   update: 'changed',
   archive: 'archived the project',

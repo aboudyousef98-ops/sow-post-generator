@@ -30,13 +30,26 @@ import {
   ratingGateCopy,
   ruleGateCopy,
 } from '../lib/boardEdit';
-import { sectionForProject, sortByStatus, splitSections } from '../lib/boardViews';
+import { installDateOf, sectionForProject, sortByStatus, splitSections } from '../lib/boardViews';
+import { matchesSearch } from '../lib/boardSearch';
+import { liveFields } from '../lib/boardFields';
 import { canEditColumn, MANAGEABLE_COLUMNS } from '../lib/columnPerms';
+import {
+  clampWidths,
+  dropStalePrefs,
+  loadMobileBoardPrefs,
+  saveMobileBoardPrefs,
+  type MobileBoardPrefs,
+  type MobileSectionKey,
+} from '../lib/mobilePrefs';
+import { Bone, SkeletonStatus } from '../components/Skeleton';
+import MobileProjectDetail from './MobileProjectDetail';
+import MobileUpdatesThread from './MobileUpdatesThread';
+import MobileActivityLog from './MobileActivityLog';
 import { canEditField, isSvt } from '../lib/teamPerms';
 import type { Session, Team } from '../types';
 import { isoToUs, relativeTime } from '../lib/dates';
 import {
-  deleteUpdate,
   newUpdate,
   putUpdate,
   statusGate,
@@ -44,16 +57,11 @@ import {
   isMeaningfulReason,
   waitingPatch,
   updateCounts,
-  updatesFor,
 } from '../lib/updates';
-import { isSowBotAuthor } from '../lib/sowBotNotes';
-import SowBotAvatar from '../board/SowBotAvatar';
-import type { NoteGate, ProjectUpdate, UpdateKind } from '../board/types';
-import RichText from '../components/RichText';
+import type { BoardActivity, NoteGate, ProjectUpdate, UpdateKind } from '../board/types';
 import BottomSheet from './BottomSheet';
 import MobileAccountButton from './MobileAccount';
-import MentionTextarea from '../components/MentionTextarea';
-import { botRequestStates, mentionRoster, mentionsIn, withMentions } from '../lib/mentions';
+import { mentionRoster } from '../lib/mentions';
 
 interface Props {
   board: BoardState;
@@ -72,12 +80,24 @@ interface Props {
   toast: (text: string, action?: { label: string; fn: () => void }) => void;
   /** Open the linked draft in the mobile Drafts review. */
   onOpenDraft: (recordId: string) => void;
-  /** A tapped notification: open that project's thread (or its row sheet — the phone has no activity log). */
+  /** A tapped notification: open that project's thread, or its activity log. */
   openRequest?: { id: string; target: 'thread' | 'activity' } | null;
   onOpenHandled?: () => void;
+  /**
+   * The board has not arrived yet (2026-12-18, CLAUDE.md skeleton rule). The
+   * phone board reads the store synchronously today, so nothing sets this
+   * yet; when it is true the archived list and the detail sheet show their
+   * skeletons instead of an empty (misleading) answer. Default false.
+   */
+  loading?: boolean;
 }
 
-type SheetKind = 'status' | 'phase' | 'person' | 'rating' | 'date' | 'menu' | 'filterStatus' | 'filterCoord' | 'filterPhase' | 'updates';
+type SheetKind =
+  | 'status' | 'phase' | 'person' | 'rating' | 'date' | 'menu'
+  | 'filterStatus' | 'filterCoord' | 'filterPhase' | 'updates'
+  // Phase 1 (2026-12-18): the project detail sheet (1.3) and the activity
+  // log's entry point (1.5 — MobileActivityLog mounts on it).
+  | 'detail' | 'activity';
 interface Sheet {
   kind: SheetKind;
   id?: string;
@@ -99,11 +119,55 @@ const MIN_WIDTHS: Record<string, number> = {
   name: 110, coordinator: 90, status: 90, date: 90, phase: 90, rating: 110, post: 90,
 };
 
+/**
+ * The Archived card while the board is still arriving (CLAUDE.md skeleton
+ * rule) — the same row geometry as `.m-done-item`: name, coordinator, Restore.
+ */
+function ArchivedSkeleton() {
+  return (
+    <div className="m-done-list">
+      <SkeletonStatus message="Loading archived projects…">
+        {[0, 1, 2].map((i) => (
+          <div key={i} className="m-done-item m-skel-row">
+            <Bone style={{ inlineSize: i === 1 ? '40%' : '55%', blockSize: '0.9rem' }} />
+            <Bone style={{ inlineSize: '4.5rem', blockSize: '0.75rem' }} />
+            <Bone style={{ inlineSize: '4rem', blockSize: '1.6rem', borderRadius: '100px' }} />
+          </div>
+        ))}
+      </SkeletonStatus>
+    </div>
+  );
+}
+
 function initials(name: string): string {
   return name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
 }
 
-export default function MobileBoard({ board, setBoard, records, me, meUsername, isAdmin, team, authors, toast, onOpenDraft, openRequest, onOpenHandled }: Props) {
+/** The resize maximum (startResize) — also the clamp for remembered widths. */
+const MAX_WIDTH = 400;
+
+/**
+ * Every patch field the desktop guards with a column permission — the
+ * desktop's PATCH_COLUMN, mirrored in full on 2026-12-18 (the phone had only
+ * five of its ten, so e.g. a restricted Designed date was still writable
+ * here). Team-defined `f_…` columns are keyed by their own id.
+ * ⚠ Mirrors BoardTab.PATCH_COLUMN / columnPerms.MANAGEABLE_COLUMNS.
+ */
+const PATCH_COLUMN: [string, string][] = [
+  ['name', 'name'],
+  ['coordinator', 'coordinator'],
+  ['reviewer', 'reviewer'],
+  ['svtPartner', 'svtPartner'],
+  ['statusId', 'status'],
+  ['phaseId', 'phase'],
+  ['preDesignStatusId', 'predesignStatus'],
+  ['flagReasons', 'flagReasons'],
+  ['designedDate', 'designedDate'],
+  ['rating', 'rating'],
+];
+const COLUMN_OF = new Map(PATCH_COLUMN);
+
+export default function MobileBoard({ board, setBoard, records, me, meUsername, isAdmin, team, authors, toast, onOpenDraft, openRequest, onOpenHandled, loading = false }: Props) {
   // The same synthetic session the desktop board builds, for the same reason
   // (2026-12-08): lib/teamPerms speaks Session, and these three props ARE the
   // session as far as this screen is concerned.
@@ -112,25 +176,81 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
     [meUsername, me, isAdmin, team],
   );
   const svt = isSvt(meSession);
+
+  /**
+   * The remembered view (Phase 1 item 1.6, 2026-12-18): filters, open cards
+   * and column widths survive leaving the screen, a reload and a re-login —
+   * per person, per device (lib/mobilePrefs). Validated on the way in, so a
+   * remembered status / coordinator that no longer exists is dropped instead
+   * of leaving an invisible filter. The search box is deliberately not kept.
+   */
+  const rememberedFor = (username: string): MobileBoardPrefs =>
+    dropStalePrefs(loadMobileBoardPrefs(username), {
+      statusIds: labelsFor(board.labels, 'status').map((l) => l.id),
+      phaseIds: labelsFor(board.labels, 'phase').map((l) => l.id),
+      coordinators: [...authors, ...board.projects.map((p) => p.coordinator).filter(Boolean)],
+    });
+  const [initial] = useState(() => rememberedFor(meUsername));
+  const prefsOwner = useRef(meUsername);
   const [search, setSearch] = useState('');
-  const [mine, setMine] = useState(false);
-  const [statusFilter, setStatusFilter] = useState<string | null>(null);
-  const [phaseFilter, setPhaseFilter] = useState<string | null>(null);
-  const [coordFilter, setCoordFilter] = useState<string | null>(null);
-  const [doneOpen, setDoneOpen] = useState(false);
-  const [scopeOpen, setScopeOpen] = useState(false);
-  const [predesignOpen, setPredesignOpen] = useState(false);
-  // Installation Review opens expanded, as on the desktop (Aboud 2026-11-03:
-  // "live work waiting on someone, not a parking space").
-  const [reviewOpen, setReviewOpen] = useState(true);
+  const [mine, setMine] = useState(initial.mine);
+  const [statusFilter, setStatusFilter] = useState<string | null>(initial.statusId);
+  const [phaseFilter, setPhaseFilter] = useState<string | null>(initial.phaseId);
+  const [coordFilter, setCoordFilter] = useState<string | null>(initial.coordinator);
+  // Installation Review opens expanded by default, as on the desktop (Aboud
+  // 2026-11-03: "live work waiting on someone, not a parking space") — the
+  // default lives in lib/mobilePrefs.DEFAULT_OPEN now.
+  const [open, setOpen] = useState<Record<MobileSectionKey, boolean>>(initial.open);
+  const toggleOpen = (k: MobileSectionKey) => setOpen((o) => ({ ...o, [k]: !o[k] }));
   const [addName, setAddName] = useState('');
   const [sheet, setSheet] = useState<Sheet | null>(null);
-  const [colWidths, setColWidths] = useState<Record<string, number>>({ ...DEFAULT_WIDTHS });
+  const [colWidths, setColWidths] = useState<Record<string, number>>(() =>
+    clampWidths(initial.widths, DEFAULT_WIDTHS, MIN_WIDTHS, MAX_WIDTH),
+  );
   const [resizing, setResizing] = useState<string | null>(null);
+
+  // A different person on the same mounted screen: load THEIR view, and never
+  // write the previous person's view under the new name.
+  useEffect(() => {
+    if (prefsOwner.current === meUsername) return;
+    prefsOwner.current = meUsername;
+    const p = rememberedFor(meUsername);
+    setMine(p.mine);
+    setStatusFilter(p.statusId);
+    setPhaseFilter(p.phaseId);
+    setCoordFilter(p.coordinator);
+    setOpen(p.open);
+    setColWidths(clampWidths(p.widths, DEFAULT_WIDTHS, MIN_WIDTHS, MAX_WIDTH));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [meUsername]);
+
+  useEffect(() => {
+    // Not mid-drag: one write when the finger lifts, not one per pixel.
+    if (resizing || prefsOwner.current !== meUsername) return;
+    saveMobileBoardPrefs(meUsername, {
+      mine,
+      statusId: statusFilter,
+      coordinator: coordFilter,
+      phaseId: phaseFilter,
+      open,
+      widths: colWidths,
+    });
+  }, [meUsername, mine, statusFilter, coordFilter, phaseFilter, open, colWidths, resizing]);
+
+  // A label archived by a teammate while the filter was on: drop the filter
+  // rather than keep a list filtered by something no chip can show.
+  useEffect(() => {
+    const statusIds = labelsFor(board.labels, 'status').map((l) => l.id);
+    const phaseIds = labelsFor(board.labels, 'phase').map((l) => l.id);
+    if (statusFilter && statusIds.length && !statusIds.includes(statusFilter)) setStatusFilter(null);
+    if (phaseFilter && phaseIds.length && !phaseIds.includes(phaseFilter)) setPhaseFilter(null);
+  }, [board.labels, statusFilter, phaseFilter]);
 
   useEffect(() => {
     if (!openRequest) return;
-    setSheet({ kind: openRequest.target === 'thread' ? 'updates' : 'menu', id: openRequest.id });
+    // "activity" notifications open the activity log (Phase 1.5) — before,
+    // with no log on the phone, they fell back to the row menu.
+    setSheet({ kind: openRequest.target === 'thread' ? 'updates' : 'activity', id: openRequest.id });
     onOpenHandled?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openRequest]);
@@ -151,6 +271,8 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
     waiting?: boolean;
     /** A team rule's gate says which rule, in the rule list's own words. */
     why?: string;
+    /** A team column's own "Label: old → new" entry, carried through the gate. */
+    activity?: BoardActivity;
   } | null>(null);
   const [gateText, setGateText] = useState('');
   const [gateWaitingOn, setGateWaitingOn] = useState('');
@@ -159,7 +281,6 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
     setGateText('');
     setGateWaitingOn('');
   };
-  const [updDraft, setUpdDraft] = useState('');
   const addRef = useRef<HTMLInputElement>(null);
 
   const updateCountById = useMemo(() => updateCounts(board.updates), [board.updates]);
@@ -167,37 +288,53 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
   const statusLabels = labelsFor(board.labels, 'status');
   const phaseLabels = labelsFor(board.labels, 'phase');
 
-  /** The column-permissions guard holds on a phone too (2026-11-15). */
-  const PATCH_COLUMN: [string, string][] = [
-    ['name', 'name'],
-    ['coordinator', 'coordinator'],
-    ['statusId', 'status'],
-    ['phaseId', 'phase'],
-    ['rating', 'rating'],
-  ];
-  const refuseIfBlocked = (project: BoardProject, patch: ProjectPatch): boolean => {
-    for (const [field, col] of PATCH_COLUMN) {
-      if (field in patch && !canEditColumn(board.columnPerms, col, meUsername, isAdmin)) {
-        const label = MANAGEABLE_COLUMNS.find((c) => c.key === col)?.label ?? col;
-        toast(`View only — the ${label} column is restricted to specific editors. Ask an admin.`);
-        return true;
-      }
+  /**
+   * The live board for writes. A toast's Undo runs seconds later, and reading
+   * the render-time `board` there wrote the board AS IT WAS when the toast was
+   * raised — undoing every edit made in between (found 2026-12-18). Writes
+   * read this and advance it, so two writes in one tick also compose.
+   */
+  const boardRef = useRef(board);
+  boardRef.current = board;
+  const commit = (next: BoardState) => {
+    boardRef.current = next;
+    setBoard(next);
+  };
+
+  /**
+   * Why this person may not write `field` on this row, or null — the ONE
+   * answer both the write guard below and the detail sheet's up-front
+   * refusal read, so the two can never disagree (2026-12-18).
+   *
+   * Column permissions (2026-11-15) key on USERNAME; `f_…` team columns are
+   * their own key, as on the desktop cell. The TEAM gate (lib/teamPerms,
+   * 2026-12-08): nothing this screen edits is on the SVT whitelist, so an SVT
+   * session is refused everywhere here — the pre-design analysis has no
+   * phone editor yet (Phase 2), and the phone must not be the one surface
+   * where a guest team can move a SOW row. Archived rows are read-only until
+   * restored; restoring (and the archive/delete undo) is the exception.
+   */
+  const blockedReason = (project: BoardProject, field: string): string | null => {
+    if (project.archivedAt && field !== 'archivedAt' && field !== 'deletedAt') {
+      return 'Archived — restore it to edit.';
     }
-    /**
-     * The TEAM gate (lib/teamPerms), 2026-12-08 — read-only unless paired.
-     *
-     * This screen edits status, coordinator, phase, rating and the designed
-     * date, and not one of them is on the SVT whitelist, so for an SVT session
-     * every cell here refuses. That is the intended answer: the pre-design
-     * analysis (sub-status, flag reasons, the pairing) has no mobile editor
-     * yet, and the phone must not be the one surface where a guest team can
-     * move a SOW row. Honest refusal with a reason beats a silent write.
-     */
-    if (svt) {
-      const section = sectionForProject(board.labels, project);
-      for (const field of Object.keys(patch)) {
-        if (canEditField(meSession, project, section, field)) continue;
-        toast('View only — SVT edits the Pre-Design analysis on the desktop board.');
+    const col = field.startsWith('f_') ? field : COLUMN_OF.get(field);
+    if (col && !canEditColumn(boardRef.current.columnPerms, col, meUsername, isAdmin)) {
+      const label = field.startsWith('f_')
+        ? (liveFields(boardRef.current.fields).find((f) => f.id === field)?.label ?? field)
+        : (MANAGEABLE_COLUMNS.find((c) => c.key === col)?.label ?? col);
+      return `View only — the ${label} column is restricted to specific editors. Ask an admin.`;
+    }
+    if (svt && !canEditField(meSession, project, sectionForProject(boardRef.current.labels, project), field)) {
+      return 'View only — SVT edits the Pre-Design analysis on the desktop board.';
+    }
+    return null;
+  };
+  const refuseIfBlocked = (project: BoardProject, patch: ProjectPatch): boolean => {
+    for (const field of Object.keys(patch)) {
+      const why = blockedReason(project, field);
+      if (why) {
+        toast(why);
         return true;
       }
     }
@@ -208,13 +345,23 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
   // Entering Pre-Design seeds the sub-status default and leaving a waiting
   // status clears the wait, inside lib/boardEdit. `rules: []`: a plain write
   // never fires automations — applyWithAutomations below does that.
-  const applyPatch = (project: BoardProject, rawPatch: ProjectPatch, withUpdate?: ProjectUpdate) => {
-    if (refuseIfBlocked(project, rawPatch)) return;
-    setBoard(
-      applyProjectEdit(board, project, rawPatch, me, {
+  // `activity` replaces the computed entry (archive / restore / a team
+  // column's labelled entry), exactly as the desktop's `extraActivity`.
+  const applyPatch = (
+    project: BoardProject,
+    rawPatch: ProjectPatch,
+    opts: { withUpdate?: ProjectUpdate; activity?: BoardActivity } = {},
+  ) => {
+    // The LIVE row, never a sheet's or toast's snapshot — spreading a stale
+    // copy would revert whatever a teammate changed since (BoardTab's rule).
+    const live = boardRef.current.projects.find((p) => p.id === project.id) ?? project;
+    if (refuseIfBlocked(live, rawPatch)) return;
+    commit(
+      applyProjectEdit(boardRef.current, live, rawPatch, me, {
         rules: [],
-        withUpdate,
-        alsoLog: withUpdate ? activityEntry(project.id, me, 'update-post') : undefined,
+        withUpdate: opts.withUpdate,
+        activity: opts.activity,
+        alsoLog: opts.withUpdate ? activityEntry(project.id, me, 'update-post') : undefined,
       }).board,
     );
   };
@@ -231,19 +378,23 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
    * (A CONFIRMED GATE goes through applyPatch with the follow-ups merged, so
    * there they ARE checked — again exactly as the desktop's resolveGate.)
    */
-  const applyWithAutomations = (project: BoardProject, patch: ProjectPatch) => {
-    if (refuseIfBlocked(project, patch)) return;
-    setBoard(applyProjectEdit(board, project, patch, me).board);
+  const applyWithAutomations = (project: BoardProject, patch: ProjectPatch, activity?: BoardActivity) => {
+    const live = boardRef.current.projects.find((p) => p.id === project.id) ?? project;
+    if (refuseIfBlocked(live, patch)) return;
+    commit(applyProjectEdit(boardRef.current, live, patch, me, activity ? { activity } : {}).board);
   };
 
   /** Upsert one update on its own, logged — mirrors BoardTab.putUpdateOnBoard. */
   const putUpdateHere = (u: ProjectUpdate) => {
-    const existed = (board.updates ?? []).some((x) => x.id === u.id);
+    // boardRef, like BoardTab.putUpdateOnBoard: a second write in the same
+    // tick (post then edit) must build on the first, not on the render's board.
+    const cur = boardRef.current;
+    const existed = (cur.updates ?? []).some((x) => x.id === u.id);
     const action = u.deleted ? 'update-delete' : existed ? 'update-edit' : 'update-post';
-    setBoard({
-      ...board,
-      updates: putUpdate(board.updates, u),
-      activity: [activityEntry(u.projectId, me, action), ...board.activity],
+    commit({
+      ...cur,
+      updates: putUpdate(cur.updates, u),
+      activity: [activityEntry(u.projectId, me, action), ...cur.activity],
     });
   };
 
@@ -257,16 +408,16 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
    * The column / SVT guard runs FIRST, on the user's own patch: someone who
    * may not make the change should not be asked to write a reason for it.
    */
-  const guardedPatch = (project: BoardProject, patch: ProjectPatch) => {
+  const guardedPatch = (project: BoardProject, patch: ProjectPatch, activity?: BoardActivity) => {
     if (refuseIfBlocked(project, patch)) return;
-    const g = editGate(board, project, patch, me);
+    const g = editGate(boardRef.current, project, patch, me);
     if (!g) {
-      applyWithAutomations(project, patch);
+      applyWithAutomations(project, patch, activity);
       return;
     }
     switch (g.type) {
       case 'rating':
-        setGate({ project, patch, kind: 'rating', rating: g.stars, rules: g.rules, copy: ratingGateCopy(g.stars) });
+        setGate({ project, patch, kind: 'rating', rating: g.stars, rules: g.rules, copy: ratingGateCopy(g.stars), activity });
         return;
       case 'requests':
         // The Slack-requests hard gate holds on a phone too (2026-11-15), but
@@ -277,7 +428,7 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
       case 'status-note':
         // Reads the same label flag the desktop board reads, so a status the
         // team gates is gated on a phone too — "Pending Update" included.
-        setGate({ project, patch, kind: g.kind, rules: g.rules, waiting: true, copy: statusGate(g.label) });
+        setGate({ project, patch, kind: g.kind, rules: g.rules, waiting: true, copy: statusGate(g.label), activity });
         return;
       case 'rule':
         setGate({
@@ -287,23 +438,44 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
           rules: g.rules,
           copy: ruleGateCopy(g.rule, board.labels),
           why: describeRule(g.rule, board.labels),
+          activity,
         });
         return;
     }
   };
 
-  const needle = search.trim().toLowerCase();
-  const visible = useMemo(
+  /** The desktop's restore, step for step: its own 'restore' entry, `rules: []` (applyPatch). */
+  const restore = (project: BoardProject) => {
+    applyPatch(project, { archivedAt: undefined }, { activity: activityEntry(project.id, me, 'restore') });
+    toast(`Restored — ${project.name}.`);
+  };
+
+  // The rows the filters allow — shared by the live sections and the
+  // Archived card, so "My projects" or a status filter narrows both alike.
+  // Search is the desktop's own predicate since 2026-12-18 (lib/boardSearch:
+  // name AND coordinator, punctuation-folded, every term required) — the
+  // phone matched the name only, so "yarob" found nothing here (audit §3.2).
+  const filtered = useMemo(
     () =>
-      liveProjects(board.projects)
-        .filter((p) => !needle || p.name.toLowerCase().includes(needle))
+      board.projects
+        .filter((p) => !p.deletedAt)
+        .filter((p) => matchesSearch(p, search))
         .filter((p) => !mine || p.coordinator === me)
         .filter((p) => !coordFilter || p.coordinator === coordFilter)
         .filter((p) => !statusFilter || p.statusId === statusFilter)
         .filter((p) => !phaseFilter || p.phaseId === phaseFilter)
         .sort((a, b) => b.position - a.position),
-    [board.projects, needle, mine, me, coordFilter, statusFilter, phaseFilter],
+    [board.projects, search, mine, me, coordFilter, statusFilter, phaseFilter],
   );
+  const visible = useMemo(() => liveProjects(filtered), [filtered]);
+  /**
+   * Archived rows (Phase 1 item 1.6). The web's "Show archived" widens the
+   * table; a phone has no room for that, so they get their own collapsed
+   * card at the bottom — read-only, with Restore — and never appear in the
+   * live sections.
+   */
+  const archivedRows = useMemo(() => filtered.filter((p) => p.archivedAt), [filtered]);
+  const filtersOn = mine || !!statusFilter || !!coordFilter || !!phaseFilter;
   // Same sections as the desktop board, same rules (lib/boardViews), every
   // one of them listed: Pre-Design joined 2026-11-15 and Installation Review
   // 2026-12-18 — before that a row moved to review vanished from the phone.
@@ -332,7 +504,7 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
     const startW = colWidths[key];
     const min = MIN_WIDTHS[key];
     const onMove = (ev: PointerEvent) =>
-      setColWidths((w) => ({ ...w, [key]: Math.max(min, Math.min(400, startW + ev.clientX - startX)) }));
+      setColWidths((w) => ({ ...w, [key]: Math.max(min, Math.min(MAX_WIDTH, startW + ev.clientX - startX)) }));
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
@@ -359,7 +531,7 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
     }
     // "When a project is added to the board" rules fire here too (2026-12-18)
     // — lib/boardEdit, the same function the desktop's add row calls.
-    setBoard(createProjectOnBoard(board, name, me).board);
+    commit(createProjectOnBoard(boardRef.current, name, me).board);
     setAddName('');
     toast(`Added ${name}.`);
   };
@@ -409,7 +581,8 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
         <input
           type="search"
           className="m-search"
-          placeholder="Search projects…"
+          placeholder="Search projects or coordinators…"
+          aria-label="Search projects"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
@@ -426,6 +599,21 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
           <button className={`m-chip ${phaseFilter ? 'on' : ''}`} onClick={() => setSheet({ kind: 'filterPhase' })}>
             {phaseFilter ? labelById(board.labels, phaseFilter)?.name : 'Design/Schedule'} ▾
           </button>
+          {/* Filters are remembered now (2026-12-18), so someone coming back
+              to a narrowed list gets a one-tap way out next to the lit chips. */}
+          {filtersOn && (
+            <button
+              className="m-chip muted"
+              onClick={() => {
+                setMine(false);
+                setStatusFilter(null);
+                setCoordFilter(null);
+                setPhaseFilter(null);
+              }}
+            >
+              Clear filters
+            </button>
+          )}
           <button
             className="m-chip muted"
             onClick={() => {
@@ -540,18 +728,25 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
             2026-10-19 / 2026-11-15; review added 2026-12-18). */}
         <div className="m-done-wrap">
           <div className="m-card m-predesign">
-            <button className="m-done-toggle" onClick={() => setPredesignOpen(!predesignOpen)}>
-              <span className={`m-caret ${predesignOpen ? 'open' : ''}`}>▸</span>
+            <button className="m-done-toggle" onClick={() => toggleOpen('predesign')}>
+              <span className={`m-caret ${open.predesign ? 'open' : ''}`}>▸</span>
               Pre-Design
               <span className="m-done-count">{preDesign.length}</span>
             </button>
-            {predesignOpen && (
+            {open.predesign && (
               <div className="m-done-list">
                 {preDesign.map((c) => {
                   const partner = (c.svtPartner ?? '').trim();
                   return (
                     <div key={c.id} className="m-done-item">
-                      <span className="m-done-name">{c.name}</span>
+                      {/* Opens the detail sheet (phone-parity 1.3, 2026-12-18) so
+                          Reviewer / Install date / team columns / source are
+                          readable for Pre-Design rows too. Its per-field guard
+                          is blockedReason — the web's column rules, plus the
+                          SVT refusal; no inline cell editing on this card. */}
+                      <button type="button" className="m-done-name m-done-open" onClick={() => setSheet({ kind: 'detail', id: c.id })}>
+                        {c.name}
+                      </button>
                       {/* BOTH names on a pre-design card (Aboud 2026-12-07):
                           a pre-design project has two owners, and a card that
                           showed only the coordinator was the half of the pair
@@ -577,16 +772,18 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
               The pill is the status, as there: the review label is the
               team's own and may be renamed. */}
           <div className="m-card m-review">
-            <button className="m-done-toggle" onClick={() => setReviewOpen(!reviewOpen)}>
-              <span className={`m-caret ${reviewOpen ? 'open' : ''}`}>▸</span>
+            <button className="m-done-toggle" onClick={() => toggleOpen('review')}>
+              <span className={`m-caret ${open.review ? 'open' : ''}`}>▸</span>
               Installation Review
               <span className="m-done-count">{installReview.length}</span>
             </button>
-            {reviewOpen && (
+            {open.review && (
               <div className="m-done-list">
                 {installReview.map((c) => (
                   <div key={c.id} className="m-done-item">
-                    <span className="m-done-name">{c.name}</span>
+                    <button type="button" className="m-done-name m-done-open" onClick={() => setSheet({ kind: 'detail', id: c.id })}>
+                      {c.name}
+                    </button>
                     <span className="m-done-coord">{c.coordinator}</span>
                     <span className="m-done-pill">{labelById(board.labels, c.statusId)?.name ?? '—'}</span>
                   </div>
@@ -595,16 +792,18 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
             )}
           </div>
           <div className="m-card m-scope">
-            <button className="m-done-toggle" onClick={() => setScopeOpen(!scopeOpen)}>
-              <span className={`m-caret ${scopeOpen ? 'open' : ''}`}>▸</span>
+            <button className="m-done-toggle" onClick={() => toggleOpen('scope')}>
+              <span className={`m-caret ${open.scope ? 'open' : ''}`}>▸</span>
               Out of SOW scope
               <span className="m-done-count">{outOfScope.length}</span>
             </button>
-            {scopeOpen && (
+            {open.scope && (
               <div className="m-done-list">
                 {outOfScope.map((c) => (
                   <div key={c.id} className="m-done-item">
-                    <span className="m-done-name">{c.name}</span>
+                    <button type="button" className="m-done-name m-done-open" onClick={() => setSheet({ kind: 'detail', id: c.id })}>
+                      {c.name}
+                    </button>
                     <span className="m-done-coord">{c.coordinator}</span>
                     <span className="m-done-pill">{labelById(board.labels, c.statusId)?.name ?? '—'}</span>
                   </div>
@@ -613,22 +812,62 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
             )}
           </div>
           <div className="m-card">
-            <button className="m-done-toggle" onClick={() => setDoneOpen(!doneOpen)}>
-              <span className={`m-caret ${doneOpen ? 'open' : ''}`}>▸</span>
+            <button className="m-done-toggle" onClick={() => toggleOpen('done')}>
+              <span className={`m-caret ${open.done ? 'open' : ''}`}>▸</span>
               Completed projects
               <span className="m-done-count">{completed.length}</span>
             </button>
-            {doneOpen && (
+            {open.done && (
               <div className="m-done-list">
                 {completed.map((c) => (
                   <div key={c.id} className="m-done-item">
-                    <span className="m-done-name">{c.name}</span>
+                    <button type="button" className="m-done-name m-done-open" onClick={() => setSheet({ kind: 'detail', id: c.id })}>
+                      {c.name}
+                    </button>
                     <span className="m-done-coord">{c.coordinator}</span>
                     <span className="m-done-pill">Done</span>
                   </div>
                 ))}
               </div>
             )}
+          </div>
+          {/* Archived (Phase 1 item 1.6, 2026-12-18) — the web's "Show
+              archived", as the last card. Read-only rows; Restore is the
+              desktop's restore (same 'restore' entry, no rules) and, as
+              there, is not offered to an SVT session. Tapping a name opens
+              the detail sheet, read-only, with Restore at its top. */}
+          <div className="m-card m-archived">
+            <button className="m-done-toggle" onClick={() => toggleOpen('archived')}>
+              <span className={`m-caret ${open.archived ? 'open' : ''}`}>▸</span>
+              Archived
+              <span className="m-done-count">{loading ? '…' : archivedRows.length}</span>
+            </button>
+            {open.archived &&
+              (loading ? (
+                <ArchivedSkeleton />
+              ) : (
+                <div className="m-done-list">
+                  {archivedRows.length === 0 && <p className="m-sheet-hint m-archived-empty">No archived projects.</p>}
+                  {archivedRows.map((c) => (
+                    <div key={c.id} className="m-done-item">
+                      <button type="button" className="m-done-name m-done-open" onClick={() => setSheet({ kind: 'detail', id: c.id })}>
+                        {c.name}
+                      </button>
+                      <span className="m-done-coord">{c.coordinator}</span>
+                      {!blockedReason(c, 'archivedAt') && (
+                        <button
+                          type="button"
+                          className="m-archived-restore"
+                          aria-label={`Restore ${c.name}`}
+                          onClick={() => restore(c)}
+                        >
+                          Restore
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ))}
           </div>
         </div>
       </div>
@@ -774,69 +1013,20 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
 
       {sheet?.kind === 'updates' && target && (
         <BottomSheet title="Updates" sub={target.name} onClose={close}>
-          <div className="m-upd-composer">
-            <MentionTextarea
-              value={updDraft}
-              aria-label="New update"
-              rows={3}
-              placeholder="Post an update for the team…  (@ to mention)"
-              onValue={setUpdDraft}
-            />
-            <button
-              className="m-sheet-primary"
-              disabled={!updDraft.trim()}
-              onClick={() => {
-                putUpdateHere(withMentions(newUpdate(target.id, updDraft, me), mentionsIn(updDraft, mentionRoster())));
-                setUpdDraft('');
-                toast('Update posted.');
-              }}
-            >
-              Post update
-            </button>
-          </div>
-          <div className="m-upd-thread">
-            {updatesFor(board.updates, target.id).length === 0 && (
-              <p className="m-sheet-hint">No updates yet.</p>
-            )}
-            {updatesFor(board.updates, target.id).map((u) => (
-              <div key={u.id} className="m-upd-item">
-                <div className="m-upd-head">
-                  {/* Mobile never had an initials bubble here, so the bot's
-                      face is ADDED rather than swapped in — the one surface
-                      where a human author still shows name-only. */}
-                  {isSowBotAuthor(u.by) && <SowBotAvatar className="m-sb-avatar" />}
-                  <strong>{u.by}</strong>
-                  <span className="m-upd-when">{relativeTime(u.at)}</span>
-                  {u.kind !== 'note' && (
-                    <span className={`upd-badge upd-badge-${u.kind}`}>
-                      {u.kind === 'rating'
-                        ? `Rating${u.rating ? ` · ${u.rating}★` : ''}`
-                        : u.kind === 'pending-info'
-                          ? 'Missing info'
-                          : 'Status reason'}
-                    </span>
-                  )}
-                </div>
-                <RichText text={u.text} mentions={u.mentions?.map((m) => m.label)} />
-                {botRequestStates(u, board.activity).map(({ bot, state }) => (
-                  <p key={bot.handle} className={`mention-chip${state === 'answered' ? ' answered' : ''}`}>
-                    {state === 'answered' ? `Answered · see ${bot.name} note` : `Waiting for ${bot.name}`}
-                  </p>
-                ))}
-                {(u.by === me || isAdmin) && (
-                  <button
-                    className="m-upd-del"
-                    onClick={() => {
-                      putUpdateHere(deleteUpdate(u, me));
-                      toast('Update deleted.');
-                    }}
-                  >
-                    Delete
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
+          {/* Edit / reply / delete / formatting live in MobileUpdatesThread
+              (phone-parity 1.4, 2026-12-18). NOT readOnly for archived rows:
+              the web's thread does not block them either. All writes come
+              back through putUpdateHere, which logs update-post / -edit /
+              -delete exactly as BoardTab.putUpdateOnBoard does. */}
+          <MobileUpdatesThread
+            project={target}
+            board={board}
+            onPutUpdate={putUpdateHere}
+            me={me}
+            isAdmin={isAdmin}
+            mentionRoster={mentionRoster()}
+            toast={toast}
+          />
         </BottomSheet>
       )}
 
@@ -904,7 +1094,7 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
                   me,
                   gate.waiting ? waitingPatch(gateWaitingOn) : undefined,
                 );
-                applyPatch(gate.project, patch, u);
+                applyPatch(gate.project, patch, { withUpdate: u, activity: gate.activity });
                 closeGate();
                 toast('Update posted.');
               }}
@@ -912,6 +1102,34 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
               {gate.copy.confirmLabel}
             </button>
           </div>
+        </BottomSheet>
+      )}
+
+      {sheet?.kind === 'detail' && (target || loading) && (
+        <MobileProjectDetail
+          project={target}
+          loading={loading}
+          board={board}
+          installDate={target ? installDateOf(linkedPosts(records, target.id)) : null}
+          authors={authors}
+          me={me}
+          meUsername={meUsername}
+          isAdmin={isAdmin}
+          blockedReason={(field) => (target ? blockedReason(target, field) : 'Loading…')}
+          // Every write through guardedPatch: lib/boardEdit's gates, then its
+          // automation path — the desktop's order, the desktop's rules.
+          onEdit={(patch, activity) => target && guardedPatch(target, patch, activity)}
+          onRefuse={(why) => toast(why)}
+          onOpenSheet={(kind) => target && setSheet({ kind, id: target.id })}
+          onOpenActivity={() => target && setSheet({ kind: 'activity', id: target.id })}
+          onRestore={target?.archivedAt && !blockedReason(target, 'archivedAt') ? () => restore(target) : undefined}
+          onClose={close}
+        />
+      )}
+
+      {sheet?.kind === 'activity' && target && (
+        <BottomSheet title="Activity" sub={target.name} onClose={close}>
+          <MobileActivityLog project={target} board={board} />
         </BottomSheet>
       )}
 
@@ -929,6 +1147,11 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
               }}
             >
               Open draft
+            </button>
+            {/* Reviewer, Install date, the team's own columns, Requested by
+                and Source (Phase 1 item 1.3, 2026-12-18). */}
+            <button className="m-sheet-item" onClick={() => setSheet({ kind: 'detail', id: target.id })}>
+              Project details
             </button>
             <button
               className="m-sheet-item"
@@ -948,15 +1171,8 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
             >
               Updates ({updateCountById.get(target.id) ?? 0})
             </button>
-            <button
-              className="m-sheet-item"
-              onClick={() => {
-                close();
-                const act = board.activity.find((a) => a.projectId === target.id);
-                toast(act ? `Latest: ${act.actor} · ${act.action} · ${relativeTime(act.at)}` : 'No activity yet.');
-              }}
-            >
-              View activity
+            <button className="m-sheet-item" onClick={() => setSheet({ kind: 'activity', id: target.id })}>
+              Activity log
             </button>
             {/* Hidden, not refused, for an SVT session — the same two items
                 the desktop row menu hides (`canDeleteProject`, and
@@ -966,10 +1182,14 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
               className="m-sheet-item"
               onClick={() => {
                 close();
-                applyPatch(target, { archivedAt: new Date().toISOString() });
+                // Logged as 'archive' / 'restore', as the desktop logs them —
+                // activityForPatch skips archivedAt, so before 2026-12-18 a
+                // phone archive left no trace in the activity log at all.
+                applyPatch(target, { archivedAt: new Date().toISOString() }, { activity: activityEntry(target.id, me, 'archive') });
                 toast(`Archived — ${target.name}.`, {
                   label: 'Undo',
-                  fn: () => applyPatch({ ...target, archivedAt: new Date().toISOString() }, { archivedAt: undefined }),
+                  fn: () =>
+                    applyPatch(target, { archivedAt: undefined }, { activity: activityEntry(target.id, me, 'restore') }),
                 });
               }}
             >
@@ -990,10 +1210,11 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
                   toast('Deleting is admin-only; archive is usually enough.');
                   return;
                 }
-                applyPatch(target, { deletedAt: new Date().toISOString() });
+                applyPatch(target, { deletedAt: new Date().toISOString() }, { activity: activityEntry(target.id, me, 'delete') });
                 toast(`Deleted permanently — ${target.name}.`, {
                   label: 'Undo',
-                  fn: () => applyPatch({ ...target, deletedAt: new Date().toISOString() }, { deletedAt: undefined }),
+                  // applyPatch reads the LIVE row, so no snapshot is spread.
+                  fn: () => applyPatch(target, { deletedAt: undefined }),
                 });
               }}
             >

@@ -4,8 +4,17 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { askPermission, permission, type Permission } from '../lib/desktopNotify';
-import { loadSnooze, reminderDue, reminderKind, saveSnooze } from '../lib/notifyReminder';
-import { enablePush, fetchPushConfig, pushDevice, pushSupported } from '../lib/webPush';
+import {
+  blockedHelp,
+  detectReminderPlatform,
+  iosDeviceName,
+  loadSnooze,
+  noAnswerHelp,
+  reminderDue,
+  reminderKind,
+  saveSnooze,
+} from '../lib/notifyReminder';
+import { enablePush, fetchPushConfig, needsHomeScreen, pushDevice, pushSupported } from '../lib/webPush';
 
 type Outcome = 'done' | 'partial' | 'error' | 'noanswer' | null;
 
@@ -29,7 +38,9 @@ export default function NotificationReminder({ user }: { user: string }) {
   const due = reminderDue(snoozedAt, Date.now());
   // A blocked browser needs no key, and neither does a device that is fully on.
   const needsKey = perm === 'default' || (perm === 'granted' && !pushOn);
-  const wanted = due && needsKey;
+  // iPhone/iPad in a Safari tab: no Notification API yet, so 'unsupported' is really "not installed".
+  const homeScreen = perm === 'unsupported' && needsHomeScreen();
+  const wanted = due && (needsKey || homeScreen);
 
   useEffect(() => {
     setPerm(permission());
@@ -46,7 +57,8 @@ export default function NotificationReminder({ user }: { user: string }) {
   // when the card cannot show, so a quiet page makes no extra request.
   useEffect(() => {
     if (!wanted) return;
-    if (!pushSupported()) {
+    // The install card still needs to know the server has push, even though this tab cannot subscribe.
+    if (!pushSupported() && !homeScreen) {
       setPublicKey(null);
       return;
     }
@@ -57,7 +69,7 @@ export default function NotificationReminder({ user }: { user: string }) {
     return () => {
       live = false;
     };
-  }, [user, wanted]);
+  }, [user, wanted, homeScreen]);
 
   // Fixed elsewhere, or answered in another tab: re-read when the window is back.
   useEffect(() => {
@@ -77,7 +89,7 @@ export default function NotificationReminder({ user }: { user: string }) {
     return () => clearTimeout(t);
   }, [outcome]);
 
-  if (closed || perm === 'unsupported' || (needsKey && publicKey === undefined)) return null;
+  if (closed || (perm === 'unsupported' && !homeScreen) || ((needsKey || homeScreen) && publicKey === undefined)) return null;
 
   const snooze = () => {
     const now = Date.now();
@@ -111,7 +123,7 @@ export default function NotificationReminder({ user }: { user: string }) {
   }
 
   if (!due) return null;
-  const kind = reminderKind({ permission: perm, pushAvailable: !!publicKey, pushOn });
+  const kind = reminderKind({ permission: perm, pushAvailable: !!publicKey, pushOn, needsHomeScreen: homeScreen });
   if (!kind) return null;
 
   const yes = () => {
@@ -148,15 +160,27 @@ export default function NotificationReminder({ user }: { user: string }) {
     })();
   };
 
+  const platform = detectReminderPlatform();
+
   return (
     <aside className="notif-remind" role="region" aria-label="Notification reminder">
-      {kind === 'blocked' ? (
+      {kind === 'install' ? (
+        <>
+          <strong>Get notifications on this {iosDeviceName(navigator.userAgent)}?</strong>
+          <p>
+            Add this site to your Home Screen (Share → Add to Home Screen), open it from there, then turn notifications
+            on.
+          </p>
+          <div className="notif-remind-actions">
+            <button type="button" className="btn small" onClick={snooze}>
+              Got it
+            </button>
+          </div>
+        </>
+      ) : kind === 'blocked' ? (
         <>
           <strong>Notifications are blocked</strong>
-          <p>
-            Your browser is blocking notifications for this site. To allow them: click the icon to the left of the address
-            bar (lock or sliders) → Site settings → Notifications → Allow, then reload this page.
-          </p>
+          <p>{blockedHelp(platform)}</p>
           <div className="notif-remind-actions">
             <button type="button" className="btn small secondary" onClick={snooze}>
               Got it
@@ -172,12 +196,7 @@ export default function NotificationReminder({ user }: { user: string }) {
               : 'Pop-ups already work while this tab is open. Turn on push to get them with the tool closed too.'}
           </p>
           {outcome === 'error' && <p role="alert">That did not work — try again.</p>}
-          {outcome === 'noanswer' && (
-            <p role="alert">
-              The browser did not turn them on. Click Yes again and choose Allow — or use the icon to the left of the
-              address bar → Site settings → Notifications.
-            </p>
-          )}
+          {outcome === 'noanswer' && <p role="alert">{noAnswerHelp(platform)}</p>}
           <div className="notif-remind-actions">
             <button type="button" className="btn small" disabled={busy} onClick={yes}>
               Yes, turn on
