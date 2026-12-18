@@ -9,7 +9,7 @@
 //
 // Read-only by design — the editor is desktop-only.
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { isoToUs, weekdayName } from '../lib/dates';
 import {
   dutyFor,
@@ -28,10 +28,19 @@ interface Props {
   overrides: RotationOverride[];
   /** Injected by tests; callers pass today. */
   today: string;
+  /** Each increase opens the sheet (the "Open Rotation" toast action). */
+  openSignal?: number;
 }
 
-export default function MobileRotationStrip({ rotation, overrides, today }: Props) {
+export default function MobileRotationStrip({ rotation, overrides, today, openSignal = 0 }: Props) {
   const [open, setOpen] = useState(false);
+  // A counter, not a boolean: tapping the toast twice must reopen the sheet
+  // after the user closed it. Mounting with a stale signal also opens it,
+  // which is wanted — the request may land while another screen is showing
+  // and the strip only mounts on Board.
+  useEffect(() => {
+    if (openSignal > 0) setOpen(true);
+  }, [openSignal]);
 
   // Nothing set up yet: show nothing at all rather than a row explaining its
   // own absence. The board is the scarcest screen in the app.

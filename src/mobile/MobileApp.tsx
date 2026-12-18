@@ -3,7 +3,7 @@
 // under 480px — same state, same sync, different skin. Compose stays
 // desktop-only by design; the phone reviews, edits the board, logs hours.
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { BoardState } from '../board/types';
 import NotificationBell from '../components/NotificationBell';
 import type { ExtraWorkState } from '../extrawork/types';
@@ -13,6 +13,8 @@ import { boardsOfKind, replaceKind } from '../lib/ahj';
 import { todayIso } from '../lib/dates';
 import { liveOverrides } from '../lib/rotation';
 import { canSeeExtraWork } from '../lib/teamPerms';
+import { syncIndicatorView, type SyncIndicator } from '../lib/syncIndicator';
+import { MobileAccountContext } from './MobileAccount';
 import MobileAhj from './MobileAhj';
 import MobileBoard from './MobileBoard';
 import MobileDrafts from './MobileDrafts';
@@ -35,12 +37,18 @@ interface Props {
   setAhjs: (a: Ahj[]) => void;
   extraWork: ExtraWorkState;
   setExtraWork: (s: ExtraWorkState) => void;
-  /** Everyone with an account — NOT settings.authors. See extraWorkRoster(). */
-  ewRoster: string[];
+  /** Everyone with an account — NOT settings.authors. See accountRoster in
+   * App.tsx. Feeds the Hours roster AND the Board's coordinator picker, filter
+   * and "Waiting on" suggestions. */
+  roster: string[];
   markPostedById: (id: string) => void;
   duplicateDraft: (id: string) => void;
   deleteRecord: (id: string) => void;
-  syncOk: boolean;
+  /** Combined sync + offline-copy state (lib/syncIndicator.ts). */
+  sync: SyncIndicator;
+  cacheOk: boolean;
+  /** Bumped by App when a toast action asks to open the rotation sheet. */
+  openRotationSignal?: number;
   toast: (text: string, action?: { label: string; fn: () => void }) => void;
 }
 
@@ -53,6 +61,19 @@ export default function MobileApp(props: Props) {
   const [screen, setScreen] = useState<MobileScreen>('board');
   const [draftOpenId, setDraftOpenId] = useState<string | null>(null);
   const [boardOpen, setBoardOpen] = useState<{ id: string; target: 'thread' | 'activity' } | null>(null);
+
+  // "Open Rotation" on the duty toast (2026-12-18): the phone has no Rotation
+  // tab, so the request lands on the Board, whose strip owns the sheet.
+  // Only requests made AFTER this shell mounted count: App keeps the counter
+  // across a resize, and a stale one must not pop the sheet open on re-entry.
+  const rotationBase = useRef(props.openRotationSignal ?? 0);
+  const rotationSignal = (props.openRotationSignal ?? 0) - rotationBase.current;
+  useEffect(() => {
+    if (rotationSignal > 0) setScreen('board');
+  }, [rotationSignal]);
+
+  const view = syncIndicatorView(props.sync, props.cacheOk);
+  const loud = view.tone === 'warn' || view.tone === 'danger';
 
   const openDraftFromBoard = (recordId: string) => {
     setDraftOpenId(recordId);
@@ -68,7 +89,16 @@ export default function MobileApp(props: Props) {
   ];
 
   return (
+    <MobileAccountContext.Provider value={{ session, view, onLogout: props.onLogout }}>
     <div className="m-app">
+      {/* Sub-pages (back-button headers) have no room for the account button,
+          so any saving problem is a strip above every screen instead. */}
+      {loud && (
+        <div className={`m-sync-banner ${view.tone}`} role="status">
+          {view.label}
+          {view.tone === 'danger' ? ' — your changes are only on this device' : ' — this device\u2019s storage is full'}
+        </div>
+      )}
       {/* Who is on the SVT_SOW_Collab channel — one line above the board, the
           screen everyone lands on. Not a tabbar button: see the component. */}
       {screen === 'board' && (
@@ -76,6 +106,7 @@ export default function MobileApp(props: Props) {
           rotation={props.board.rotation}
           overrides={liveOverrides(props.board.rotationOverrides)}
           today={todayIso()}
+          openSignal={rotationSignal}
         />
       )}
       {screen === 'board' && (
@@ -87,7 +118,7 @@ export default function MobileApp(props: Props) {
           meUsername={session.username}
           isAdmin={isAdmin}
           team={session.team}
-          authors={props.settings.authors}
+          authors={props.roster}
           toast={props.toast}
           onOpenDraft={openDraftFromBoard}
           openRequest={boardOpen}
@@ -129,7 +160,7 @@ export default function MobileApp(props: Props) {
           me={session.displayName}
           myUsername={session.username}
           isAdmin={isAdmin}
-          roster={props.ewRoster}
+          roster={props.roster}
           toast={props.toast}
         />
       )}
@@ -144,7 +175,7 @@ export default function MobileApp(props: Props) {
           ahjs={props.ahjs}
           setAhjs={props.setAhjs}
           board={props.board}
-          syncOk={props.syncOk}
+          sync={view}
           toast={props.toast}
         />
       )}
@@ -170,5 +201,6 @@ export default function MobileApp(props: Props) {
         />
       </nav>
     </div>
+    </MobileAccountContext.Provider>
   );
 }

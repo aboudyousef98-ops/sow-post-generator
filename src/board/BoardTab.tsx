@@ -115,7 +115,6 @@ import { downloadBoardCsv, downloadBoardXlsx } from '../lib/boardExport';
 import {
   isPendingInfoLabel,
   labelRequiresNote,
-  needsRatingReason,
   newUpdate,
   putUpdate,
   statusGate,
@@ -137,13 +136,15 @@ import type {
   ProjectUpdate,
   UpdateKind,
 } from './types';
+import { matchingRules } from '../lib/automations';
 import {
-  autoUpdates,
-  describeRule,
-  followUpPatch,
-  gatingRules,
-  matchingRules,
-} from '../lib/automations';
+  applyProjectEdit,
+  createProjectOnBoard,
+  editGate,
+  gatedEditPatch,
+  ratingGateCopy,
+  ruleGateCopy,
+} from '../lib/boardEdit';
 import ActivityModal from './ActivityModal';
 import AddColumnPanel from './AddColumnPanel';
 import AutomationsModal from './AutomationsModal';
@@ -154,7 +155,7 @@ import RequireNoteModal, { type NoteGate } from './RequireNoteModal';
 import { PasteFromSlackModal, RequestsGateModal } from './RequestsModal';
 import PermissionsModal, { type TeamMember } from './PermissionsModal';
 import { canEditColumn, HIDEABLE_COLUMNS, isColumnHidden, MANAGEABLE_COLUMNS, setPerm } from '../lib/columnPerms';
-import { isReadyOrDoneLabel, isWorkingLabel, openRequestsFor } from '../lib/requests';
+import { isReadyOrDoneLabel, isWorkingLabel } from '../lib/requests';
 import { runSowBot } from '../lib/api';
 import {
   createField,
@@ -1523,16 +1524,16 @@ export default function BoardTab({
     // Entering Pre-Design seeds the sub-status default — here, at the single
     // source of mutation, so every entry route gets it (audit 2026-11-15).
     // Leaving the waiting statuses clears the wait, same place, same reason.
-    const patch = withWaitingCleared(project, withPredesignDefault(project, rawPatch, cur.labels), cur.labels);
-    const next = patchProject(project, patch, me);
-    const entry = extraActivity ?? activityForPatch(project, patch, me, cur.labels);
-    const added = [entry, alsoLog].filter((e): e is BoardActivity => Boolean(e));
-    setBoard({
-      ...cur,
-      projects: cur.projects.map((p) => (p.id === project.id ? next : p)),
-      activity: added.length ? [...added, ...cur.activity] : cur.activity,
-      updates: withUpdate ? putUpdate(cur.updates, withUpdate) : (cur.updates ?? []),
+    // Both now happen inside lib/boardEdit, shared with the phone (2026-12-18).
+    // `rules: []` — a plain write never fires automations; that is
+    // applyWithAutomations' job, and it keeps rule writes off the undo stack.
+    const { board: written, merged: patch } = applyProjectEdit(cur, project, rawPatch, me, {
+      rules: [],
+      activity: extraActivity,
+      withUpdate,
+      alsoLog,
     });
+    setBoard(written);
     // The undo stack is fed from HERE, the single source of mutation, so every
     // hand edit that reaches a row is undoable by the one mechanism: cell
     // picks, the rename, a gated change once its note is written, the archive.
@@ -1575,33 +1576,15 @@ export default function BoardTab({
     if (refuseIfBlocked(patch)) return;
     if (refuseIfTeamBlocked(project, patch)) return;
     const matched = matchingRules(boardRef.current.automations, project, patch, me);
+    // No rule fired: the plain path, which is the one that feeds Ctrl+Z.
     if (matched.length === 0) {
       applyPatch(project, patch);
       return;
     }
-    const merged = withWaitingCleared(
-      project,
-      withPredesignDefault(project, { ...patch, ...followUpPatch(matched, me) }, boardRef.current.labels),
-      boardRef.current.labels,
-    );
-    const posts = autoUpdates(matched, project.id, me);
-    // applyPatch takes ONE update; more than one is rare enough that writing
-    // them straight is clearer than widening its signature.
-    const cur = boardRef.current;
-    const next = patchProject(project, merged, me);
-    const entry = activityForPatch(project, merged, me, cur.labels);
-    let updates = cur.updates ?? [];
-    for (const u of posts) updates = putUpdate(updates, u);
-    setBoard({
-      ...cur,
-      projects: cur.projects.map((p) => (p.id === project.id ? next : p)),
-      activity: [
-        ...(entry ? [entry] : []),
-        ...posts.map((u) => activityEntry(u.projectId, me, 'update-post')),
-        ...cur.activity,
-      ],
-      updates,
-    });
+    // Follow-ups + rule posts in one write, shared with the phone
+    // (lib/boardEdit, 2026-12-18). Deliberately NOT through applyPatch, so it
+    // never reaches the undo stack — see the comment there.
+    setBoard(applyProjectEdit(boardRef.current, project, patch, me, { rules: matched }).board);
   };
 
   /**
@@ -1610,78 +1593,42 @@ export default function BoardTab({
    */
   const guardedPatch = (project: BoardProject, patch: ProjectPatch): boolean => {
     // A team-written "require an update first" rule gates exactly like the
-    // built-in ones, so all three are collected before anything is written.
-    const matched = matchingRules(boardRef.current.automations, project, patch, me);
-    const customGates = gatingRules(matched);
-
-    if ('rating' in patch && needsRatingReason(patch.rating as number | null)) {
-      const stars = patch.rating as 1 | 2 | 3 | 4 | 5;
-      setGate({
-        projects: [project],
-        patch,
-        kind: 'rating',
-        rating: stars,
-        rules: matched,
-        gate: {
-          title: `Why is this ${stars} stars?`,
-          prompt: `A ${stars}-star rating needs a reason, so it can be found later. Rating`,
-          placeholder: 'e.g. this project has trench and external long run',
-          confirmLabel: `Rate ${stars}★ and post`,
-        },
-      });
-      return false;
+    // built-in ones, so all of them are collected before anything is written.
+    // The ORDER and conditions live in lib/boardEdit.editGate, shared with the
+    // phone (2026-12-18): rating reason → open Slack requests → "needs a note"
+    // status → team rule. Only what each gate LOOKS like is decided here.
+    const g = editGate(boardRef.current, project, patch, me);
+    if (!g) {
+      applyWithAutomations(project, patch);
+      return true;
     }
-
-    if ('statusId' in patch) {
-      // Hard gate FIRST (Aboud 2026-11-06, built 2026-11-15): open Slack
-      // requests must be resolved before "Ready to submit"/"Done" — the
-      // friction belongs at the moment the BOS is finished. Resolving in the
-      // modal re-dispatches this guard, so a needs-a-note gate still runs
-      // after it.
-      const target = labelById(boardRef.current.labels, (patch.statusId as string) ?? null);
-      if (isReadyOrDoneLabel(target)) {
-        const open = openRequestsFor(boardRef.current.requests, project.id);
-        if (open.length) {
-          setReqGate({ project, patch, open, targetName: target!.name });
-          return false;
-        }
-      }
-      // Which statuses gate is DATA now, not a name in this file: any status
-      // ticked "needs a note" in Edit labels lands here, which is how
-      // "Pending Update" joined "Pending Additional Information" without a
-      // second branch (Aboud 2026-11-05).
-      const label = labelById(boardRef.current.labels, (patch.statusId as string) ?? null);
-      if (label && labelRequiresNote(label)) {
+    switch (g.type) {
+      case 'rating':
+        setGate({ projects: [project], patch, kind: 'rating', rating: g.stars, rules: g.rules, gate: ratingGateCopy(g.stars) });
+        break;
+      case 'requests':
+        // Hard gate (Aboud 2026-11-06, built 2026-11-15): open Slack requests
+        // must be resolved before "Ready to submit"/"Done" — the friction
+        // belongs at the moment the BOS is finished. Resolving in the modal
+        // re-dispatches this guard, so a needs-a-note gate still runs after it.
+        setReqGate({ project, patch, open: g.open, targetName: g.target.name });
+        break;
+      case 'status-note':
+        // Which statuses gate is DATA, not a name in this file: any status
+        // ticked "needs a note" in Edit labels lands here (Aboud 2026-11-05).
+        setGate({ projects: [project], patch, kind: g.kind, rules: g.rules, waiting: true, gate: statusGate(g.label) });
+        break;
+      case 'rule':
         setGate({
           projects: [project],
           patch,
-          kind: isPendingInfoLabel(label.name) ? 'pending-info' : 'status',
-          rules: matched,
-          waiting: true,
-          gate: statusGate(label),
+          kind: g.kind,
+          rules: g.rules,
+          gate: ruleGateCopy(g.rule, boardRef.current.labels),
         });
-        return false;
-      }
+        break;
     }
-
-    if (customGates.length) {
-      setGate({
-        projects: [project],
-        patch,
-        kind: 'status',
-        rules: matched,
-        gate: {
-          title: 'This change needs an update',
-          prompt: `${describeRule(customGates[0], boardRef.current.labels)} Project`,
-          placeholder: 'e.g. engineering sent the revised set, waiting on the AHJ',
-          confirmLabel: 'Save and post',
-        },
-      });
-      return false;
-    }
-
-    applyWithAutomations(project, patch);
-    return true;
+    return false;
   };
 
   /**
@@ -1695,11 +1642,8 @@ export default function BoardTab({
     // Automation field changes land with the held patch, in one write — and so
     // do the wait fields: status, reason note, waitingOn and waitingSince are
     // one change, written (and undone) together.
-    const patch = {
-      ...gate.patch,
-      ...followUpPatch(gate.rules ?? [], me),
-      ...(gate.waiting ? waitingPatch(waitingOn) : {}),
-    };
+    // lib/boardEdit.gatedEditPatch — the phone's gate sheet writes the same.
+    const patch = gatedEditPatch(gate.patch, gate.rules ?? [], me, gate.waiting ? waitingPatch(waitingOn) : undefined);
     if (gate.projects.length === 1) {
       const only = gate.projects[0];
       const u = newUpdate(only.id, text, me, gate.kind, extra);
@@ -2215,26 +2159,10 @@ export default function BoardTab({
         return;
       }
     }
-    const base = newProject(name, me, cur.labels);
-    // "When a project is added to the board → …" rules fire here. `null` for
-    // `before` is what marks this as a creation rather than an edit, and the
-    // follow-ups are folded into the row before it is ever written, so a new
-    // project is born already correct instead of flickering.
-    const matched = matchingRules(cur.automations, null, base, me);
-    const project = { ...base, ...followUpPatch(matched, me) };
-    const posts = autoUpdates(matched, project.id, me);
-    let updates = cur.updates ?? [];
-    for (const u of posts) updates = putUpdate(updates, u);
-    setBoard({
-      ...cur,
-      projects: [...cur.projects, project],
-      activity: [
-        activityEntry(project.id, me, 'create', { name: { old: '—', new: project.name } }),
-        ...posts.map((u) => activityEntry(u.projectId, me, 'update-post')),
-        ...cur.activity,
-      ],
-      updates,
-    });
+    // "When a project is added to the board → …" rules fire inside
+    // lib/boardEdit.createProjectOnBoard, shared with the phone (2026-12-18):
+    // follow-ups are folded into the row before it is ever written.
+    setBoard(createProjectOnBoard(cur, name, me).board);
     setAddName('');
     setDuplicate(null);
     addRef.current?.focus(); // stays focused for the next one (spec §6.1)

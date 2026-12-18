@@ -13,6 +13,7 @@ import { extraWorkRoster } from '../lib/auth';
 import { emptyBoard, newProject } from '../lib/board';
 import { defaultSettings } from '../lib/storage';
 import { makeRecord } from '../lib/__fixtures__/makeRecord';
+import type { SyncIndicator } from '../lib/syncIndicator';
 import MobileApp from './MobileApp';
 
 const session: Session = { username: 'aboudyousef', displayName: 'Aboud Yousef', role: 'admin' };
@@ -27,7 +28,15 @@ function Harness({
   who = session,
   board: initialBoard,
   drafts = [],
+  roster,
+  sync = 'synced',
+  onLogout = () => {},
+  rotationSignal,
 }: {
+  roster?: string[];
+  sync?: SyncIndicator;
+  onLogout?: () => void;
+  rotationSignal?: number;
   who?: Session;
   board?: BoardState;
   drafts?: PostRecord[];
@@ -40,8 +49,9 @@ function Harness({
   return (
     <MobileApp
       session={who}
-      onLogout={() => {}}
-      ewRoster={extraWorkRoster(who.displayName, settings.authors)}
+      onLogout={onLogout}
+      openRotationSignal={rotationSignal}
+      roster={roster ?? extraWorkRoster(who.displayName, settings.authors)}
       board={board}
       setBoard={(b) => {
         lastBoard = b;
@@ -65,7 +75,8 @@ function Harness({
       markPostedById={() => {}}
       duplicateDraft={() => {}}
       deleteRecord={() => {}}
-      syncOk
+      sync={sync}
+      cacheOk
       toast={(text, action) => toasts.push({ text, action })}
     />
   );
@@ -463,5 +474,72 @@ describe('MobileBoard — the SVT pairing', () => {
     const sheet = screen.getByRole('dialog', { name: 'Active Customer' });
     expect(within(sheet).getByText('Archive')).toBeTruthy();
     expect(within(sheet).getByText('Delete permanently')).toBeTruthy();
+  });
+
+  // ---- Phase 0 (2026-12-18) ------------------------------------------------
+
+  it('lists the account roster, not settings.authors, in the coordinator picker and filter', () => {
+    const roster = ['Aboud Yousef', 'Omar Rajab', 'Hisham Refai', 'Anas Yaghmour', 'Yarob Alnabelsi'];
+    const board = emptyBoard();
+    board.projects = [{ ...newProject('Smith', '', board.labels, '2026-10-01T00:00:00.000Z'), id: 'p1' }];
+    render(<Harness board={board} roster={roster} />);
+    // settings.authors holds the three shipped defaults; the roster has five.
+    fireEvent.click(screen.getByRole('button', { name: /Coordinator/ }));
+    const filter = screen.getByRole('dialog', { name: 'Coordinator' });
+    for (const n of roster) expect(within(filter).getByText(n)).toBeTruthy();
+    fireEvent.click(within(filter).getByText('Everyone'));
+
+    fireEvent.click(screen.getByText('Unassigned'));
+    const picker = screen.getByRole('dialog', { name: 'SOW coordinator' });
+    for (const n of roster) expect(within(picker).getByText(n)).toBeTruthy();
+  });
+
+  it('gives a member an account button; its sheet logs out', () => {
+    const onLogout = vi.fn();
+    render(<Harness who={memberSession} onLogout={onLogout} />);
+    expect(screen.queryByRole('button', { name: /Admin/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /^Account/ }));
+    const sheet = screen.getByRole('dialog');
+    expect(within(sheet).getByText(/@omar · member/)).toBeTruthy();
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Log out' }));
+    expect(onLogout).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows "Not saved" on the Board for a member, with the detail in the sheet', () => {
+    render(<Harness who={memberSession} sync="not-saved" />);
+    expect(screen.getAllByText(/Not saved/).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: /^Account/ }));
+    expect(within(screen.getByRole('dialog')).getByText(/NOT SAVED/)).toBeTruthy();
+  });
+
+  it('shows "No offline copy" for that state and nothing for a healthy one', () => {
+    render(<Harness who={memberSession} sync="no-offline-copy" />);
+    expect(screen.getAllByText(/No offline copy/).length).toBeGreaterThan(0);
+    cleanup();
+    render(<Harness who={memberSession} sync="synced" />);
+    expect(screen.queryByText(/Not saved/)).toBeNull();
+    expect(screen.queryByText(/No offline copy/)).toBeNull();
+  });
+
+  it('warns on a sub-page too (the strip above every screen)', () => {
+    render(<Harness who={memberSession} sync="not-saved" />);
+    fireEvent.click(screen.getByRole('button', { name: /Drafts/ }));
+    expect(screen.getAllByText(/Not saved/).length).toBeGreaterThan(0);
+  });
+
+  it('the Open Rotation request switches to the Board and opens the sheet', () => {
+    const board = emptyBoard();
+    board.rotation = {
+      order: ['Anas Yaghmour', 'Aboud Yousef'],
+      startDate: '2026-12-07',
+      hour: '10:00',
+      updatedAt: '2026-12-09T08:00:00.000Z',
+      updatedBy: 'Aboud Yousef',
+    };
+    const { rerender } = render(<Harness board={board} rotationSignal={0} />);
+    fireEvent.click(screen.getByRole('button', { name: /Drafts/ }));
+    expect(screen.queryByTestId('m-rot-strip')).toBeNull();
+    rerender(<Harness board={board} rotationSignal={1} />);
+    expect(screen.getByRole('dialog', { name: 'Channel rotation' })).toBeTruthy();
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { guardRequest, matchOrigin, pathTokenOk, readGuardConfig } from './guard';
+import { guardRequest, jsonResponse, matchOrigin, pathTokenOk, readGuardConfig } from './guard';
 
 const cfg = readGuardConfig({
   ALLOWED_ORIGINS: 'https://sowpost.netlify.app, http://localhost:8888',
@@ -107,5 +107,14 @@ describe('guardRequest', () => {
     const r = guardRequest(cfg, req);
     expect(r.ok).toBe(false);
     expect(r.status).toBe(403);
+  });
+});
+
+describe('jsonResponse', () => {
+  it('is never cacheable, with or without a CORS origin', () => {
+    expect(jsonResponse(200, { ok: true }).headers.get('Cache-Control')).toBe('no-store');
+    const withCors = jsonResponse(503, { error: 'x' }, 'https://sowpost.netlify.app');
+    expect(withCors.headers.get('Cache-Control')).toBe('no-store');
+    expect(withCors.headers.get('Access-Control-Allow-Origin')).toBe('https://sowpost.netlify.app');
   });
 });

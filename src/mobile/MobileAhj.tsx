@@ -3,6 +3,7 @@
 // with a composer, pinned-first posts, pin/unpin and delete with Undo.
 // Renames, aliases, history and trash stay desktop jobs.
 
+import MobileAccountButton from './MobileAccount';
 import { useMemo, useState } from 'react';
 import type { Ahj, AhjPost } from '../types';
 import { ahjLastActivity, livePosts, searchAhjs } from '../lib/ahj';
@@ -73,6 +74,7 @@ export default function MobileAhj({ ahjs, setAhjs, me, toast }: Props) {
           <div className="m-head-row">
             <h1>AHJ Requirements</h1>
             <span className="m-spacer" />
+            <MobileAccountButton />
           </div>
           <input
             type="search"

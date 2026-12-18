@@ -4,6 +4,8 @@
 // Data rows reuse the same handlers as desktop Settings v2. Users and Daily
 // Progress embed the existing components — same logic, mobile CSS.
 
+import type { SyncIndicatorView } from '../lib/syncIndicator';
+import MobileAccountButton from './MobileAccount';
 import { useRef, useState } from 'react';
 import type { BoardState } from '../board/types';
 import type { Ahj, PostRecord, Region, Session, Settings } from '../types';
@@ -23,7 +25,8 @@ interface Props {
   ahjs: Ahj[];
   setAhjs: (a: Ahj[]) => void;
   board: BoardState;
-  syncOk: boolean;
+  /** Same view the account button shows (lib/syncIndicator.ts). */
+  sync: SyncIndicatorView;
   toast: (text: string, action?: { label: string; fn: () => void }) => void;
 }
 
@@ -63,7 +66,7 @@ export default function MobileAdmin({
   ahjs,
   setAhjs,
   board,
-  syncOk,
+  sync,
   toast,
 }: Props) {
   const [seg, setSeg] = useState<'settings' | 'users' | 'progress'>('settings');
@@ -98,6 +101,7 @@ export default function MobileAdmin({
           <button className="m-chip" onClick={onLogout}>
             Log out
           </button>
+          <MobileAccountButton />
         </div>
         <div className="m-segment">
           <button className={seg === 'settings' ? 'on' : ''} onClick={() => setSeg('settings')}>
@@ -123,9 +127,9 @@ export default function MobileAdmin({
                   @{session.username} · {session.role} · posting as you
                 </div>
               </div>
-              <span className={`m-sync-pill ${syncOk ? '' : 'off'}`}>
+              <span className={`m-sync-pill ${sync.tone === 'ok' || sync.tone === 'off' ? '' : 'off'}`} title={sync.detail}>
                 <span className="m-sync-dot" />
-                {syncOk ? 'Synced' : 'Local'}
+                {sync.label}
               </span>
             </div>
 
@@ -308,7 +312,7 @@ export default function MobileAdmin({
               Add
             </button>
           </div>
-          <p className="m-sheet-hint left">{sheet.hint} Changes sync to the team.</p>
+          <p className="m-sheet-hint left">{sheet.hint} Changes save on this device only; they do not sync to other devices or teammates yet.</p>
         </BottomSheet>
       )}
 

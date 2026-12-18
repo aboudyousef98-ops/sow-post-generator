@@ -3,6 +3,7 @@
 // pinned "Copy for Slack / Mark posted" bar. Editing fields stays a desktop
 // Compose job — the phone is for reviewing and shipping.
 
+import MobileAccountButton from './MobileAccount';
 import { useEffect, useState } from 'react';
 import type { Ahj, PostRecord, Settings } from '../types';
 import { matchAhj } from '../lib/ahj';
@@ -62,6 +63,8 @@ export default function MobileDrafts({
           <div className="m-head-row">
             <h1>Drafts</h1>
             <span className="m-head-sub">{drafts.length} in progress · saved automatically</span>
+            <span className="m-spacer" />
+            <MobileAccountButton />
           </div>
         </header>
         <div className="m-list-scroll">

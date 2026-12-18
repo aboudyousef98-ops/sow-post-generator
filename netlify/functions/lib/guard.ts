@@ -80,7 +80,9 @@ export function guardRequest(cfg: GuardConfig, req: Request): GuardResult {
 }
 
 export function jsonResponse(status: number, body: unknown, corsOrigin?: string): Response {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  // no-store (2026-12-18): API answers are per-user and change on every save;
+  // a browser or edge cache replaying an old one is exactly the stale-poll bug.
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
   if (corsOrigin) {
     // Never '*' — only the matched origin (07 §Access control).
     headers['Access-Control-Allow-Origin'] = corsOrigin;

@@ -2,12 +2,13 @@
 // where an admin also sets the team-wide defaults. Only the keys you actually
 // change are stored, so later default changes still reach everything else.
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { resolvePrefs } from '../../netlify/functions/lib/notify';
 import { askPermission, permission, tellTabs, type Permission } from '../lib/desktopNotify';
 import {
   fetchPrefs,
   savePrefs,
+  StalePrefsError,
   TYPE_LABEL,
   type NotifyPrefs,
   type NotifyType,
@@ -55,6 +56,17 @@ export default function NotificationSettings({
   const [draft, setDraft] = useState<StoredPrefs>({});
   const [message, setMessage] = useState('');
   const [failed, setFailed] = useState(false);
+  // The server's version of what this sheet loaded or last saved; sent back
+  // with Save so a copy that went stale on another device is refused. Both
+  // scopes (own prefs, admin team defaults) share this path.
+  const [version, setVersion] = useState<string | null | undefined>(undefined);
+  // One save at a time (2026-12-18). A quick double tap used to send the SAME
+  // `version` twice: the first save moves the server on, so the second is
+  // refused as "changed on another device" although nobody else touched it.
+  // The ref blocks a second submit in the same tick (before the re-render
+  // that disables the button lands); the state disables the button.
+  const saveInFlight = useRef(false);
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -63,6 +75,7 @@ export default function NotificationSettings({
         if (!live) return;
         setBase(a.prefs);
         setDraft(a.stored ?? {});
+        setVersion(a.version);
       })
       .catch(() => live && setFailed(true));
     return () => {
@@ -94,16 +107,32 @@ export default function NotificationSettings({
     change({ quietHours: { ...view.quietHours, ...patch }, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
 
   const save = async () => {
+    if (saveInFlight.current) return;
+    saveInFlight.current = true;
+    setSaving(true);
     setMessage('Saving…');
     try {
-      const a = await savePrefs(user, scope, draft);
+      const a = await savePrefs(user, scope, draft, version);
       setBase(a.prefs);
       setDraft(a.stored ?? {});
+      setVersion(a.version);
       setMessage('Saved.');
       window.dispatchEvent(new Event('sowpost:prefs'));
       tellTabs('prefs');
-    } catch {
+    } catch (e) {
+      if (e instanceof StalePrefsError) {
+        // Another device saved first. Show its values, keep the sheet open,
+        // and let the person decide — no auto-merge of the two edits.
+        setBase(e.current.prefs);
+        setDraft(e.current.stored ?? {});
+        setVersion(e.current.version);
+        setMessage('These settings were changed on another device. The latest version is shown — make your change again.');
+        return;
+      }
       setMessage('Not saved — try again.');
+    } finally {
+      saveInFlight.current = false;
+      setSaving(false);
     }
   };
 
@@ -209,7 +238,7 @@ export default function NotificationSettings({
       )}
 
       <div className="notif-settings-save">
-        <button type="submit" className="ahj-action">
+        <button type="submit" className="ahj-action" disabled={saving}>
           Save
         </button>
         <span role="status">{message}</span>

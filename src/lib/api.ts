@@ -147,6 +147,67 @@ export function regionLookup(location: string): Promise<RegionResponse> {
   return post<RegionResponse>('region', { location });
 }
 
+// ---- PUT options: keepalive for the page-hide flush (2026-12-18) ----------
+//
+// When the page is hidden (tab switch, phone locked, app swiped away) App
+// pushes every store with an unsent edit at once instead of waiting for the
+// debounce. A normal fetch started then may be killed with the page;
+// `keepalive: true` lets it outlive the page — but browsers cap the TOTAL of
+// all in-flight keepalive bodies at 64 KiB, and a request that would exceed it
+// is REJECTED outright (TypeError), not downgraded. The page-hide flush can
+// start up to four PUTs in one tick, so the cap is a SHARED budget:
+// `keepaliveBytesInFlight` counts what is already out, and a body gets
+// keepalive only if it fits in what is left of KEEPALIVE_MAX_BYTES (kept under
+// 64 KiB for the browser's own accounting of headers). Anything that does not
+// fit — the board alone usually does not — goes as a normal fetch: best
+// effort, and the next load's mount sync still uploads it from the device.
+// If a keepalive fetch is rejected anyway (another script's keepalive, or a
+// browser with a smaller cap), it is retried ONCE without keepalive rather
+// than marking the store failed. The full fix is Phase 3: field-level saves,
+// so a single edit is a small body that always fits.
+
+export interface PutOptions {
+  /** Ask for `keepalive` — honoured only while the shared budget has room. */
+  keepalive?: boolean;
+}
+
+/** Shared ceiling for all in-flight keepalive bodies (browser cap: 64 KiB). */
+export const KEEPALIVE_MAX_BYTES = 60_000;
+
+let keepaliveBytesInFlight = 0;
+
+/** Test-only: the budget currently held by unanswered keepalive PUTs. */
+export function keepaliveBytesInUse(): number {
+  return keepaliveBytesInFlight;
+}
+
+async function putFetch(path: string, body: string, opts?: PutOptions): Promise<Response> {
+  const init: RequestInit = { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body };
+  let reserved = 0;
+  // Chars ≤ bytes in UTF-8, so a long string can skip the encode entirely.
+  if (opts?.keepalive && body.length <= KEEPALIVE_MAX_BYTES - keepaliveBytesInFlight) {
+    const bytes = new TextEncoder().encode(body).length;
+    if (bytes <= KEEPALIVE_MAX_BYTES - keepaliveBytesInFlight) {
+      reserved = bytes;
+      keepaliveBytesInFlight += bytes;
+      init.keepalive = true;
+    }
+  }
+  if (!reserved) return apiFetch(path, init);
+  try {
+    return await apiFetch(path, init);
+  } catch (e) {
+    if (!(e instanceof TypeError)) throw e;
+    // Rejected before it left (budget/cap) — or a genuine network error, in
+    // which case the plain retry fails the same way and the caller sees it.
+    keepaliveBytesInFlight -= reserved;
+    reserved = 0;
+    return apiFetch(path, { ...init, keepalive: undefined });
+  } finally {
+    keepaliveBytesInFlight -= reserved;
+  }
+}
+
 // ---- Phase 4: shared team history (Netlify Blobs behind /api/records) -----
 
 import type { PostRecord } from '../types';
@@ -164,12 +225,8 @@ export async function fetchSharedRecords(): Promise<PostRecord[]> {
 }
 
 /** Push local records; the server merges by id/updatedAt and returns the merged set. */
-export async function putSharedRecords(records: PostRecord[]): Promise<PostRecord[]> {
-  const res = await apiFetch(recordsPath(), {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ records }),
-  });
+export async function putSharedRecords(records: PostRecord[], opts?: PutOptions): Promise<PostRecord[]> {
+  const res = await putFetch(recordsPath(), JSON.stringify({ records }), opts);
   if (!res.ok) throw { status: res.status, message: `HTTP ${res.status}` } satisfies ApiError;
   const json = (await res.json()) as { records?: PostRecord[]; etag?: string };
   rememberEtag('records', json.etag);
@@ -193,12 +250,8 @@ export async function fetchSharedAhjs(): Promise<Ahj[]> {
 }
 
 /** Push local AHJs; the server deep-merges (meta by updatedAt, posts by id) and returns the merged set. */
-export async function putSharedAhjs(ahjs: Ahj[]): Promise<Ahj[]> {
-  const res = await apiFetch(ahjsPath(), {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ahjs }),
-  });
+export async function putSharedAhjs(ahjs: Ahj[], opts?: PutOptions): Promise<Ahj[]> {
+  const res = await putFetch(ahjsPath(), JSON.stringify({ ahjs }), opts);
   if (!res.ok) throw { status: res.status, message: `HTTP ${res.status}` } satisfies ApiError;
   const json = (await res.json()) as { ahjs?: Ahj[]; etag?: string };
   rememberEtag('ahjs', json.etag);
@@ -342,12 +395,8 @@ export async function fetchSharedBoard(): Promise<BoardState> {
 }
 
 /** Push the local board; the server merges by id/updatedAt and returns the merged state. */
-export async function putSharedBoard(board: BoardState): Promise<BoardState> {
-  const res = await apiFetch(boardPath(), {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(board),
-  });
+export async function putSharedBoard(board: BoardState, opts?: PutOptions): Promise<BoardState> {
+  const res = await putFetch(boardPath(), JSON.stringify(board), opts);
   if (!res.ok) throw { status: res.status, message: `HTTP ${res.status}` } satisfies ApiError;
   const json = (await res.json()) as { board?: BoardState; etag?: string };
   rememberEtag('board', json.etag);
@@ -371,12 +420,8 @@ export async function fetchSharedExtraWork(): Promise<ExtraWorkEntry[]> {
 }
 
 /** Push local entries; the server merges by id/updatedAt and returns the merged set. */
-export async function putSharedExtraWork(entries: ExtraWorkEntry[]): Promise<ExtraWorkEntry[]> {
-  const res = await apiFetch(extraWorkPath(), {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ entries }),
-  });
+export async function putSharedExtraWork(entries: ExtraWorkEntry[], opts?: PutOptions): Promise<ExtraWorkEntry[]> {
+  const res = await putFetch(extraWorkPath(), JSON.stringify({ entries }), opts);
   if (!res.ok) throw { status: res.status, message: `HTTP ${res.status}` } satisfies ApiError;
   const json = (await res.json()) as { entries?: ExtraWorkEntry[]; etag?: string };
   rememberEtag('extrawork', json.etag);

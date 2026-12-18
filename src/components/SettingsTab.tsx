@@ -174,8 +174,12 @@ export default function SettingsTab({ settings, setSettings, records, setRecords
   const leadPool = [...new Set([...settings.fixedTags, ...settings.authors, ...settings.designers])];
   const liveCount = records.filter((r) => !r.deletedAt).length;
 
+  // 2026-12-18: rosters / region leads / phrases live in this browser's
+  // localStorage — there is no server copy, so "synced to the team" was false.
+  // (The Bot API section below does live on the server; the wording is scoped
+  // to the first three so it stays true.)
   const savedLine = savedAt
-    ? `Saved · ${savedAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} · synced to the team`
+    ? `Saved on this device · ${savedAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
     : 'All changes saved';
 
   const navItems: [string, string, string][] = [
@@ -190,7 +194,7 @@ export default function SettingsTab({ settings, setSettings, records, setRecords
     <div className="settings-page sv2">
       <div className="sv2-head">
         <h1>Settings</h1>
-        <span className="sv2-subtitle">Changes save instantly and sync to the whole team</span>
+        <span className="sv2-subtitle">Rosters, region leads and default phrases save instantly on this device only. They do not sync to other devices or teammates yet.</span>
         <span className="sv2-spacer" />
         <span className="sv2-saved">{savedLine}</span>
       </div>

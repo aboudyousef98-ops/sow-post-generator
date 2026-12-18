@@ -54,6 +54,20 @@ describe('MobileRotationStrip', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  // "Open Rotation" on the duty toast (2026-12-18): App bumps a counter.
+  it('opens the sheet when the open signal increases, again after a close', () => {
+    const { rerender } = render(
+      <MobileRotationStrip rotation={CONFIG} overrides={[]} today="2026-12-09" openSignal={0} />,
+    );
+    expect(screen.queryByRole('dialog')).toBeNull();
+    rerender(<MobileRotationStrip rotation={CONFIG} overrides={[]} today="2026-12-09" openSignal={1} />);
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /close/i }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    rerender(<MobileRotationStrip rotation={CONFIG} overrides={[]} today="2026-12-09" openSignal={2} />);
+    expect(screen.getByRole('dialog')).toBeTruthy();
+  });
+
   it('marks the overridden day in the sheet', () => {
     render(
       <MobileRotationStrip

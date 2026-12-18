@@ -123,4 +123,12 @@ describe('SettingsTab v2', () => {
     undo.action!.fn();
     expect(latestSettings?.authors).toContain('Temp Person');
   });
+
+  // 2026-12-18: rosters/leads/phrases are stored in this browser only — the page
+  // must not claim a team sync.
+  it('says settings stay on this device, never "synced to the team"', () => {
+    render(<Harness />);
+    expect(screen.getByText(/on this device only/)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/sync to the whole team|synced to the team/);
+  });
 });

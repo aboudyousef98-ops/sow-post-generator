@@ -21,7 +21,6 @@ import {
   type NotifyUser,
   type StoredPrefs,
   inboxKey,
-  loadPrefs,
   prefsKey,
   resolvePrefs,
   updateInbox,
@@ -159,18 +158,59 @@ export default async (req: Request): Promise<Response> => {
   if (op === 'prefs' || op === 'defaults') {
     const isDefaults = op === 'defaults';
     const storeKey = isDefaults ? DEFAULTS_KEY : prefsKey(user.username);
+    // The stored layer and its etag, read together so `version` always names
+    // exactly the `stored` we answer with. `version` is null when nothing is
+    // stored yet or the store gives no etag (local emulator).
+    const current = async () => {
+      const got = (await store.getWithMetadata(storeKey, { type: 'json' })) as
+        | { data: StoredPrefs | null; etag?: string }
+        | null;
+      const stored = got?.data ?? {};
+      const defaults = isDefaults ? null : ((await store.get(DEFAULTS_KEY, { type: 'json' })) as StoredPrefs | null);
+      return {
+        prefs: isDefaults ? resolvePrefs(stored) : resolvePrefs(defaults, stored),
+        stored,
+        version: got?.etag ?? null,
+        exists: !!got,
+      };
+    };
+
     if (req.method === 'PUT') {
       if (isDefaults && user.role !== 'admin') return jsonResponse(403, { error: 'admin only' }, cors);
       const parsed = PrefsSchema.safeParse(await body());
       if (!parsed.success) return jsonResponse(400, { error: 'bad payload' }, cors);
-      // The PUT is the whole stored layer: omitted keys fall back to defaults.
-      await store.setJSON(storeKey, parsed.data);
+      // `?base=` is the version the sheet was loaded from (2026-12-18); it is a
+      // query parameter because CORS only allows Content-Type as a header and
+      // the JSON body is the stored object itself. `base=none` means "nothing
+      // was stored when I loaded". No `base` = an older open tab: write as
+      // before, so a deploy never breaks a sheet that is already open.
+      const base = url.searchParams.get('base');
+      if (base === null || base === '') {
+        // The PUT is the whole stored layer: omitted keys fall back to defaults.
+        await store.setJSON(storeKey, parsed.data);
+      } else {
+        const res = (await store.setJSON(
+          storeKey,
+          parsed.data,
+          base === 'none' ? { onlyIfNew: true } : { onlyIfMatch: base },
+        )) as { modified?: boolean };
+        if (!res.modified) {
+          const now = await current();
+          // A blob that exists but carries no etag (local emulator) cannot be
+          // compared: fall back to the unconditional write instead of locking
+          // the sheet out forever.
+          if (now.exists && !now.version) {
+            await store.setJSON(storeKey, parsed.data);
+          } else {
+            return jsonResponse(409, { error: 'stale', prefs: now.prefs, stored: now.stored, version: now.version }, cors);
+          }
+        }
+      }
     } else if (req.method !== 'GET') {
       return jsonResponse(405, { error: 'method not allowed' }, cors);
     }
-    const stored = ((await store.get(storeKey, { type: 'json' })) as StoredPrefs | null) ?? {};
-    const prefs = isDefaults ? resolvePrefs(stored) : await loadPrefs(store, user.username);
-    return jsonResponse(200, { prefs, stored }, cors);
+    const { prefs, stored, version } = await current();
+    return jsonResponse(200, { prefs, stored, version }, cors);
   }
 
   return jsonResponse(404, { error: 'not found' }, cors);

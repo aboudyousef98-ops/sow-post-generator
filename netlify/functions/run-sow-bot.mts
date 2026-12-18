@@ -64,7 +64,7 @@ function corsHeaders(cors?: string): Record<string, string> {
 function tooManyRequests(retryAfterSec: number, cors?: string): Response {
   return new Response(
     JSON.stringify({ error: 'Too many requests — wait a bit before running SOW Bot again' }),
-    { status: 429, headers: { ...corsHeaders(cors), 'Retry-After': String(Math.max(1, retryAfterSec)) } },
+    { status: 429, headers: { ...corsHeaders(cors), 'Cache-Control': 'no-store', 'Retry-After': String(Math.max(1, retryAfterSec)) } },
   );
 }
 

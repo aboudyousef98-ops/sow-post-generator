@@ -51,12 +51,49 @@ export const markRead = (user: string, ids: string[] | 'all') =>
 export interface PrefsAnswer {
   prefs: NotifyPrefs;
   stored: StoredPrefs;
+  /**
+   * The stored layer's etag, `null` when nothing is stored yet, absent from an
+   * older server. Send it back to savePrefs so a save made from an old copy is
+   * refused instead of silently undoing a newer one (2026-12-18).
+   */
+  version?: string | null;
+}
+
+/** The server refused a save because the settings changed since they were loaded. */
+export class StalePrefsError extends Error {
+  constructor(readonly current: PrefsAnswer) {
+    super('stale');
+    this.name = 'StalePrefsError';
+  }
 }
 
 export const fetchPrefs = (user: string, scope: 'prefs' | 'defaults') => json<PrefsAnswer>(path(scope, user));
 
-export const savePrefs = (user: string, scope: 'prefs' | 'defaults', stored: StoredPrefs) =>
-  json<PrefsAnswer>(path(scope, user), { method: 'PUT', body: stored });
+/**
+ * `version` is the PrefsAnswer.version the sheet last saw. `undefined` (an
+ * older server never sent one) sends no check at all; `null` means "nothing
+ * was stored when I loaded" and goes out as the `none` sentinel. A 409 throws
+ * StalePrefsError carrying the server's current answer.
+ */
+export async function savePrefs(
+  user: string,
+  scope: 'prefs' | 'defaults',
+  stored: StoredPrefs,
+  version?: string | null,
+): Promise<PrefsAnswer> {
+  const query: Record<string, string> = version === undefined ? {} : { base: version ?? 'none' };
+  const res = await fetch(path(scope, user, query), {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(stored),
+  });
+  if (res.status === 409) {
+    const body = (await res.json().catch(() => null)) as (PrefsAnswer & { error?: string }) | null;
+    if (body?.error === 'stale' && body.prefs) throw new StalePrefsError(body);
+  }
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as PrefsAnswer;
+}
 
 export type InboxFilter = 'all' | 'unread' | 'mention' | 'assigned' | 'status' | 'comment';
 

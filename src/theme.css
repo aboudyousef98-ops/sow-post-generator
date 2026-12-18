@@ -265,6 +265,20 @@ h4 {
   background: #fff;
 }
 
+/* No offline copy: the team has the edit, this device has no fallback. Amber
+   (this app's "look at this" colour), calmer than the red NOT SAVED alarm and
+   not animated. Added 2026-12-18 — the pill already emitted `warn`. */
+.status-item.warn {
+  color: var(--dyn-warn-ink);
+  background: var(--dyn-warn-bg);
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+}
+
+.status-item.warn .status-dot {
+  background: var(--dyn-warn-ink);
+}
+
 @keyframes sync-alarm {
   50% {
     background: #e74c3c;
@@ -5907,6 +5921,12 @@ span.board-date,
   color: #0b3a52;
 }
 
+/* Installation Review on mobile (2026-12-18) — the same card; only the gap
+   below it, so it does not sit flush against Out of SOW scope. */
+.m-card.m-review {
+  margin-block-end: 12px;
+}
+
 /* Out of SOW scope on mobile — same card, the amber accent from desktop. */
 .m-scope {
   margin-bottom: 12px;
@@ -6865,6 +6885,125 @@ span.board-date,
 .m-sync-pill.off {
   background: #fff4e8;
   color: #b3621a;
+}
+
+/* Account button + sync status in every phone header (2026-12-18). Logical
+   properties only; no animation, so nothing to switch off for reduced motion. */
+.m-account-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+  flex-shrink: 0;
+  min-block-size: 44px;
+}
+
+.m-account-label {
+  font-size: 12px;
+  font-weight: 700;
+  padding-block: 3px;
+  padding-inline: 8px;
+  border-radius: var(--radius-pill);
+}
+
+.m-account-btn.warn .m-account-label {
+  background: var(--dyn-warn-bg);
+  color: var(--dyn-warn-ink);
+}
+
+.m-account-btn.danger .m-account-label {
+  background: var(--dyn-danger);
+  color: #fff;
+}
+
+.m-account-avatar {
+  position: relative;
+}
+
+.m-account-dot {
+  position: absolute;
+  inset-block-end: -1px;
+  inset-inline-end: -1px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 2px solid var(--dyn-surface);
+  background: var(--dyn-muted);
+}
+
+.m-account-dot.inline {
+  position: static;
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border: 0;
+  margin-inline-end: 6px;
+}
+
+.m-account-dot.ok {
+  background: var(--dyn-teal);
+}
+
+.m-account-dot.warn {
+  background: var(--dyn-warn-ink);
+}
+
+.m-account-dot.danger {
+  background: var(--dyn-danger);
+}
+
+.m-account-dot.off {
+  background: var(--dyn-muted);
+}
+
+.m-account-status {
+  padding-block: 12px;
+  padding-inline: 16px;
+}
+
+.m-account-status-label {
+  display: flex;
+  align-items: center;
+  font-weight: 700;
+  color: var(--dyn-ink);
+}
+
+.m-account-detail {
+  margin-block: 6px 0;
+  font-size: 13.5px;
+  color: var(--dyn-text);
+}
+
+.m-account-status.warn .m-account-detail {
+  color: var(--dyn-warn-ink);
+}
+
+.m-account-status.danger .m-account-detail {
+  color: var(--dyn-danger);
+}
+
+/* Strip above a phone sub-page (back-button headers have no room for the
+   avatar) whenever saving is not fully healthy. */
+.m-sync-banner {
+  padding-block: 6px;
+  padding-inline: 16px;
+  padding-block-start: calc(6px + env(safe-area-inset-top, 0px));
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.m-sync-banner.warn {
+  background: var(--dyn-warn-bg);
+  color: var(--dyn-warn-ink);
+}
+
+.m-sync-banner.danger {
+  background: var(--dyn-danger);
+  color: #fff;
 }
 
 .m-sync-dot {

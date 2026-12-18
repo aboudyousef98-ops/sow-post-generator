@@ -12,7 +12,8 @@
 import { z } from 'zod';
 import { jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
 import { guardSession } from './lib/sessionGuard';
-import { getSowpostStore } from './lib/store';
+import { MAX_WRITE_ATTEMPTS, pauseAfterConflict } from './lib/retry';
+import { getSowpostStoreStrong } from './lib/store';
 
 // Loose validation on purpose: the client owns the full PostRecord shape and
 // it will evolve; the server only needs id + updatedAt to merge correctly.
@@ -36,7 +37,11 @@ export default async (req: Request): Promise<Response> => {
   if (!guard.ok) return jsonResponse(guard.status, { error: guard.error }, guard.corsOrigin);
   const cors = guard.corsOrigin;
 
-  const store = getSowpostStore();
+  // Strong reads (2026-12-18): an eventual read can return a copy older than
+  // the last write, so the etag below never matches and the PUT 503s, and a
+  // second device's poll can miss a save. guardSession already reads strong on
+  // every one of these requests, so this adds no new environment requirement.
+  const store = getSowpostStoreStrong();
 
   if (req.method === 'GET') {
     const records = ((await store.get('records', { type: 'json' })) as AnyRecord[] | null) ?? [];
@@ -49,7 +54,7 @@ export default async (req: Request): Promise<Response> => {
     const parsed = PutSchema.safeParse(body);
     if (!parsed.success) return jsonResponse(400, { error: 'bad payload' }, cors);
 
-    for (let attempt = 0; attempt < 5; attempt++) {
+    for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt++) {
       const existing = (await store.getWithMetadata('records', { type: 'json' })) as
         | { data: AnyRecord[] | null; etag?: string }
         | null;
@@ -64,6 +69,8 @@ export default async (req: Request): Promise<Response> => {
         // `etag` lets the pusher's pollsync skip re-downloading its own write.
         return jsonResponse(200, { records: merged, etag: res.etag }, cors);
       }
+      // Refused write: give the competing writer a moment to commit.
+      await pauseAfterConflict(attempt, MAX_WRITE_ATTEMPTS);
     }
     return jsonResponse(503, { error: 'conflict, retry' }, cors);
   }

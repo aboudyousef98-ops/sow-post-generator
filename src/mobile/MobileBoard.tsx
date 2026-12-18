@@ -2,14 +2,15 @@
 // with a sticky Project column, drag-resizable columns (double-tap a grip to
 // reset one, "Reset columns" chip for all), filter chips, and a bottom sheet
 // for EVERY cell edit. Mutations go through the same tested funnel as the
-// desktop board: patchProject + activityForPatch → setBoard.
+// desktop board — lib/boardEdit since 2026-12-18, so the team's automation
+// rules (follow-ups, auto-posts, "require an update first", "when a project
+// is added") run here exactly as they do on a laptop.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { BoardProject, BoardState } from '../board/types';
+import type { AutomationRule, BoardProject, BoardState } from '../board/types';
 import type { PostRecord } from '../types';
 import {
   activityEntry,
-  activityForPatch,
   autoSortOn,
   cleanName,
   findDuplicate,
@@ -18,30 +19,30 @@ import {
   labelTextColor,
   linkedPosts,
   liveProjects,
-  newProject,
-  patchProject,
-  withPredesignDefault,
   type ProjectPatch,
 } from '../lib/board';
+import { describeRule } from '../lib/automations';
+import {
+  applyProjectEdit,
+  createProjectOnBoard,
+  editGate,
+  gatedEditPatch,
+  ratingGateCopy,
+  ruleGateCopy,
+} from '../lib/boardEdit';
 import { sectionForProject, sortByStatus, splitSections } from '../lib/boardViews';
 import { canEditColumn, MANAGEABLE_COLUMNS } from '../lib/columnPerms';
 import { canEditField, isSvt } from '../lib/teamPerms';
 import type { Session, Team } from '../types';
-import { isReadyOrDoneLabel, openRequestsFor } from '../lib/requests';
 import { isoToUs, relativeTime } from '../lib/dates';
 import {
   deleteUpdate,
-  isPendingInfoLabel,
-  labelRequiresNote,
-  needsRatingReason,
   newUpdate,
   putUpdate,
   statusGate,
   MIN_REASON_CHARS,
   isMeaningfulReason,
-  isStatusGateKind,
   waitingPatch,
-  withWaitingCleared,
   updateCounts,
   updatesFor,
 } from '../lib/updates';
@@ -50,6 +51,7 @@ import SowBotAvatar from '../board/SowBotAvatar';
 import type { NoteGate, ProjectUpdate, UpdateKind } from '../board/types';
 import RichText from '../components/RichText';
 import BottomSheet from './BottomSheet';
+import MobileAccountButton from './MobileAccount';
 import MentionTextarea from '../components/MentionTextarea';
 import { botRequestStates, mentionRoster, mentionsIn, withMentions } from '../lib/mentions';
 
@@ -118,6 +120,9 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
   const [doneOpen, setDoneOpen] = useState(false);
   const [scopeOpen, setScopeOpen] = useState(false);
   const [predesignOpen, setPredesignOpen] = useState(false);
+  // Installation Review opens expanded, as on the desktop (Aboud 2026-11-03:
+  // "live work waiting on someone, not a parking space").
+  const [reviewOpen, setReviewOpen] = useState(true);
   const [addName, setAddName] = useState('');
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const [colWidths, setColWidths] = useState<Record<string, number>>({ ...DEFAULT_WIDTHS });
@@ -136,6 +141,16 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
     rating?: 1 | 2 | 3 | 4 | 5;
     /** Copy for the sheet — built by lib so it matches the desktop word for word. */
     copy: NoteGate;
+    /**
+     * Automations the change matched, captured when the gate opened — the
+     * desktop's reason (2026-12-18): their follow-ups land WITH the held
+     * patch, and re-matching on confirm could answer differently.
+     */
+    rules: AutomationRule[];
+    /** "Needs a note" status gates also ask who it is waiting on (not a rule gate). */
+    waiting?: boolean;
+    /** A team rule's gate says which rule, in the rule list's own words. */
+    why?: string;
   } | null>(null);
   const [gateText, setGateText] = useState('');
   const [gateWaitingOn, setGateWaitingOn] = useState('');
@@ -190,20 +205,35 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
   };
 
   // Same mutation funnel as BoardTab.applyPatch — one row, one activity entry.
+  // Entering Pre-Design seeds the sub-status default and leaving a waiting
+  // status clears the wait, inside lib/boardEdit. `rules: []`: a plain write
+  // never fires automations — applyWithAutomations below does that.
   const applyPatch = (project: BoardProject, rawPatch: ProjectPatch, withUpdate?: ProjectUpdate) => {
     if (refuseIfBlocked(project, rawPatch)) return;
-    // Entering Pre-Design seeds the sub-status default here too (2026-11-15).
-    // …and leaving the waiting statuses clears the wait, as on the desktop.
-    const patch = withWaitingCleared(project, withPredesignDefault(project, rawPatch, board.labels), board.labels);
-    const patched = patchProject(project, patch, me);
-    const act = activityForPatch(project, patch, me, board.labels);
-    const extra = withUpdate ? [activityEntry(project.id, me, 'update-post')] : [];
-    setBoard({
-      ...board,
-      projects: board.projects.map((p) => (p.id === project.id ? patched : p)),
-      activity: [...(act ? [act] : []), ...extra, ...board.activity],
-      updates: withUpdate ? putUpdate(board.updates, withUpdate) : (board.updates ?? []),
-    });
+    setBoard(
+      applyProjectEdit(board, project, rawPatch, me, {
+        rules: [],
+        withUpdate,
+        alsoLog: withUpdate ? activityEntry(project.id, me, 'update-post') : undefined,
+      }).board,
+    );
+  };
+
+  /**
+   * applyPatch plus the team's automations — follow-up fields in the SAME
+   * write, "post an update" actions on the thread (BoardTab's
+   * applyWithAutomations, 2026-12-18).
+   *
+   * Permissions: only the user's own patch is checked, never the fields a
+   * rule writes. That is what the desktop does on this path — the rule's
+   * author set it up, and refusing a permitted status change because a rule
+   * touches a column this person cannot edit would make the rule a trap.
+   * (A CONFIRMED GATE goes through applyPatch with the follow-ups merged, so
+   * there they ARE checked — again exactly as the desktop's resolveGate.)
+   */
+  const applyWithAutomations = (project: BoardProject, patch: ProjectPatch) => {
+    if (refuseIfBlocked(project, patch)) return;
+    setBoard(applyProjectEdit(board, project, patch, me).board);
   };
 
   /** Upsert one update on its own, logged — mirrors BoardTab.putUpdateOnBoard. */
@@ -218,51 +248,48 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
   };
 
   /**
-   * The two gates, identical in effect to the desktop board (#3 and #6). They
-   * were MISSING here, so a 4-star rating or a move to "Pending Additional
-   * Information" could be made from a phone with no explanation at all —
-   * exactly the rule Aboud called "a must".
+   * The gates, identical in effect AND order to the desktop board — the order
+   * lives in lib/boardEdit.editGate, shared since 2026-12-18. Rating and
+   * "needs a note" were added here 2026-11 (#3, #6); team-written "require an
+   * update first" rules joined 2026-12-18, so a rule cannot be slipped from a
+   * phone either.
+   *
+   * The column / SVT guard runs FIRST, on the user's own patch: someone who
+   * may not make the change should not be asked to write a reason for it.
    */
   const guardedPatch = (project: BoardProject, patch: ProjectPatch) => {
-    if ('rating' in patch && needsRatingReason(patch.rating as number | null)) {
-      const stars = patch.rating as 1 | 2 | 3 | 4 | 5;
-      setGate({
-        project,
-        patch,
-        kind: 'rating',
-        rating: stars,
-        copy: {
-          title: `Why is this ${stars} stars?`,
-          prompt: '',
-          placeholder: 'e.g. this project has trench and external long run',
-          confirmLabel: `Rate ${stars}★ and post`,
-        },
-      });
+    if (refuseIfBlocked(project, patch)) return;
+    const g = editGate(board, project, patch, me);
+    if (!g) {
+      applyWithAutomations(project, patch);
       return;
     }
-    if ('statusId' in patch) {
-      // The Slack-requests hard gate holds on a phone too (2026-11-15), but
-      // the resolve UI is desktop-only — so the move is refused with a
-      // pointer rather than silently slipping the gate.
-      const target = labelById(board.labels, (patch.statusId as string) ?? null);
-      if (isReadyOrDoneLabel(target) && openRequestsFor(board.requests, project.id).length) {
+    switch (g.type) {
+      case 'rating':
+        setGate({ project, patch, kind: 'rating', rating: g.stars, rules: g.rules, copy: ratingGateCopy(g.stars) });
+        return;
+      case 'requests':
+        // The Slack-requests hard gate holds on a phone too (2026-11-15), but
+        // the resolve UI is desktop-only — so the move is refused with a
+        // pointer rather than silently slipping the gate.
         toast('Open Slack requests on this project — resolve them on the desktop board first (amber chip).');
         return;
-      }
-      // Reads the same label flag the desktop board reads, so a status the
-      // team gates is gated on a phone too — "Pending Update" included.
-      const label = labelById(board.labels, (patch.statusId as string) ?? null);
-      if (label && labelRequiresNote(label)) {
+      case 'status-note':
+        // Reads the same label flag the desktop board reads, so a status the
+        // team gates is gated on a phone too — "Pending Update" included.
+        setGate({ project, patch, kind: g.kind, rules: g.rules, waiting: true, copy: statusGate(g.label) });
+        return;
+      case 'rule':
         setGate({
           project,
           patch,
-          kind: isPendingInfoLabel(label.name) ? 'pending-info' : 'status',
-          copy: statusGate(label),
+          kind: g.kind,
+          rules: g.rules,
+          copy: ruleGateCopy(g.rule, board.labels),
+          why: describeRule(g.rule, board.labels),
         });
         return;
-      }
     }
-    applyPatch(project, patch);
   };
 
   const needle = search.trim().toLowerCase();
@@ -277,13 +304,13 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
         .sort((a, b) => b.position - a.position),
     [board.projects, needle, mine, me, coordFilter, statusFilter, phaseFilter],
   );
-  // Same sections as the desktop board, same rules (lib/boardViews).
-  // (Installation Review rows are still not listed here — a pre-existing
-  // mobile gap; Pre-Design joined 2026-11-15 because a phone user picking the
-  // new status otherwise watched the row vanish from their own screen.)
+  // Same sections as the desktop board, same rules (lib/boardViews), every
+  // one of them listed: Pre-Design joined 2026-11-15 and Installation Review
+  // 2026-12-18 — before that a row moved to review vanished from the phone.
   const {
     active: activeUnsorted,
     preDesign,
+    installReview,
     outOfScope,
     completed,
   } = useMemo(() => splitSections(visible, board.labels), [visible, board.labels]);
@@ -330,12 +357,9 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
       toast(`Already on the board · ${label} · ${dup.coordinator || 'unassigned'}`);
       return;
     }
-    const project = newProject(name, me, board.labels);
-    setBoard({
-      ...board,
-      projects: [...board.projects, project],
-      activity: [activityEntry(project.id, me, 'create'), ...board.activity],
-    });
+    // "When a project is added to the board" rules fire here too (2026-12-18)
+    // — lib/boardEdit, the same function the desktop's add row calls.
+    setBoard(createProjectOnBoard(board, name, me).board);
     setAddName('');
     toast(`Added ${name}.`);
   };
@@ -370,7 +394,7 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
         <div className="m-head-row">
           <img src="/dyn-logo.png" alt="Dynamic EcoHome" className="m-logo" />
           <span className="m-spacer" />
-          <span className="m-avatar">{initials(me)}</span>
+          <MobileAccountButton />
         </div>
         <div className="m-head-row">
           <h1>Board</h1>
@@ -511,9 +535,9 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
         </div>
         )}
 
-        {/* Pre-Design, then Out of SOW scope, then Completed — the desktop
-            order, so the two boards read the same way (Aboud 2026-10-19 /
-            2026-11-15). */}
+        {/* Pre-Design, Installation Review, Out of SOW scope, Completed —
+            the desktop order, so the two boards read the same way (Aboud
+            2026-10-19 / 2026-11-15; review added 2026-12-18). */}
         <div className="m-done-wrap">
           <div className="m-card m-predesign">
             <button className="m-done-toggle" onClick={() => setPredesignOpen(!predesignOpen)}>
@@ -546,6 +570,27 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
                     </div>
                   );
                 })}
+              </div>
+            )}
+          </div>
+          {/* Installation Review — styled like Out of SOW scope (no new CSS).
+              The pill is the status, as there: the review label is the
+              team's own and may be renamed. */}
+          <div className="m-card m-review">
+            <button className="m-done-toggle" onClick={() => setReviewOpen(!reviewOpen)}>
+              <span className={`m-caret ${reviewOpen ? 'open' : ''}`}>▸</span>
+              Installation Review
+              <span className="m-done-count">{installReview.length}</span>
+            </button>
+            {reviewOpen && (
+              <div className="m-done-list">
+                {installReview.map((c) => (
+                  <div key={c.id} className="m-done-item">
+                    <span className="m-done-name">{c.name}</span>
+                    <span className="m-done-coord">{c.coordinator}</span>
+                    <span className="m-done-pill">{labelById(board.labels, c.statusId)?.name ?? '—'}</span>
+                  </div>
+                ))}
               </div>
             )}
           </div>
@@ -639,7 +684,12 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
             >
               Assign to me
             </button>
-            {authors.map((a) => (
+            {/* Same as the web PersonCell: a coordinator no longer on the roster
+                stays visible and selectable. */}
+            {(target.coordinator && !authors.includes(target.coordinator)
+              ? [target.coordinator, ...authors]
+              : authors
+            ).map((a) => (
               <button
                 key={a}
                 className={`m-sheet-item ${target.coordinator === a ? 'current' : ''}`}
@@ -799,6 +849,7 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
           onClose={closeGate}
         >
           <div className="m-upd-composer">
+            {gate.why && <p className="m-sheet-hint">{gate.why}</p>}
             <textarea
               value={gateText}
               aria-label="Reason"
@@ -814,7 +865,7 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
             </p>
             {/* Status gates also ask, optionally, who the project is waiting
                 on (2026-12-09) — same field, same write, as the desktop. */}
-            {isStatusGateKind(gate.kind) && (
+            {gate.waiting && (
               <>
                 <input
                   type="text"
@@ -843,8 +894,16 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
                   gate.kind,
                   gate.rating ? { rating: gate.rating } : {},
                 );
-                // Status + reason note + wait fields, one write.
-                const patch = isStatusGateKind(gate.kind) ? { ...gate.patch, ...waitingPatch(gateWaitingOn) } : gate.patch;
+                // Status + reason note + rule follow-ups + wait fields, one
+                // write — lib/boardEdit.gatedEditPatch, as the desktop's
+                // resolveGate. Through applyPatch, so the guard re-checks the
+                // merged patch, follow-ups included (desktop does the same).
+                const patch = gatedEditPatch(
+                  gate.patch,
+                  gate.rules,
+                  me,
+                  gate.waiting ? waitingPatch(gateWaitingOn) : undefined,
+                );
                 applyPatch(gate.project, patch, u);
                 closeGate();
                 toast('Update posted.');

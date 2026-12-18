@@ -7,6 +7,7 @@
 // user's own past entries. Submit is disabled until a description exists.
 // Whole hours only (Aboud 2026-10-06). Same lib as the desktop tab.
 
+import MobileAccountButton from './MobileAccount';
 import { useMemo, useState } from 'react';
 import type { DayType, ExtraWorkEntry, ExtraWorkState } from '../extrawork/types';
 import { loadCachedUsers } from '../lib/auth';
@@ -335,6 +336,7 @@ export default function MobileHours({ state, setState, me, myUsername, isAdmin, 
               ›
             </button>
           </div>
+          <MobileAccountButton />
         </div>
         {/* Members have no Team view at all (Aboud 2026-12-06): the segment
             let anyone browse every teammate's totals and drill into their

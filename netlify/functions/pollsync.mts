@@ -11,14 +11,15 @@
 // a matching etag answers etag-only (~a few hundred bytes for an idle tick),
 // and only a store that actually changed is fetched and returned in full.
 //
-// Deliberately eventual-consistency reads (getSowpostStore, not ...Strong):
-// the poll reconciles itself on the next tick, same reasoning as the GET
-// endpoints it replaces.
+// Strong-consistency reads (2026-12-18; this used to be deliberately eventual).
+// An eventual read can return a copy older than the write that just happened,
+// so device B's poll answered "unchanged" or old data after device A saved.
+// The poll is still cheap: metadata first, body only for a store that changed.
 
 import { z } from 'zod';
 import { jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
 import { guardSession } from './lib/sessionGuard';
-import { getSowpostStore } from './lib/store';
+import { getSowpostStoreStrong } from './lib/store';
 
 const KEYS = ['records', 'ahjs', 'board', 'extrawork'] as const;
 type Key = (typeof KEYS)[number];
@@ -64,7 +65,7 @@ export default async (req: Request): Promise<Response> => {
   const parsed = PostSchema.safeParse(body);
   if (!parsed.success) return jsonResponse(400, { error: 'bad payload' }, cors);
 
-  const store = getSowpostStore();
+  const store = getSowpostStoreStrong();
   const stores: Record<Key, StoreAnswer> = { records: {}, ahjs: {}, board: {}, extrawork: {} };
 
   await Promise.all(

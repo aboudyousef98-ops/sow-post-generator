@@ -9,7 +9,8 @@ import type { ExtraWorkState } from '../../src/extrawork/types';
 import { mergeExtraWork } from '../../src/lib/extraWork';
 import { jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
 import { guardSession } from './lib/sessionGuard';
-import { getSowpostStore } from './lib/store';
+import { MAX_WRITE_ATTEMPTS, pauseAfterConflict } from './lib/retry';
+import { getSowpostStoreStrong } from './lib/store';
 
 // Loose on purpose (same reasoning as records.mts): the client owns the full
 // shape; the server needs only the merge keys.
@@ -22,7 +23,11 @@ export default async (req: Request): Promise<Response> => {
   if (!guard.ok) return jsonResponse(guard.status, { error: guard.error }, guard.corsOrigin);
   const cors = guard.corsOrigin;
 
-  const store = getSowpostStore();
+  // Strong reads (2026-12-18): an eventual read can return a copy older than
+  // the last write, so the etag below never matches and the PUT 503s, and a
+  // second device's poll can miss a save. guardSession already reads strong on
+  // every one of these requests, so this adds no new environment requirement.
+  const store = getSowpostStoreStrong();
 
   if (req.method === 'GET') {
     const state = ((await store.get('extrawork', { type: 'json' })) as ExtraWorkState | null) ?? {
@@ -38,7 +43,7 @@ export default async (req: Request): Promise<Response> => {
     if (!parsed.success) return jsonResponse(400, { error: 'bad payload' }, cors);
     const incoming = parsed.data as unknown as ExtraWorkState;
 
-    for (let attempt = 0; attempt < 5; attempt++) {
+    for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt++) {
       const existing = (await store.getWithMetadata('extrawork', { type: 'json' })) as
         | { data: ExtraWorkState | null; etag?: string }
         | null;
@@ -58,6 +63,8 @@ export default async (req: Request): Promise<Response> => {
         // `etag` lets the pusher's pollsync skip re-downloading its own write.
         return jsonResponse(200, { entries: merged.entries, etag: res.etag }, cors);
       }
+      // Refused write: give the competing writer a moment to commit.
+      await pauseAfterConflict(attempt, MAX_WRITE_ATTEMPTS);
     }
     return jsonResponse(503, { error: 'conflict, retry' }, cors);
   }

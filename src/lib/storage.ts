@@ -229,18 +229,54 @@ function read<T>(key: string): T | null {
 //     truth and the in-memory state is intact, so a failed cache write only
 //     costs offline durability — the app keeps working online.
 //  2. If a write fails, evict the board cache and retry once. The board is the
-//     most re-fetchable store (polled every 15 s), and the thing we must not
-//     lose to a full disk is RECORDS — the team's drafts. In-memory board
-//     edits still PUT to the server on the next sync either way.
+//     most re-fetchable store (polled every 10 s), and the thing we must not
+//     lose to a full disk is RECORDS — the team's drafts.
+//
+// Evicting the board cache is safe for the SERVER copy because uploads read
+// from memory, not from this cache (audit 4.1, 2026-12-18). Until then
+// App.pushStore uploaded `loadBoard()` — so an evicted or refused board cache
+// became an EMPTY upload that "succeeded", the pill said Synced, and the edit
+// was gone on reload. What eviction still costs is offline durability on this
+// device only, and the save* functions now return false so App can say so
+// ("No offline copy" — lib/syncIndicator.ts).
 
-/** True when the write landed; false means "cache skipped", never an error. */
+type EvictionListener = () => void;
+const evictionListeners = new Set<EvictionListener>();
+
+/**
+ * Called whenever safeWrite throws an existing board cache away to make room
+ * for ANOTHER key (2026-12-18). That write then reports success, so without this
+ * nothing would tell App that the board has just lost its offline copy and
+ * the pill would keep saying "Synced". Returns an unsubscribe function.
+ * Listeners run synchronously inside safeWrite — which can itself run inside
+ * a React state updater (saveSettings does) — so they must not set React
+ * state directly.
+ */
+export function onBoardCacheEvicted(listener: EvictionListener): () => void {
+  evictionListeners.add(listener);
+  return () => {
+    evictionListeners.delete(listener);
+  };
+}
+
+/** True when the write landed; false means "cache skipped", never an error.
+ * The save* functions below pass this through so App can show the user that
+ * this device holds no offline copy (2026-12-18). Eviction of the board cache
+ * is reported separately, through onBoardCacheEvicted(). */
 export function safeWrite(key: string, json: string): boolean {
   try {
     localStorage.setItem(key, json);
     return true;
   } catch {
     try {
+      // Reported only when there WAS a board copy to lose — an absent key
+      // means it was already gone (and already reported) or never written
+      // (an empty board has nothing to keep offline). Not for a board write
+      // itself: its own result already says whether the board copy landed.
+      // The getItem is on the failure path only.
+      const hadBoard = key !== KEY_BOARD && localStorage.getItem(KEY_BOARD) !== null;
       localStorage.removeItem(KEY_BOARD);
+      if (hadBoard) for (const l of evictionListeners) l();
       localStorage.setItem(key, json);
       return true;
     } catch {
@@ -258,7 +294,17 @@ export function safeWrite(key: string, json: string): boolean {
  */
 export const CACHE_ACTIVITY_CAP = 300;
 
-function trimCachedActivity(board: BoardState): BoardState {
+/**
+ * Exported (2026-12-18) because the UPLOAD applies the same cap: uploads now
+ * read from memory, which holds up to the server's 5000 entries (~2 MB), where
+ * the old storage-read edit upload carried at most these 300. The server
+ * unions activity by id, so the older entries it already has are not lost.
+ * The cap is NOT airtight: a bulk action can write more than 300 entries in
+ * one go (many sharing a timestamp), and anything beyond the newest 300 that
+ * is still unsynced is dropped. That limit is unchanged from the previous
+ * cache-based upload; Phase 3 (field-level saves) removes it.
+ */
+export function trimCachedActivity(board: BoardState): BoardState {
   if (board.activity.length <= CACHE_ACTIVITY_CAP) return board;
   // Keep the newest N by `at`, preserving the array's original order.
   const keep = new Set(
@@ -285,11 +331,11 @@ export function loadRecords(): PostRecord[] {
  * a write can add and update but never remove. Deletes still work: they are
  * tombstones (`deletedAt`) carrying a newer timestamp, so they win the merge.
  */
-export function saveRecords(records: PostRecord[]): void {
+export function saveRecords(records: PostRecord[]): boolean {
   const onDisk = read<PostRecord[]>(KEY_RECORDS);
   const base = Array.isArray(onDisk) ? onDisk : [];
   const merged = mergeRecords(base, records).records;
-  safeWrite(KEY_RECORDS, JSON.stringify(merged));
+  return safeWrite(KEY_RECORDS, JSON.stringify(merged));
 }
 
 /**
@@ -360,13 +406,16 @@ export function loadBoard(): BoardState {
   return mergeBoard(emptyBoard(), stored);
 }
 
-/** Merge-on-write, never overwrite — same rationale as saveRecords(). */
-export function saveBoard(board: BoardState): void {
+/**
+ * Merge-on-write, never overwrite — same rationale as saveRecords().
+ * Like every save* here, returns whether the cache write landed (2026-12-18).
+ */
+export function saveBoard(board: BoardState): boolean {
   const onDisk = read<BoardState>(KEY_BOARD);
   const base = onDisk && Array.isArray(onDisk.projects) ? mergeBoard(emptyBoard(), onDisk) : emptyBoard();
   // Trimmed BEFORE stringify — the full log stays in memory and on the server;
   // only the cache carries less. See CACHE_ACTIVITY_CAP above.
-  safeWrite(KEY_BOARD, JSON.stringify(trimCachedActivity(mergeBoard(base, board))));
+  return safeWrite(KEY_BOARD, JSON.stringify(trimCachedActivity(mergeBoard(base, board))));
 }
 
 // ---- Extra Work cache -------------------------------------------------------
@@ -381,11 +430,11 @@ export function loadExtraWork(): ExtraWorkState {
 }
 
 /** Merge-on-write, never overwrite — same rationale as saveRecords(). */
-export function saveExtraWork(state: ExtraWorkState): void {
+export function saveExtraWork(state: ExtraWorkState): boolean {
   const onDisk = read<ExtraWorkState>(KEY_EXTRAWORK);
   const base =
     onDisk && Array.isArray(onDisk.entries) ? mergeExtraWork(emptyExtraWork(), onDisk) : emptyExtraWork();
-  safeWrite(KEY_EXTRAWORK, JSON.stringify(mergeExtraWork(base, state)));
+  return safeWrite(KEY_EXTRAWORK, JSON.stringify(mergeExtraWork(base, state)));
 }
 
 export function loadAhjs(): Ahj[] {
@@ -393,8 +442,8 @@ export function loadAhjs(): Ahj[] {
   return Array.isArray(arr) ? arr.map((a) => migrate(a)) : [];
 }
 
-export function saveAhjs(ahjs: Ahj[]): void {
-  safeWrite(KEY_AHJS, JSON.stringify(ahjs));
+export function saveAhjs(ahjs: Ahj[]): boolean {
+  return safeWrite(KEY_AHJS, JSON.stringify(ahjs));
 }
 
 export function buildExport(settings: Settings, records: PostRecord[], ahjs: Ahj[] = []): ExportFile {

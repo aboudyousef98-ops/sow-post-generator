@@ -14,7 +14,8 @@ import { mergeAhjs } from '../../src/lib/ahj';
 import type { Ahj } from '../../src/types';
 import { jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
 import { guardSession } from './lib/sessionGuard';
-import { getSowpostStore } from './lib/store';
+import { MAX_WRITE_ATTEMPTS, pauseAfterConflict } from './lib/retry';
+import { getSowpostStoreStrong } from './lib/store';
 
 // Loose on purpose (same rationale as records.mts): the client owns the full
 // shape; the server only needs the merge keys to be present.
@@ -30,7 +31,11 @@ export default async (req: Request): Promise<Response> => {
   if (!guard.ok) return jsonResponse(guard.status, { error: guard.error }, guard.corsOrigin);
   const cors = guard.corsOrigin;
 
-  const store = getSowpostStore();
+  // Strong reads (2026-12-18): an eventual read can return a copy older than
+  // the last write, so the etag below never matches and the PUT 503s, and a
+  // second device's poll can miss a save. guardSession already reads strong on
+  // every one of these requests, so this adds no new environment requirement.
+  const store = getSowpostStoreStrong();
 
   if (req.method === 'GET') {
     const ahjs = ((await store.get('ahjs', { type: 'json' })) as Ahj[] | null) ?? [];
@@ -44,7 +49,7 @@ export default async (req: Request): Promise<Response> => {
     if (!parsed.success) return jsonResponse(400, { error: 'bad payload' }, cors);
     const incoming = parsed.data.ahjs as unknown as Ahj[];
 
-    for (let attempt = 0; attempt < 5; attempt++) {
+    for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt++) {
       const existing = (await store.getWithMetadata('ahjs', { type: 'json' })) as
         | { data: Ahj[] | null; etag?: string }
         | null;
@@ -59,6 +64,8 @@ export default async (req: Request): Promise<Response> => {
         // `etag` lets the pusher's pollsync skip re-downloading its own write.
         return jsonResponse(200, { ahjs: merged, etag: res.etag }, cors);
       }
+      // Refused write: give the competing writer a moment to commit.
+      await pauseAfterConflict(attempt, MAX_WRITE_ATTEMPTS);
     }
     return jsonResponse(503, { error: 'conflict, retry' }, cors);
   }
