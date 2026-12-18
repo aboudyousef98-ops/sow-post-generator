@@ -11,9 +11,12 @@
 //     copy received, and stripped before anything is compared or sent.
 //
 // A save sends only what changed (diffSettings), and the server applies it to
-// its CURRENT copy — rosters are replaced whole, region leads / default
-// phrases / chip lists per key. MUST MIRROR applyPatch in
-// netlify/functions/lib/teamSettings.ts.
+// its CURRENT copy — region leads / default phrases / chip lists per key, and
+// rosters as "these names added, these removed" (the patch carries the list
+// the edit STARTED from in `base`; see mergeRoster). Before the review fix of
+// 2026-12-18 a roster was replaced whole, so two admins each adding one
+// designer within a poll interval silently lost one of the two names. MUST
+// MIRROR applyPatch / mergeRoster in netlify/functions/lib/teamSettings.ts.
 //
 // Chips are not user-editable yet (see loadSettings in lib/storage.ts), so a
 // chip list received from the server is not used: this device keeps the
@@ -32,6 +35,12 @@ const REGIONS: Region[] = ['HOU', 'DFW', 'OTHER'];
 const PHRASE_KEYS = ['siteSurvey', 'design', 'homeowner'] as const;
 
 export type SettingsPatch = Partial<Pick<TeamSettings, RosterKey>> & {
+  /**
+   * Per roster key in this patch: the list the edit started from. With it the
+   * roster is merged (names added / removed) instead of replaced; without it
+   * ("use my backup for the team", a patch saved by an older build) it is replaced whole.
+   */
+  base?: Partial<Record<RosterKey, string[]>>;
   regionLead?: Partial<Record<Region, string | null>>;
   defaults?: Partial<Settings['defaults']>;
   chips?: Partial<Record<PolishKey, string[]>>;
@@ -104,10 +113,29 @@ export function withLocal(team: TeamSettings, local: { lastAuthor?: string; me?:
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
+/**
+ * A roster edit (`base` → `next`) applied onto `current`. Nobody else touched
+ * the list (or no base is known) → `next` as it is, order included. Otherwise
+ * only the names this edit removed are taken out of `current` and the names
+ * it added are appended — someone else's added name survives.
+ */
+export function mergeRoster(current: string[], base: string[] | undefined, next: string[]): string[] {
+  if (!base || same(current, base)) return next;
+  const removed = base.filter((n) => !next.includes(n));
+  const out = current.filter((n) => !removed.includes(n));
+  for (const n of next) if (!base.includes(n) && !out.includes(n)) out.push(n);
+  return out;
+}
+
 /** Only the parts of `next` that differ from `prev`. Chips are never sent (see header). */
 export function diffSettings(prev: TeamSettings, next: TeamSettings): SettingsPatch {
   const p: SettingsPatch = {};
-  for (const k of ROSTER_KEYS) if (!same(prev[k], next[k])) p[k] = next[k];
+  for (const k of ROSTER_KEYS) {
+    if (!same(prev[k], next[k])) {
+      p[k] = next[k];
+      p.base = { ...p.base, [k]: prev[k] };
+    }
+  }
   for (const r of REGIONS) {
     if ((prev.regionLead[r] ?? null) !== (next.regionLead[r] ?? null)) {
       p.regionLead = { ...p.regionLead, [r]: next.regionLead[r] ?? null };
@@ -128,14 +156,16 @@ export function fullPatch(team: TeamSettings): SettingsPatch {
 
 export function isPatchEmpty(p: SettingsPatch | null | undefined): boolean {
   if (!p) return true;
-  return Object.values(p).every((v) => v === undefined || (typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 0));
+  // `base` only describes roster keys that are in the patch — never a change by itself.
+  const { base: _base, ...parts } = p;
+  return Object.values(parts).every((v) => v === undefined || (typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 0));
 }
 
 /** The patch applied onto `base` (never mutated). */
 export function applyPatch(base: TeamSettings, patch: SettingsPatch | null | undefined): TeamSettings {
   if (!patch) return base;
   const out: TeamSettings = { ...base };
-  for (const k of ROSTER_KEYS) if (patch[k] !== undefined) out[k] = patch[k]!;
+  for (const k of ROSTER_KEYS) if (patch[k] !== undefined) out[k] = mergeRoster(base[k], patch.base?.[k], patch[k]!);
   if (patch.regionLead) out.regionLead = { ...base.regionLead, ...patch.regionLead } as TeamSettings['regionLead'];
   if (patch.defaults) out.defaults = { ...base.defaults, ...patch.defaults };
   if (patch.chips) out.chips = { ...base.chips, ...patch.chips };
@@ -146,7 +176,21 @@ export function applyPatch(base: TeamSettings, patch: SettingsPatch | null | und
 export function mergePatch(older: SettingsPatch | null | undefined, newer: SettingsPatch): SettingsPatch {
   if (!older) return newer;
   const out: SettingsPatch = { ...older };
-  for (const k of ROSTER_KEYS) if (newer[k] !== undefined) out[k] = newer[k];
+  const bases: NonNullable<SettingsPatch['base']> = { ...older.base };
+  for (const k of ROSTER_KEYS) {
+    if (newer[k] === undefined) continue;
+    out[k] = newer[k];
+    // The older edit has not landed: both edits together started from ITS
+    // base. An older whole-list replace (no base) stays a replace; a newer
+    // one makes it a replace.
+    if (older[k] === undefined) {
+      if (newer.base?.[k]) bases[k] = newer.base[k];
+    } else if (!newer.base?.[k]) {
+      delete bases[k];
+    }
+  }
+  if (Object.keys(bases).length) out.base = bases;
+  else delete out.base;
   if (newer.regionLead) out.regionLead = { ...older.regionLead, ...newer.regionLead };
   if (newer.defaults) out.defaults = { ...older.defaults, ...newer.defaults };
   if (newer.chips) out.chips = { ...older.chips, ...newer.chips };
@@ -162,7 +206,12 @@ export function subtractPatch(pending: SettingsPatch | null | undefined, sent: S
   if (!pending) return null;
   const out: SettingsPatch = {};
   for (const k of ROSTER_KEYS) {
-    if (pending[k] !== undefined && !same(pending[k], sent[k])) out[k] = pending[k];
+    if (pending[k] === undefined || same(pending[k], sent[k])) continue;
+    out[k] = pending[k];
+    // What was sent has landed, so what is left started from the sent list
+    // (a part that was never sent keeps its own base).
+    const from = sent[k] ?? pending.base?.[k];
+    if (from) out.base = { ...out.base, [k]: from };
   }
   const sub = <T extends Record<string, unknown>>(a: T | undefined, b: T | undefined): T | undefined => {
     if (!a) return undefined;

@@ -126,6 +126,40 @@ describe('return-to-app gate', () => {
     expect(navActive('Compose')).toBe(true);
   });
 
+  // Review fix 2026-12-18: a /pollsync still in flight when the page was
+  // hidden (a locked phone freezes it mid-air) carries the server's state
+  // from BEFORE the time away. The gate used to join it and release input on
+  // that stale answer; coming back must start a request of its own.
+  it('does not join a refresh that was already in flight before the page was hidden', async () => {
+    const fetchMock = mockFetch();
+    render(<App session={ADMIN} />);
+    await waitFor(() => expect(pillTitle()).toBe('Team synced'));
+    const polls = () => fetchMock.mock.calls.filter(([u]) => String(u).includes('/pollsync')).length;
+
+    // A tick's request goes out and hangs…
+    pollMode = 'hang';
+    const before = polls();
+    await act(async () => void window.dispatchEvent(new Event('focus')));
+    await waitFor(() => expect(polls()).toBe(before + 1));
+    const releaseOld = releasePoll;
+
+    // …the page is hidden with it in flight, and comes back 10 s later.
+    await awayFor(10_000);
+    expect(gateEl()).not.toBeNull();
+    await waitFor(() => expect(polls()).toBe(before + 2)); // a NEW request, not the old one
+
+    // The old request answering does not release input…
+    await act(async () => releaseOld());
+    await act(async () => void (await new Promise((r) => setTimeout(r, 50))));
+    expect(gateEl()).not.toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Compose' }));
+    expect(navActive('Board')).toBe(true);
+
+    // …the one sent after coming back does.
+    await act(async () => releasePoll());
+    await waitFor(() => expect(gateEl()).toBeNull());
+  });
+
   it('a refresh that fails releases input at once', async () => {
     await start();
     pollMode = 'fail';

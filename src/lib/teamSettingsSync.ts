@@ -5,7 +5,15 @@
 // the phone MobileAdmin read the same value and say the same words.
 
 import { createContext } from 'react';
+import type { Settings } from '../types';
 import type { TeamSettings } from './teamSettings';
+
+/**
+ * The settings edit path handed to SettingsTab / MobileAdmin. Pass an updater
+ * for anything that runs later than the render it was created in (a toast's
+ * Undo) so it changes only its own part of the settings on screen THEN.
+ */
+export type SetSettings = (update: Settings | ((latest: Settings) => Settings)) => void;
 
 /**
  *  idle        nothing edited on this page yet

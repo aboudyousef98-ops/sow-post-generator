@@ -93,7 +93,7 @@ import {
   type SettingsPatch,
   type TeamSettings,
 } from './lib/teamSettings';
-import { TeamSettingsSyncContext, type TeamSettingsStatus, type TeamSettingsSync } from './lib/teamSettingsSync';
+import { TeamSettingsSyncContext, type SetSettings, type TeamSettingsStatus, type TeamSettingsSync } from './lib/teamSettingsSync';
 import { syncIndicator, syncIndicatorView } from './lib/syncIndicator';
 import { buildPostHtml, buildPostText } from './lib/template';
 import type { Ahj, PostRecord, RequirementKind, Session, Settings } from './types';
@@ -690,6 +690,8 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
   const settingsUnavailable = useRef(false);
   const settingsSeq = useRef(0);
   const settingsInFlight = useRef(0);
+  /** An edit arrived while a push was on its way — sent when that one settles. */
+  const settingsQueued = useRef(false);
   const seedInFlight = useRef(false);
   const settingsTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [settingsSync, setSettingsSync] = useState<{ status: TeamSettingsStatus; savedAt: Date | null }>({
@@ -778,6 +780,17 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
       if (!sent || !canPushSettingsRef.current || settingsUnavailable.current) return;
       settingsDirty.current = false;
       clearTimeout(settingsTimer.current);
+      // ONE push at a time (review fix, 2026-12-18). Two in flight can land in
+      // either order, and the older one landing last put its older list back
+      // over the newer edit — on the server and, through its answer, on
+      // screen, under "synced to the team". The edit is already in the
+      // pending patch (kept on disk); it goes up when the push in flight
+      // settles. That holds for the page-hide flush too: if the page dies
+      // first, the pending patch is sent on the next open.
+      if (settingsInFlight.current > 0) {
+        settingsQueued.current = true;
+        return;
+      }
       const seq = ++settingsSeq.current;
       settingsInFlight.current++;
       setSettingsSync((s) => ({ ...s, status: 'saving' }));
@@ -798,9 +811,17 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
           settingsPushFailed.current = false;
           reportSettingsSync(true);
           setSettingsSync({ status: pendingSettings.current ? 'saving' : 'saved', savedAt: new Date() });
+          // What was edited while this push was on its way goes up now —
+          // unless that edit is still on its debounce, which sends it.
+          if (settingsQueued.current) {
+            settingsQueued.current = false;
+            if (pendingSettings.current && !settingsDirty.current) pushSettingsRef.current();
+          }
         },
         (e: { status?: number }) => {
           settingsInFlight.current--;
+          // A failed push keeps the whole pending patch; the tick retry sends it.
+          settingsQueued.current = false;
           if (seq !== settingsSeq.current) return;
           if (isSettingsUnavailable(e)) {
             markSettingsUnavailable();
@@ -852,10 +873,17 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
   // The user-edit path (SettingsTab, MobileAdmin, import, reset, the
   // "posting as" pickers). Only what changed against what was ON SCREEN is
   // taken from `next`, and applied to the newest copy — see renderedSettings.
-  const setSettings = useCallback(
-    (next: Settings) => {
+  //
+  // An updater `(latest) => next` is for an action that fires LATER than the
+  // render it was created in (the Undo on a toast): it changes only its own
+  // part of whatever is on screen by then. A whole `Settings` captured when
+  // the toast was made would be diffed against the newer screen and undo
+  // everything changed in between — by this admin or by a poll.
+  const setSettings = useCallback<SetSettings>(
+    (update) => {
       const me = meRef.current;
       const base = renderedSettings.current;
+      const next = typeof update === 'function' ? update(base) : update;
       const patch = diffSettings(toTeam(base, me, teamAuthors()), toTeam(next, me, teamAuthors()));
       // A signed-in device's author is pinned to the session (effect above).
       const lastAuthor = me ?? (next.lastAuthor !== base.lastAuthor ? next.lastAuthor : settingsRef.current.lastAuthor);
@@ -972,6 +1000,19 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
     let pullStartedAt = 0;
     let pullToken = 0;
     let inFlight: Promise<boolean> | null = null;
+    // A request still in flight when the page was hidden was answered — or
+    // will be, or will fail on resume — from BEFORE the time away (a locked
+    // phone freezes it mid-air). The return-to-app gate must not join it:
+    // it would release input on the stale answer, or at once on its failure.
+    // Hiding gives the guard up, so the first pull after coming back is a
+    // new request (review fix, 2026-12-18). The old one keeps its token and
+    // cannot clear the new one's guard.
+    const onHidden = () => {
+      if (document.visibilityState === 'hidden') pullStartedAt = 0;
+    };
+    const onFrozen = () => {
+      pullStartedAt = 0;
+    };
     const pull = (): Promise<boolean> => {
       if (document.visibilityState !== 'visible') return Promise.resolve(false);
       if (inFlight && pullStartedAt && Date.now() - pullStartedAt < POLL_GUARD_MS) return inFlight;
@@ -1013,10 +1054,15 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
     };
     const interval = setInterval(tick, 10000);
     window.addEventListener('focus', tick);
+    // Registered before onVisible, and before the gate's own listener below.
+    document.addEventListener('visibilitychange', onHidden);
+    window.addEventListener('pagehide', onFrozen);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       clearInterval(interval);
       window.removeEventListener('focus', tick);
+      document.removeEventListener('visibilitychange', onHidden);
+      window.removeEventListener('pagehide', onFrozen);
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, [

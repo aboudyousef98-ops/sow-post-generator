@@ -13,13 +13,14 @@ import {
   BACKUP_NOTICE_TEXT,
   TEAM_SETTINGS_SHARED_TEXT,
   TeamSettingsSyncContext,
+  type SetSettings,
   savedLine as teamSavedLine,
 } from '../lib/teamSettingsSync';
 import type { Ahj, PostRecord, Region, Settings } from '../types';
 
 interface Props {
   settings: Settings;
-  setSettings: (s: Settings) => void;
+  setSettings: SetSettings;
   records: PostRecord[];
   setRecords: (r: PostRecord[]) => void;
   ahjs: Ahj[];
@@ -174,7 +175,7 @@ export default function SettingsTab({ settings, setSettings, records, setRecords
     patch({ [key]: snapshot.filter((n) => n !== name) } as Partial<Settings>);
     toast(`Removed ${name} from ${label}.`, {
       label: 'Undo',
-      fn: () => setSettings({ ...settings, [key]: snapshot }),
+      fn: () => setSettings((latest) => ({ ...latest, [key]: snapshot })),
     });
   };
 

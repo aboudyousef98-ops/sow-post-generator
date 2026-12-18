@@ -8,6 +8,7 @@ import type { BoardState } from '../board/types';
 import NotificationBell from '../components/NotificationBell';
 import type { ExtraWorkState } from '../extrawork/types';
 import type { Ahj, PostRecord, Session, Settings } from '../types';
+import type { SetSettings } from '../lib/teamSettingsSync';
 import MobileAdmin from './MobileAdmin';
 import { boardsOfKind, replaceKind } from '../lib/ahj';
 import { todayIso } from '../lib/dates';
@@ -32,7 +33,7 @@ interface Props {
   setRecords: (r: PostRecord[]) => void;
   drafts: PostRecord[];
   settings: Settings;
-  setSettings: (s: Settings) => void;
+  setSettings: SetSettings;
   ahjs: Ahj[];
   setAhjs: (a: Ahj[]) => void;
   extraWork: ExtraWorkState;

@@ -10,7 +10,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import handler from '../settings.mts';
 import pollsync from '../pollsync.mts';
-import { applyPatch, type TeamSettings } from './teamSettings';
+import { applyPatch, mergeRoster, type TeamSettings } from './teamSettings';
 import { sessionCookie, TEST_ADMIN, TEST_MEMBER, testUsers, useTestSessionEnv } from './testSession';
 
 class FakeStore {
@@ -215,6 +215,34 @@ describe('PUT /settings', () => {
     expect(doc.settings!.defaults.siteSurvey).toBe('B wrote this');
   });
 
+  // Review fix 2026-12-18: rosters were replaced whole — the second of two
+  // admins adding a designer within a poll interval wiped the first one's name.
+  it('two admins each add a designer from the same starting list: both names are kept', async () => {
+    store.put('settings', { settings: team(), rev: 1, updatedAt: 'x', updatedBy: 'x' });
+    const base = { designers: ['Khaled Mattar'] };
+    await call('PUT', { body: { patch: { designers: ['Khaled Mattar', 'Imran Haddad'], base } } });
+    const res = await call('PUT', { body: { patch: { designers: ['Khaled Mattar', 'Wesley Bomfim'], base } } });
+    expect(res.status).toBe(200);
+    const doc = (await res.json()) as Doc;
+    expect(doc.settings!.designers).toEqual(['Khaled Mattar', 'Imran Haddad', 'Wesley Bomfim']);
+    expect(doc.settings).not.toHaveProperty('base');
+  });
+
+  it('a stale device removing a name does not drop a name someone else added since', async () => {
+    store.put('settings', { settings: team({ designers: ['Khaled Mattar', 'Diego Banegas', 'Imran Haddad'] }), rev: 4, updatedAt: 'x', updatedBy: 'x' });
+    const res = await call('PUT', {
+      body: { patch: { designers: ['Khaled Mattar'], base: { designers: ['Khaled Mattar', 'Diego Banegas'] } } },
+    });
+    expect(((await res.json()) as Doc).settings!.designers).toEqual(['Khaled Mattar', 'Imran Haddad']);
+  });
+
+  it('a roster patch without a base (an older tab) still replaces the list; a malformed base is refused', async () => {
+    store.put('settings', { settings: team(), rev: 1, updatedAt: 'x', updatedBy: 'x' });
+    const res = await call('PUT', { body: { patch: { designers: ['Only'] } } });
+    expect(((await res.json()) as Doc).settings!.designers).toEqual(['Only']);
+    expect((await call('PUT', { body: { patch: { designers: ['A'], base: { nope: ['A'] } } } })).status).toBe(400);
+  });
+
   it('a write that loses the etag race re-reads and applies the patch onto the NEWER copy', async () => {
     store.put('settings', { settings: team(), rev: 1, updatedAt: 'x', updatedBy: 'x' });
     // Between our read and our write, another device changes designers.
@@ -257,7 +285,13 @@ describe('PUT /settings', () => {
 });
 
 describe('applyPatch', () => {
-  it('replaces rosters whole, merges leads / phrases / chips per key, never mutates the base', () => {
+  it('mergeRoster: same list as the base → the edit as sent; otherwise only its adds and removes', () => {
+    expect(mergeRoster(['A', 'B'], ['A', 'B'], ['B', 'A'])).toEqual(['B', 'A']);
+    expect(mergeRoster(['A', 'B', 'C'], ['A', 'B'], ['A', 'D'])).toEqual(['A', 'C', 'D']);
+    expect(mergeRoster(['A', 'B'], undefined, ['Z'])).toEqual(['Z']);
+  });
+
+  it('without a base replaces rosters whole, merges leads / phrases / chips per key, never mutates the base', () => {
     const base = team();
     const out = applyPatch(base, { authors: ['Only'], regionLead: { OTHER: 'X' }, chips: { homeowner: ['h'] } });
     expect(out.authors).toEqual(['Only']);

@@ -15,12 +15,20 @@
 // unit, except regionLead / defaults / chips, which are patched per sub-key —
 // so a stale device changing the HOU lead cannot undo another device's DFW
 // change, and editing one default phrase cannot revert another.
+//
+// Rosters (review fix, 2026-12-18): a patch may carry `base` — per roster key,
+// the list the edit started from. The roster is then MERGED (names the edit
+// removed are taken out, names it added are appended) when the stored list is
+// no longer that base; before, the whole list was replaced and two admins
+// each adding one designer within a poll interval lost one of the names. A
+// patch without a base for a key (an older client, "use my backup")
+// still replaces that roster whole.
 
 import { z } from 'zod';
 
 export const SETTINGS_KEY = 'settings';
 
-/** The roster keys — each is replaced whole when patched. */
+/** The roster keys — merged when the patch has a `base` for the key, else replaced whole. */
 export const ROSTER_KEYS = ['authors', 'fixedTags', 'designers', 'clrAgents', 'projectManagers', 'utilities'] as const;
 export const REGIONS = ['HOU', 'DFW', 'OTHER'] as const;
 export const PHRASE_KEYS = ['siteSurvey', 'design', 'homeowner'] as const;
@@ -66,9 +74,33 @@ export const SettingsPatchSchema = z
     regionLead: RegionLeadPartial,
     defaults: DefaultsFull.partial(),
     chips: CHIPS,
+    base: z
+      .object({
+        authors: ROSTER,
+        fixedTags: ROSTER,
+        designers: ROSTER,
+        clrAgents: ROSTER,
+        projectManagers: ROSTER,
+        utilities: ROSTER,
+      })
+      .partial()
+      .strict(),
   })
   .partial()
   .strict();
+
+/** Same ceiling as the ROSTER schema — a merge must not grow a list past it. */
+const ROSTER_MAX = 300;
+const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+/** MUST MIRROR mergeRoster in src/lib/teamSettings.ts. */
+export function mergeRoster(current: string[], base: string[] | undefined, next: string[]): string[] {
+  if (!base || sameList(current, base)) return next;
+  const removed = base.filter((n) => !next.includes(n));
+  const out = current.filter((n) => !removed.includes(n));
+  for (const n of next) if (!base.includes(n) && !out.includes(n)) out.push(n);
+  return out.slice(0, ROSTER_MAX);
+}
 
 /**
  * PUT body. `seed` alone: create the team copy only if none exists yet.
@@ -111,7 +143,7 @@ export function applyPatch(base: TeamSettings, patch: SettingsPatch): TeamSettin
   const out: TeamSettings = { ...base };
   for (const key of ROSTER_KEYS) {
     const v = patch[key];
-    if (v !== undefined) out[key] = v;
+    if (v !== undefined) out[key] = mergeRoster(base[key], patch.base?.[key], v);
   }
   if (patch.regionLead) {
     const lead = { ...base.regionLead };

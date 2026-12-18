@@ -12,6 +12,7 @@ import {
   isCustomised,
   isPatchEmpty,
   mergePatch,
+  mergeRoster,
   normaliseTeam,
   shouldKeepBackup,
   shouldSeed,
@@ -56,7 +57,13 @@ describe('diffSettings → patch', () => {
 
   it('one region lead → only that region; one phrase → only that phrase; one roster → only that roster', () => {
     const next = { ...d(), regionLead: { ...d().regionLead, DFW: null }, defaults: { ...d().defaults, homeowner: 'Nope.' }, utilities: ['TNMP'] };
-    expect(diffSettings(d(), next)).toEqual({ regionLead: { DFW: null }, defaults: { homeowner: 'Nope.' }, utilities: ['TNMP'] });
+    expect(diffSettings(d(), next)).toEqual({
+      regionLead: { DFW: null },
+      defaults: { homeowner: 'Nope.' },
+      utilities: ['TNMP'],
+      // the list the edit started from — lets the server merge instead of replace
+      base: { utilities: d().utilities },
+    });
   });
 
   it('a lastAuthor-only change sends nothing', () => {
@@ -97,6 +104,67 @@ describe('applyPatch / mergePatch / subtractPatch', () => {
     expect(out.utilities).toEqual(['Old']);
     expect(out.designers).toEqual(defaultSettings().designers);
     expect(out.regionLead).toEqual({ HOU: null, DFW: 'Z', OTHER: null });
+  });
+});
+
+// Review fix 2026-12-18: a roster used to be replaced whole, so two admins
+// each adding one designer within a poll interval lost one of the two names.
+describe('roster edits are merged, not replaced', () => {
+  const start = ['Khaled', 'Diego'];
+
+  it('two admins each add a name from the same starting list: both names survive', () => {
+    const fromWeb = diffSettings({ ...d(), designers: start }, { ...d(), designers: [...start, 'Imran'] });
+    const fromPhone = diffSettings({ ...d(), designers: start }, { ...d(), designers: [...start, 'Wesley'] });
+    let server = { ...d(), designers: start };
+    server = applyPatch(server, fromWeb);
+    server = applyPatch(server, fromPhone);
+    expect(server.designers).toEqual(['Khaled', 'Diego', 'Imran', 'Wesley']);
+  });
+
+  it('one removes a name while the other adds one: the removal and the addition both hold', () => {
+    const remove = diffSettings({ ...d(), designers: start }, { ...d(), designers: ['Khaled'] });
+    const out = applyPatch({ ...d(), designers: [...start, 'Imran'] }, remove);
+    expect(out.designers).toEqual(['Khaled', 'Imran']);
+  });
+
+  it('nobody else touched the list: the edit lands exactly, order included', () => {
+    expect(mergeRoster(start, start, ['Diego', 'Khaled'])).toEqual(['Diego', 'Khaled']);
+  });
+
+  it('no base (use-my-backup, a patch from an older build) still replaces the list whole', () => {
+    expect(mergeRoster(['A', 'B'], undefined, ['C'])).toEqual(['C']);
+    expect(applyPatch({ ...d(), designers: ['A', 'B'] }, { designers: ['C'] }).designers).toEqual(['C']);
+    expect(fullPatch(d()).base).toBeUndefined();
+  });
+
+  it('a name both added is not doubled', () => {
+    expect(mergeRoster([...start, 'Imran'], start, [...start, 'Imran'])).toEqual([...start, 'Imran']);
+  });
+
+  it('two pending edits to one roster keep the FIRST edit’s starting list', () => {
+    const one = diffSettings({ ...d(), designers: start }, { ...d(), designers: [...start, 'X'] });
+    const two = diffSettings({ ...d(), designers: [...start, 'X'] }, { ...d(), designers: [...start, 'X', 'Y'] });
+    const merged = mergePatch(one, two);
+    expect(merged).toEqual({ designers: [...start, 'X', 'Y'], base: { designers: start } });
+    // …so a replayed pending patch adds X and Y to whatever the team has by then.
+    expect(applyPatch({ ...d(), designers: ['Khaled', 'Diego', 'Other'] }, merged).designers).toEqual(['Khaled', 'Diego', 'Other', 'X', 'Y']);
+  });
+
+  it('a whole-list replace followed by an edit stays a replace; an edit followed by a replace becomes one', () => {
+    const edit = diffSettings({ ...d(), designers: start }, { ...d(), designers: [...start, 'X'] });
+    expect(mergePatch({ designers: start }, edit).base).toBeUndefined();
+    expect(mergePatch(edit, { designers: ['Only'] })).toEqual({ designers: ['Only'] });
+  });
+
+  it('a roster edited again while its push was on its way: what is left starts from the list that was sent', () => {
+    const sent = { designers: [...start, 'X'], base: { designers: start } };
+    const pending = { designers: [...start, 'X', 'Y'], base: { designers: start } };
+    expect(subtractPatch(pending, sent)).toEqual({ designers: [...start, 'X', 'Y'], base: { designers: [...start, 'X'] } });
+    expect(subtractPatch(sent, sent)).toBeNull();
+  });
+
+  it('a base with no roster change is not a change', () => {
+    expect(isPatchEmpty({ base: { designers: start } })).toBe(true);
   });
 });
 

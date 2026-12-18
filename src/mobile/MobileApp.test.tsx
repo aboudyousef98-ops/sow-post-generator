@@ -61,7 +61,8 @@ function Harness({
       setRecords={setRecords}
       drafts={records.filter((r) => r.status === 'draft' && !r.deletedAt)}
       settings={settings}
-      setSettings={(s) => {
+      setSettings={(update) => {
+        const s = typeof update === 'function' ? update(lastSettings ?? settings) : update;
         lastSettings = s;
         setSettings(s);
       }}
@@ -349,6 +350,24 @@ describe('MobileApp shell', () => {
     fireEvent.change(within(sheet).getByPlaceholderText('Add a name'), { target: { value: 'Anas Yaghmour' } });
     fireEvent.keyDown(within(sheet).getByPlaceholderText('Add a name'), { key: 'Enter' });
     expect(lastSettings!.authors).toContain('Anas Yaghmour');
+  });
+
+  // Review fix 2026-12-18 (same as the web SettingsTab): Undo restores the
+  // removed name into the settings as they are NOW, not the whole copy from
+  // the moment of the remove.
+  it('admin: Undo after removing a name keeps what changed since (a poll, another edit)', () => {
+    render(<Harness />);
+    fireEvent.click(screen.getByRole('button', { name: /Admin/ }));
+    fireEvent.click(screen.getByText('Authors (Posting as)'));
+    const sheet = screen.getByRole('dialog', { name: 'Authors (Posting as)' });
+    const chip = within(sheet).getByText('Omar Rajab').closest('.m-roster-chip') as HTMLElement;
+    fireEvent.click(within(chip).getByRole('button', { name: 'Remove' }));
+    expect(lastSettings!.authors).not.toContain('Omar Rajab');
+    // Meanwhile the team copy brought a new HOU lead.
+    lastSettings = { ...lastSettings!, regionLead: { ...lastSettings!.regionLead, HOU: 'Khaled Mattar' } };
+    toasts.find((t) => t.action?.label === 'Undo')!.action!.fn();
+    expect(lastSettings!.authors).toContain('Omar Rajab');
+    expect(lastSettings!.regionLead.HOU).toBe('Khaled Mattar');
   });
 });
 

@@ -17,6 +17,7 @@ import {
   BACKUP_NOTICE_TEXT,
   TEAM_SETTINGS_SHARED_TEXT,
   TeamSettingsSyncContext,
+  type SetSettings,
   savedLine,
 } from '../lib/teamSettingsSync';
 import BottomSheet from './BottomSheet';
@@ -25,7 +26,7 @@ interface Props {
   session: Session;
   onLogout: () => void;
   settings: Settings;
-  setSettings: (s: Settings) => void;
+  setSettings: SetSettings;
   records: PostRecord[];
   setRecords: (r: PostRecord[]) => void;
   ahjs: Ahj[];
@@ -334,11 +335,12 @@ export default function MobileAdmin({
                 <button
                   aria-label="Remove"
                   onClick={() => {
-                    const snapshot = settings[sheet.key];
+                    const key = sheet.key;
+                    const snapshot = settings[key];
                     setSettings({ ...settings, [sheet.key]: snapshot.filter((n) => n !== name) });
                     toast(`Removed ${name} from ${sheet.label}.`, {
                       label: 'Undo',
-                      fn: () => setSettings({ ...settings, [sheet.key]: snapshot }),
+                      fn: () => setSettings((latest) => ({ ...latest, [key]: snapshot })),
                     });
                   }}
                 >

@@ -183,6 +183,43 @@ describe('team settings sync', () => {
     expect(leadOn('DFW')).toBe('Mohammad Refai');
   });
 
+  // Review fix 2026-12-18 (must-fix): a second edit used to start a second
+  // PUT while the first was still on its way. Each carries the whole pending
+  // patch, they can land in either order, and the older one landing last put
+  // the older state back on the server and on screen under "synced".
+  it('one push at a time: an edit made while a push is on its way waits for it, then goes up', async () => {
+    be.doc = { settings: serverTeam(), rev: 1, updatedAt: 'x', updatedBy: 'x' };
+    mockFetch();
+    render(<App session={ADMIN} />);
+    await waitFor(() => expect(pillTitle()).toBe('Team synced'));
+    await openSettings();
+    let open!: () => void;
+    be.hold = new Promise<void>((r) => (open = r));
+    fireEvent.click(within(leadRow('HOU')).getByRole('button', { name: 'Omar Rajab' }));
+    await waitFor(() => expect(be.puts).toHaveLength(1), { timeout: 3000 });
+
+    fireEvent.click(within(leadRow('DFW')).getByRole('button', { name: 'Mohammad Refai' }));
+    // Well past the debounce: still only the one PUT, and the edit is kept on disk.
+    await act(async () => void (await new Promise((r) => setTimeout(r, 1000))));
+    expect(be.puts).toHaveLength(1);
+    expect(JSON.parse(localStorage.getItem('sowpost.settings.pending')!)).toEqual({ regionLead: { HOU: 'Omar Rajab', DFW: 'Mohammad Refai' } });
+    expect(screen.getByText('Saving…')).toBeTruthy();
+    // Neither a poll tick nor a page-hide flush starts a second one.
+    await tick();
+    await act(async () => void window.dispatchEvent(new Event('pagehide')));
+    expect(be.puts).toHaveLength(1);
+
+    be.hold = null;
+    await act(async () => open());
+    await waitFor(() => expect(be.puts).toHaveLength(2), { timeout: 3000 });
+    expect(be.puts[1]).toEqual({ patch: { regionLead: { DFW: 'Mohammad Refai' } } });
+    await screen.findByText(/· synced to the team$/);
+    expect(be.doc!.settings.regionLead).toMatchObject({ HOU: 'Omar Rajab', DFW: 'Mohammad Refai' });
+    expect(leadOn('HOU')).toBe('Omar Rajab');
+    expect(leadOn('DFW')).toBe('Mohammad Refai');
+    expect(localStorage.getItem('sowpost.settings.pending')).toBeNull();
+  });
+
   it('an admin device with customised settings seeds an empty server with them', async () => {
     localStorage.setItem('sowpost.settings', JSON.stringify({ ...defaultSettings(), utilities: ['Local Util'] }));
     mockFetch();

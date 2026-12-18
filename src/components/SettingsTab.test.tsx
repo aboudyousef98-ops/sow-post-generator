@@ -24,7 +24,9 @@ function Harness({ records = [] as PostRecord[] }) {
   return (
     <SettingsTab
       settings={settings}
-      setSettings={(s) => {
+      setSettings={(update) => {
+        // Like App: an updater gets what is on screen NOW.
+        const s = typeof update === 'function' ? update(latestSettings ?? settings) : update;
         latestSettings = s;
         setSettings(s);
       }}
@@ -83,6 +85,22 @@ describe('SettingsTab v2', () => {
     const undo = toasts.find((t) => t.action)!;
     undo.action!.fn();
     expect(latestSettings?.fixedTags).toContain('Tarek Abu Hseini');
+  });
+
+  // Review fix 2026-12-18: Undo used to put back the WHOLE settings object
+  // from the moment of the remove — reverting (and pushing to the team)
+  // anything changed during the 5 s the toast is up.
+  it('Undo after removing a name restores only that roster, not everything changed since', () => {
+    render(<Harness />);
+    const row = rosterRow('Fixed tags');
+    const chip = within(row).getByText('Tarek Abu Hseini').closest('.sv2-chip') as HTMLElement;
+    fireEvent.click(within(chip).getByRole('button', { name: 'Remove' }));
+    const hou = screen.getByText('HOU').closest('.sv2-lead') as HTMLElement;
+    fireEvent.click(within(hou).getByRole('button', { name: 'Omar Rajab' }));
+    expect(latestSettings?.regionLead.HOU).toBe('Omar Rajab');
+    toasts.find((t) => t.action)!.action!.fn();
+    expect(latestSettings?.fixedTags).toContain('Tarek Abu Hseini');
+    expect(latestSettings?.regionLead.HOU).toBe('Omar Rajab');
   });
 
   it('region lead pills: pick a lead, clear with No lead', () => {
