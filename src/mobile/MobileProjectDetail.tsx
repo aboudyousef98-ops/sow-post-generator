@@ -14,13 +14,21 @@
 // automation path. A second copy of either here is how the two boards
 // drifted before Phase 0 item 0.10.
 //
+// Pre-Design rows (Phase 2.4, 2026-12-18) also carry the pre-design
+// analysis — SVT partner (with the one-tap "Pick up"), Pre-Design status and
+// Flag reasons — the three columns the web shows only in its Pre-Design
+// table. MobileBoard decides whether to offer them (`preDesign` present only
+// for a row in that section) and their writes go through ITS applyPatch, the
+// web's funnel for these three fields; the guard is still `blockedReason`.
+//
 // Install date is READ-ONLY, exactly as on the web: it belongs to the linked
 // post and "the board controls Compose, never the opposite" (Aboud,
 // 2026-10-02).
 
 import { useState } from 'react';
 import type { BoardActivity, BoardProject, BoardState } from '../board/types';
-import { activityEntry, labelById, labelTextColor, type ProjectPatch } from '../lib/board';
+import { activityEntry, labelById, labelsFor, labelTextColor, type ProjectPatch } from '../lib/board';
+import { FLAG_REASONS, flagReasonLabels } from '../lib/flagReasons';
 import { formatValue, isEmptyValue, liveFields, readValue, type BoardField, type FieldValue } from '../lib/boardFields';
 import { isColumnHidden } from '../lib/columnPerms';
 import { isoToUs } from '../lib/dates';
@@ -41,8 +49,12 @@ interface Props {
   me: string;
   meUsername: string;
   isAdmin: boolean;
-  /** Why this person may not write `field` on this row, or null. MobileBoard's write guard, asked up front. */
-  blockedReason: (field: string) => string | null;
+  /**
+   * Why this person may not write `field` on this row, or null. MobileBoard's
+   * write guard, asked up front. `patch` carries a value where the rule is by
+   * value (`svtPartner`); without it, "may this person change it at all".
+   */
+  blockedReason: (field: string, patch?: ProjectPatch) => string | null;
   /** Through MobileBoard.guardedPatch — lib/boardEdit's gates and automations. */
   onEdit: (patch: ProjectPatch, activity?: BoardActivity) => void;
   /** A refusal (toast). Raised BEFORE any editor opens (phone convention, Phase 0). */
@@ -53,6 +65,24 @@ interface Props {
   onRestore?: () => void;
   onClose: () => void;
   loading?: boolean;
+  /**
+   * The pre-design analysis editors (Phase 2.4). Present only for a row in
+   * the Pre-Design section — absent, the three rows are not shown at all.
+   */
+  preDesign?: {
+    /** An SVT session: the partner picker narrows to their own name + Unassigned (the web's PersonCell). */
+    svt: boolean;
+    /** The web's one-tap "Pick up" applies (SVT, free row, canSetPartner). */
+    canPickUp: boolean;
+    onPickUp: () => void;
+    /** MobileBoard.applyPatch — the web's funnel for these three fields. */
+    onEdit: (patch: ProjectPatch) => void;
+  };
+  /** Open Slack requests on this row — the web's amber chip (Phase 2.2). */
+  openRequests?: number;
+  /** All live requests on this row, resolved included. */
+  totalRequests?: number;
+  onOpenRequests?: () => void;
 }
 
 /** Only http(s) is ever rendered as a link — a pasted `javascript:` must stay text. */
@@ -73,6 +103,9 @@ function initials(name: string): string {
 
 type Editing =
   | { kind: 'reviewer' }
+  | { kind: 'partner' }
+  | { kind: 'predesignStatus' }
+  | { kind: 'flags' }
   | { kind: 'field'; id: string }
   | { kind: 'text'; key: 'requestedBy' | 'sourceUrl' }
   | null;
@@ -120,6 +153,10 @@ function DetailBody({
   onOpenActivity,
   onRestore,
   onClose,
+  preDesign,
+  openRequests = 0,
+  totalRequests = 0,
+  onOpenRequests,
 }: Props & { project: BoardProject }) {
   const [editing, setEditing] = useState<Editing>(null);
   const [draft, setDraft] = useState('');
@@ -162,7 +199,13 @@ function DetailBody({
     </button>
   );
 
-  const personList = (current: string, onPick: (v: string) => void, opts: { assignMe?: boolean; clearLabel: string }) => (
+  const personList = (
+    current: string,
+    onPick: (v: string) => void,
+    opts: { assignMe?: boolean; clearLabel: string; roster?: string[] },
+  ) => {
+    const roster = opts.roster ?? authors;
+    return (
     <div className="m-sheet-list">
       {opts.assignMe && (
         <button type="button" className="m-sheet-item strong" onClick={() => onPick(me)}>
@@ -171,7 +214,7 @@ function DetailBody({
       )}
       {/* A person no longer on the roster stays visible and selectable — the
           coordinator picker's rule (Phase 0 item 0.2). */}
-      {(current && !authors.includes(current) ? [current, ...authors] : authors).map((a) => (
+      {(current && !roster.includes(current) ? [current, ...roster] : roster).map((a) => (
         <button
           type="button"
           key={a}
@@ -186,7 +229,8 @@ function DetailBody({
         {opts.clearLabel}
       </button>
     </div>
-  );
+    );
+  };
 
   if (editing?.kind === 'reviewer') {
     return (
@@ -200,6 +244,93 @@ function DetailBody({
           },
           { assignMe: true, clearLabel: 'Unassigned' },
         )}
+      </BottomSheet>
+    );
+  }
+
+  // ---- the pre-design analysis (Phase 2.4) -----------------------------------
+
+  if (editing?.kind === 'partner' && preDesign) {
+    const current = (project.svtPartner ?? '').trim();
+    return (
+      <BottomSheet title="SVT partner" sub={project.name} onClose={onClose}>
+        {backBtn}
+        {/* The web's PersonCell (BoardTab ~2733): for SVT the menu is their
+            OWN name plus Unassigned — the full roster would be a menu where
+            every other choice is refused. "Assign to me" only when it is not
+            already them, as there. */}
+        {personList(
+          current,
+          (svtPartner) => {
+            preDesign.onEdit({ svtPartner });
+            back();
+          },
+          // SVT: the roster IS their own name, so no extra "Assign to
+          // me" — it would list them twice.
+          { assignMe: !preDesign.svt && current !== me, clearLabel: 'Unassigned', roster: preDesign.svt ? [me] : authors },
+        )}
+      </BottomSheet>
+    );
+  }
+
+  if (editing?.kind === 'predesignStatus' && preDesign) {
+    const cur = project.preDesignStatusId ?? null;
+    return (
+      <BottomSheet title="Pre-Design status" sub={project.name} onClose={onClose}>
+        {backBtn}
+        <div className="m-label-grid" role="listbox" aria-label="Pre-Design status">
+          {labelsFor(board.labels, 'predesign').map((l) => (
+            <button
+              type="button"
+              key={l.id}
+              role="option"
+              aria-selected={cur === l.id}
+              className={cur === l.id ? 'selected' : ''}
+              style={{ background: l.color, color: labelTextColor(l.color) }}
+              onClick={() => {
+                // The web's LabelCell: tapping the current label clears it.
+                preDesign.onEdit({ preDesignStatusId: cur === l.id ? null : l.id });
+                back();
+              }}
+            >
+              {l.name}
+            </button>
+          ))}
+        </div>
+      </BottomSheet>
+    );
+  }
+
+  if (editing?.kind === 'flags' && preDesign) {
+    const ids = project.flagReasons ?? [];
+    return (
+      <BottomSheet title="Flag reasons" sub={project.name} onClose={onClose}>
+        {backBtn}
+        <div className="m-sheet-list" aria-label="Flag reasons">
+          {FLAG_REASONS.map((r) => (
+            <label key={r.id} className="m-sheet-item">
+              <input
+                type="checkbox"
+                checked={ids.includes(r.id)}
+                // The web's FlagReasonsCell: each tick is its own write,
+                // appended, never re-sorted (an id a newer bot wrote rides
+                // along untouched). The sheet stays open.
+                onChange={(e) =>
+                  preDesign.onEdit({ flagReasons: e.target.checked ? [...ids, r.id] : ids.filter((x) => x !== r.id) })
+                }
+              />
+              {r.label}
+            </label>
+          ))}
+          {ids.length > 0 && (
+            <button type="button" className="m-sheet-item muted" onClick={() => preDesign.onEdit({ flagReasons: [] })}>
+              Clear
+            </button>
+          )}
+          <button type="button" className="m-sheet-primary" onClick={back}>
+            Done
+          </button>
+        </div>
       </BottomSheet>
     );
   }
@@ -428,6 +559,60 @@ function DetailBody({
             {roView('coordinator')}
           </button>
         )}
+        {preDesign && !hidden('svtPartner') && (
+          preDesign.canPickUp ? (
+            // The web's ONE-tap "Pick up" on a free row (BoardTab ~2716).
+            <div className="m-detail-row" data-testid="detail-partner">
+              <span className="m-detail-label">SVT partner</span>
+              <span className="m-detail-value">
+                <span className="m-cell-muted">Unassigned</span>
+              </span>
+              <button
+                type="button"
+                className="m-pickup"
+                title="Pair yourself with this project"
+                onClick={preDesign.onPickUp}
+              >
+                Pick up
+              </button>
+            </div>
+          ) : (
+            <button type="button" className="m-detail-row" onClick={() => tryEdit('svtPartner', () => setEditing({ kind: 'partner' }))}>
+              <span className="m-detail-label">SVT partner</span>
+              <span className="m-detail-value">{project.svtPartner?.trim() || <span className="m-cell-muted">Unassigned</span>}</span>
+              {roView('svtPartner')}
+            </button>
+          )
+        )}
+        {preDesign && !hidden('predesignStatus') && (() => {
+          const pd = labelById(board.labels, project.preDesignStatusId ?? null);
+          return (
+            <button
+              type="button"
+              className="m-detail-row"
+              onClick={() => tryEdit('preDesignStatusId', () => setEditing({ kind: 'predesignStatus' }))}
+            >
+              <span className="m-detail-label">Pre-Design status</span>
+              <span className="m-detail-value">
+                {pd ? (
+                  <span className="m-detail-pill" style={{ background: pd.color, color: labelTextColor(pd.color) }}>
+                    {pd.name}
+                  </span>
+                ) : (
+                  '—'
+                )}
+              </span>
+              {roView('preDesignStatusId')}
+            </button>
+          );
+        })()}
+        {preDesign && !hidden('flagReasons') && (
+          <button type="button" className="m-detail-row" onClick={() => tryEdit('flagReasons', () => setEditing({ kind: 'flags' }))}>
+            <span className="m-detail-label">Flag reasons</span>
+            <span className="m-detail-value">{flagReasonLabels(project.flagReasons).join(', ') || '—'}</span>
+            {roView('flagReasons')}
+          </button>
+        )}
         {!hidden('reviewer') && (
           <button type="button" className="m-detail-row" onClick={() => tryEdit('reviewer', () => setEditing({ kind: 'reviewer' }))}>
             <span className="m-detail-label">Reviewer</span>
@@ -548,6 +733,21 @@ function DetailBody({
             {blockedReason('sourceUrl') ? 'View only' : 'Edit'}
           </button>
         </div>
+
+        {/* The web's amber chip / panel block (Phase 2.2): the designers'
+            Slack requests, read + resolve in their own sheet. */}
+        {onOpenRequests && (
+          <button type="button" className="m-detail-row" onClick={onOpenRequests}>
+            <span className="m-detail-label">Slack requests</span>
+            <span className="m-detail-value">
+              {openRequests > 0 ? (
+                <span className="m-req-dot">● {openRequests} open</span>
+              ) : (
+                <span className="m-cell-muted">{totalRequests === 0 ? 'none' : `${totalRequests} resolved`}</span>
+              )}
+            </span>
+          </button>
+        )}
 
         <button type="button" className="m-detail-row" onClick={onOpenActivity}>
           <span className="m-detail-label">Activity log</span>

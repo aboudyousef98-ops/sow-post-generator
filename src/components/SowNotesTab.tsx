@@ -8,7 +8,7 @@
 
 import { useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { boardsOfKind, livePosts } from '../lib/ahj';
+import { SOW_NOTES_ID, addGeneralNote, boardsOfKind, livePosts, postEditPatch } from '../lib/ahj';
 import type { Ahj, AhjPost, Settings } from '../types';
 import type { Toast } from './Toast';
 import FormatToolbar, { continueList, formatHotkey } from './FormatToolbar';
@@ -23,9 +23,7 @@ interface Props {
   lockedAuthor?: string;
 }
 
-/** Fixed id so two people writing the first note concurrently converge on one
- *  board instead of each creating their own. */
-export const SOW_NOTES_ID = 'sow-general-notes';
+export { SOW_NOTES_ID };
 
 const fmt = (iso: string) =>
   new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -65,25 +63,7 @@ export default function SowNotesTab({ ahjs, setAhjs, settings, setSettings, toas
     if (!text) return;
     const now = new Date().toISOString();
     const post: AhjPost = { id: crypto.randomUUID(), text, by: author, at: now, history: [], pinned: false, updatedAt: now };
-    const cur = ahjsRef.current;
-    const existing = boardsOfKind(cur, 'general').find((b) => !b.deleted);
-    if (existing) {
-      setAhjs(cur.map((a) => (a.id === existing.id ? { ...a, posts: [...a.posts, post] } : a)));
-    } else {
-      // First note ever — create the one and only general board.
-      setAhjs([
-        ...cur,
-        {
-          id: SOW_NOTES_ID,
-          name: 'SOW General Notes',
-          aliases: [],
-          kind: 'general',
-          posts: [post],
-          updatedAt: now,
-          schemaVersion: 1,
-        },
-      ]);
-    }
+    setAhjs(addGeneralNote(ahjsRef.current, post, now));
     setComposer('');
     toast('Note added.');
   };
@@ -95,16 +75,7 @@ export default function SowNotesTab({ ahjs, setAhjs, settings, setSettings, toas
       toast("A note can't be empty. Use Delete instead.");
       return;
     }
-    mutPost(editingId, (p) =>
-      p.text === text
-        ? {}
-        : {
-            text,
-            editedAt: new Date().toISOString(),
-            editedBy: author,
-            history: [{ text: p.text, at: p.editedAt ?? p.at, by: p.editedBy ?? p.by }, ...p.history],
-          },
-    );
+    mutPost(editingId, (p) => postEditPatch(p, text, author, new Date().toISOString()));
     setEditingId(null);
     setEditDraft('');
     toast('Note updated.');

@@ -86,6 +86,64 @@
           opacity: 0.45;
         }
       }
+      /* Phone variant (Phase 2.5): the phone app's header, rows and bottom
+         tab bar. Shown with the same rule as useIsMobile's
+         PHONE_LAYOUT_MEDIA — CSS cannot read the screen's shorter side, so
+         "sideways phone" is the viewport height here (the only difference:
+         a sideways phone with its keyboard open, which nobody boots on). */
+      .boot-skel .boot-phone {
+        display: none;
+      }
+      .boot-skel .boot-m-head {
+        background: #fff;
+        border-block-end: 1px solid #e3e8ea;
+        padding: 12px 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .boot-skel .boot-m-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 14px 16px;
+        border-block-end: 1px solid #e3e8ea;
+        background: #fff;
+      }
+      .boot-skel .boot-m-tabbar {
+        position: fixed;
+        inset-inline: 0;
+        inset-block-end: 0;
+        height: 84px;
+        box-sizing: border-box;
+        padding: 8px max(12px, calc((100% - 720px) / 2));
+        display: flex;
+        gap: 4px;
+        background: #fff;
+        border-block-start: 1px solid #e3e8ea;
+      }
+      .boot-skel .boot-m-tabbar .boot-bone {
+        flex: 1;
+        height: 48px;
+        border-radius: 100px;
+      }
+      @media (max-width: 480px), (pointer: coarse) and (max-height: 480px), (pointer: coarse) and (max-width: 900px) {
+        .boot-skel .boot-desktop {
+          display: none;
+        }
+        .boot-skel .boot-phone {
+          display: block;
+        }
+      }
+      @media (max-height: 480px) {
+        .boot-skel .boot-m-tabbar {
+          height: 52px;
+          padding-block: 4px;
+        }
+        .boot-skel .boot-m-tabbar .boot-bone {
+          height: 44px;
+        }
+      }
       @media (prefers-reduced-motion: reduce) {
         .boot-skel .boot-bone {
           animation: none;
@@ -95,7 +153,7 @@
     <div id="root">
       <div class="boot-skel">
         <p class="boot-hidden" role="status">Loading SOW Operational Tool…</p>
-        <div aria-hidden="true">
+        <div class="boot-desktop" aria-hidden="true">
           <div class="boot-topbar">
             <span class="boot-bone" style="width: 32px; height: 32px; border-radius: 8px"></span>
             <span class="boot-bone" style="width: 150px"></span>
@@ -119,6 +177,42 @@
               <span class="boot-bone" style="width: 60%"></span>
               <span class="boot-bone" style="width: 80%"></span>
             </div>
+          </div>
+        </div>
+        <!-- Phone app (src/mobile/): white header with the logo row, title and
+             filter chips, the board's rows, the bottom tab bar. -->
+        <div class="boot-phone" aria-hidden="true">
+          <div class="boot-m-head">
+            <span class="boot-bone" style="width: 110px; height: 22px"></span>
+            <span class="boot-bone" style="width: 90px; height: 26px"></span>
+            <div style="display: flex; gap: 8px">
+              <span class="boot-bone" style="width: 70px; height: 34px; border-radius: 100px"></span>
+              <span class="boot-bone" style="width: 90px; height: 34px; border-radius: 100px"></span>
+              <span class="boot-bone" style="width: 80px; height: 34px; border-radius: 100px"></span>
+            </div>
+          </div>
+          <div class="boot-m-row">
+            <span class="boot-bone" style="width: 60%"></span>
+            <span class="boot-bone" style="width: 20%; margin-inline-start: auto"></span>
+          </div>
+          <div class="boot-m-row">
+            <span class="boot-bone" style="width: 50%"></span>
+            <span class="boot-bone" style="width: 25%; margin-inline-start: auto"></span>
+          </div>
+          <div class="boot-m-row">
+            <span class="boot-bone" style="width: 65%"></span>
+            <span class="boot-bone" style="width: 18%; margin-inline-start: auto"></span>
+          </div>
+          <div class="boot-m-row">
+            <span class="boot-bone" style="width: 45%"></span>
+            <span class="boot-bone" style="width: 22%; margin-inline-start: auto"></span>
+          </div>
+          <div class="boot-m-tabbar">
+            <span class="boot-bone"></span>
+            <span class="boot-bone"></span>
+            <span class="boot-bone"></span>
+            <span class="boot-bone"></span>
+            <span class="boot-bone"></span>
           </div>
         </div>
       </div>

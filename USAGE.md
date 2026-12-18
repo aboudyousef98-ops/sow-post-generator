@@ -65,6 +65,21 @@ Four main tabs in the navy bar, with sub-tabs underneath:
 Everything about writing posts lives under Compose; future sections of the
 SOW operational tool get their own main tab.
 
+## Phone app or web layout? (2026-12-18)
+
+The tool picks its layout from the device, not from a setting:
+
+- **Phone app** (bottom tab bar) — any phone, upright or sideways; a tablet
+  held upright (touch screen up to 900 px wide); any window 480 px wide or less.
+- **Web layout** (navy top bar) — laptops and desktops with a mouse at any
+  normal window size; a tablet held sideways.
+
+Turning a tablet, or dragging a laptop window narrower or wider, switches
+between the two. **Typing is never lost by a switch:** while you have unsent
+text in a box (an update, a reply, a note, a requirement, a name…), the
+layout waits and switches as soon as you send or clear it. Compose drafts
+save themselves, so they never hold the switch. Search boxes don't count.
+
 ## Daily workflow (designers)
 
 1. Sign in once, then **Compose** opens directly.

@@ -8,6 +8,7 @@ import {
   newRequest,
   openRequestsFor,
   parseSlackPaste,
+  resolveOpenFromLive,
   resolveRequest,
   suggestProject,
 } from './requests';
@@ -121,5 +122,42 @@ describe('mergeBoard carries requests', () => {
     // Boards written before the feature have no key at all.
     expect(mergeBoard(emptyBoard(), { requests: [a] }).requests).toEqual([a]);
     expect(mergeBoard(emptyBoard(), {}).requests).toEqual([]);
+  });
+});
+
+describe('resolveOpenFromLive (Phase 2 review S2)', () => {
+  const T2 = '2026-11-15T12:00:00.000Z';
+  const base = (id: string, over: Partial<ReturnType<typeof newRequest>> = {}) => ({
+    ...newRequest(`request ${id} text here`, 'p1', 'Aboud Yousef', T0),
+    id,
+    ...over,
+  });
+
+  it('resolves the asked ids from the LIVE rows (their current text), stamped by/now', () => {
+    const live = [base('a', { text: 'edited by a teammate since', updatedAt: T1 }), base('b')];
+    const out = resolveOpenFromLive(live, 'p1', ['a', 'b'], 'Omar Rajab', T2);
+    expect(out.map((r) => r.id)).toEqual(['a', 'b']);
+    expect(out[0]).toMatchObject({ text: 'edited by a teammate since', resolvedBy: 'Omar Rajab', resolvedAt: T2, updatedAt: T2 });
+  });
+
+  it('skips a deleted, re-attached, already-resolved or unknown id', () => {
+    const live = [
+      base('del', { deleted: { at: T1, by: 'Aboud Yousef' }, updatedAt: T1 }),
+      base('moved', { projectId: 'p2', updatedAt: T1 }),
+      base('parked', { projectId: null, updatedAt: T1 }),
+      base('done', { resolvedAt: T1, resolvedBy: 'Aboud Yousef', updatedAt: T1 }),
+      base('open'),
+    ];
+    const out = resolveOpenFromLive(live, 'p1', ['del', 'moved', 'parked', 'done', 'gone', 'open'], 'Omar Rajab', T2);
+    expect(out.map((r) => r.id)).toEqual(['open']);
+  });
+
+  it('only the asked ids — another open request on the row is not touched', () => {
+    const out = resolveOpenFromLive([base('a'), base('b')], 'p1', ['b'], 'Omar Rajab', T2);
+    expect(out.map((r) => r.id)).toEqual(['b']);
+  });
+
+  it('no requests at all → nothing', () => {
+    expect(resolveOpenFromLive(undefined, 'p1', ['a'], 'Omar Rajab', T2)).toEqual([]);
   });
 });

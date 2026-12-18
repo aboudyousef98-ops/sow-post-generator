@@ -45,7 +45,7 @@ export default function MessagePolisher({ aiAvailable, onClose }: Props) {
   };
 
   return (
-    <div className="card msg-polisher">
+    <div className="card msg-polisher" data-autosaved="false">
       <div className="msg-polisher-head">
         <h3>Polish a message</h3>
         <button type="button" className="btn link small" onClick={onClose}>

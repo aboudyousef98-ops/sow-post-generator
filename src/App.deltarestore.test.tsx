@@ -165,7 +165,7 @@ async function mount(layout: Layout, server: FakeSyncServer) {
 /** Bottom-tab / top-tab navigation. */
 function go(layout: Layout, where: 'hours' | 'ahj' | 'drafts') {
   if (layout === 'phone') {
-    const label = where === 'hours' ? /^Hours/ : where === 'ahj' ? /^AHJ/ : /^Drafts/;
+    const label = where === 'hours' ? /^Hours/ : where === 'ahj' ? /^Reqs/ : /^Drafts/;
     const bar = document.querySelector('.m-tabbar') as HTMLElement;
     fireEvent.click(within(bar).getByRole('button', { name: label }));
     return;

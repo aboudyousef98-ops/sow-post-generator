@@ -21,6 +21,7 @@ import {
   liveOverrides,
   mondayOf,
   nextDutyDay,
+  putOverride,
   rotationText,
   rotationWeeks,
   seedOrderFrom,
@@ -67,13 +68,7 @@ export default function RotationTab({ board, setBoard, session, roster, toast, t
 
   /** Add or replace one day's override. A removal is a tombstone, never a splice. */
   const saveOverride = (row: Omit<RotationOverride, 'updatedAt' | 'updatedBy'>) => {
-    const stamped: RotationOverride = {
-      ...row,
-      updatedAt: new Date().toISOString(),
-      updatedBy: session?.displayName ?? '',
-    };
-    const rest = (board.rotationOverrides ?? []).filter((o) => o.id !== row.id);
-    setBoard({ ...board, rotationOverrides: [...rest, stamped] });
+    setBoard(putOverride(board, row, session?.displayName ?? '', new Date().toISOString()));
   };
 
   if (!config) {

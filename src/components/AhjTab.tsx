@@ -10,6 +10,7 @@ import {
   livePosts,
   nameConflict,
   normName,
+  postEditPatch,
   searchAhjs,
 } from '../lib/ahj';
 import {
@@ -202,16 +203,7 @@ export default function AhjTab({
       toast("A post can't be empty. Use Delete instead.");
       return;
     }
-    mutPost(selectedId, editingId, (p) =>
-      p.text === text
-        ? {}
-        : {
-            text,
-            editedAt: new Date().toISOString(),
-            editedBy: author,
-            history: [{ text: p.text, at: lastAct(p), by: lastBy(p) }, ...p.history],
-          },
-    );
+    mutPost(selectedId, editingId, (p) => postEditPatch(p, text, author, new Date().toISOString()));
     setEditingId(null);
     setEditDraft('');
     toast('Post updated.');

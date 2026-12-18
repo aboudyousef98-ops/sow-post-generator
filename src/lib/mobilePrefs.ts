@@ -16,6 +16,9 @@
 //     / coordinator that no longer exists, so nobody returns to a list
 //     filtered by something they can no longer see or untick;
 //   • the search text is NOT remembered (a stale search silently hides rows).
+//   • Phase 2.3 (2026-12-18) added `staleOnly` ("Needs attention") and `sort`
+//     (the "Scheduled" preset's install-date order); prefs stored before then
+//     have neither key and load with both off.
 //   • keyed by USERNAME, like column permissions — a display-name rename must
 //     not lose (or leak) someone's view.
 
@@ -32,7 +35,22 @@ export interface MobileBoardPrefs {
   open: Record<MobileSectionKey, boolean>;
   /** Column key → width in px. Only keys the caller knows survive clampWidths. */
   widths: Record<string, number>;
+  /**
+   * "Needs attention" — the web's `Filters.staleOnly` (Phase 2.3,
+   * 2026-12-18). Absent in prefs stored before then → false.
+   */
+  staleOnly: boolean;
+  /**
+   * The list order a view preset chose — only the "Scheduled" preset's
+   * soonest-install-first exists (lib/boardViews.viewPresets). null = the
+   * board's own order. Absent in older prefs → null.
+   */
+  sort: MobileSortKey | null;
 }
+
+/** The sorts a view preset can ask the phone for. */
+export type MobileSortKey = 'installDate';
+const SORT_KEYS: readonly MobileSortKey[] = ['installDate'];
 
 /**
  * Installation Review starts open, as on the desktop (Aboud 2026-11-03: "live
@@ -47,7 +65,16 @@ export const DEFAULT_OPEN: Record<MobileSectionKey, boolean> = {
 };
 
 export function defaultMobileBoardPrefs(): MobileBoardPrefs {
-  return { mine: false, statusId: null, coordinator: null, phaseId: null, open: { ...DEFAULT_OPEN }, widths: {} };
+  return {
+    mine: false,
+    statusId: null,
+    coordinator: null,
+    phaseId: null,
+    open: { ...DEFAULT_OPEN },
+    widths: {},
+    staleOnly: false,
+    sort: null,
+  };
 }
 
 /** null = nobody signed in: nothing is read or written. */
@@ -76,6 +103,8 @@ export function sanitizeMobileBoardPrefs(raw: unknown): MobileBoardPrefs {
   out.statusId = str(r.statusId);
   out.coordinator = str(r.coordinator);
   out.phaseId = str(r.phaseId);
+  out.staleOnly = r.staleOnly === true;
+  out.sort = SORT_KEYS.includes(r.sort as MobileSortKey) ? (r.sort as MobileSortKey) : null;
   if (r.open && typeof r.open === 'object' && !Array.isArray(r.open)) {
     const o = r.open as Record<string, unknown>;
     for (const k of Object.keys(DEFAULT_OPEN) as MobileSectionKey[]) {

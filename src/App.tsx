@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import BoardTab from './board/BoardTab';
 import BotsSettings from './components/BotsSettings';
 import NotificationBell from './components/NotificationBell';
@@ -72,7 +72,8 @@ import { designStamp } from './lib/designStamp';
 import { mergeExtraWork } from './lib/extraWork';
 import type { ExtraWorkEntry, ExtraWorkState } from './extrawork/types';
 import MobileApp from './mobile/MobileApp';
-import { useIsMobile } from './mobile/useIsMobile';
+import { useIsMobile, usePhoneShort } from './mobile/useIsMobile';
+import { useLayoutLatch } from './lib/layoutLatch';
 import { titleCaseName } from './lib/nameCase';
 import { blankRecord, hasContent } from './lib/record';
 import { canSeeExtraWork } from './lib/teamPerms';
@@ -293,7 +294,32 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
   // render keeps landing on Compose so the whole pre-board suite stays valid.
   const [tab, setTab] = useState<Tab>(session ? 'board' : 'compose');
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const isMobile = useIsMobile();
+  // Phone vs web (Phase 2.5, CLAUDE.md "Phone vs web layout rule"): the
+  // layout the device WANTS (useIsMobile), held back by the layout latch
+  // while there is typed, unsent text on screen — a switch swaps the whole
+  // tree below and would throw that text away. The first render is never held.
+  const isMobile = useLayoutLatch(useIsMobile());
+  // <html data-layout="phone|web">: CSS for the phone shell and the things
+  // it shares (toasts, reminder card, sign-in overlay) is scoped by this or
+  // by `.m-app`, never by `max-width: 480px` — the phone app now also runs on
+  // sideways phones and upright tablets. Gateless renders (no session) are web.
+  const phoneShell = isMobile && !!session;
+  // <html data-phone-short>: the phone shell's compact header / tab bar, for
+  // a phone held SIDEWAYS (Phase 2 review M3). Decided in JS from signals an
+  // on-screen keyboard cannot change (usePhoneShort) — the old
+  // `@media (max-height: 480px)` flipped an upright Android phone into
+  // compact mode as soon as its keyboard opened.
+  const phoneShort = usePhoneShort();
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    root.dataset.layout = phoneShell ? 'phone' : 'web';
+    if (phoneShell && phoneShort) root.dataset.phoneShort = '';
+    else delete root.dataset.phoneShort;
+    return () => {
+      delete root.dataset.layout;
+      delete root.dataset.phoneShort;
+    };
+  }, [phoneShell, phoneShort]);
   // Everyone with an ACCOUNT, not Settings.authors — that list is device-local,
   // so Anas and Ya'rob were missing from their own hours screen (2026-10-08).
   // See extraWorkRoster().
@@ -452,11 +478,22 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
     const s = storeSync.current;
     setSyncStatus(s.records && s.ahjs && s.board && s.extrawork && settingsSyncOk.current ? 'synced' : 'local');
   }, []);
+  // Has each store's FIRST sync answered (either way)? The phone's skeletons
+  // (CLAUDE.md skeleton rule; Phase 2 review S1) show only while a store is
+  // empty AND this is false — so an empty store after its first answer shows
+  // its real empty state, and a failed first sync ends the skeleton too.
+  const [firstSynced, setFirstSynced] = useState<Record<SyncStore, boolean>>({
+    records: false,
+    ahjs: false,
+    board: false,
+    extrawork: false,
+  });
   const reportSync = useCallback(
     (store: SyncStore, ok: boolean) => {
       storeSync.current[store] = ok;
       pillDecided.current = true;
       recomputePill();
+      setFirstSynced((prev) => (prev[store] ? prev : { ...prev, [store]: true }));
     },
     [recomputePill],
   );
@@ -2521,6 +2558,13 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
   // iPhone shell (≤480px, design handoff 2026-10-06). Same state and sync as
   // the desktop tree — only the skin changes. Gateless test renders (no
   // session) always use the desktop tree.
+  // Cold start on the phone (Phase 2 review S1): a store that is empty and
+  // whose first sync has not answered yet is LOADING, not empty — the web's
+  // Insights rule (`syncStatus === 'checking'` + empty board), per store.
+  // Offline, nothing is coming: show the empty state, not a skeleton forever.
+  const phoneBoardLoading = online && !firstSynced.board && boardState.projects.length === 0;
+  const phoneReqsLoading = online && !firstSynced.ahjs && ahjs.length === 0;
+
   if (isMobile && session) {
     return (
       <TeamSettingsSyncContext.Provider value={teamSettingsSync}>
@@ -2546,6 +2590,8 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
           cacheOk={cacheShown}
           syncQueue={syncQueue}
           openRotationSignal={rotationPhoneSignal}
+          boardLoading={phoneBoardLoading}
+          reqsLoading={phoneReqsLoading}
           toast={toast}
         />
         <Toasts toasts={toasts} />
@@ -2713,7 +2759,14 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
       {/* The board gets a wider cap than the form tabs — see .page-wide. So
           does Insights: it is a 6-across KPI grid and side-by-side cards, not
           a reading column. */}
-      <main className={tab === 'board' || tab === 'insights' ? 'page page-wide' : 'page'}>
+      <main
+        className={tab === 'board' || tab === 'insights' ? 'page page-wide' : 'page'}
+        // Compose's fields are App state (`current`), written to the live
+        // draft on every keystroke and autosaved — they do not hold the
+        // layout latch (lib/layoutLatch). Its local-state boxes (post
+        // editor, message polisher) opt back in with data-autosaved="false".
+        data-autosaved={tab === 'compose' ? '' : undefined}
+      >
         {tab === 'board' && (
           <BoardTab
             board={boardState}

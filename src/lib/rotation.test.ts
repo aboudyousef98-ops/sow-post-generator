@@ -370,3 +370,36 @@ describe('dutyNotice', () => {
     expect(dutyNotice(c, [override('2026-12-09', '')], '', '2026-12-09', null)).toBeNull();
   });
 });
+
+// ---- putOverride (Phase 2.6) ------------------------------------------------
+import { putOverride } from './rotation';
+
+describe('putOverride', () => {
+  const NOW = '2026-12-18T09:00:00.000Z';
+  const ovr = (id: string, person: string): RotationOverride => ({ id, person, updatedAt: '2026-12-10T00:00:00.000Z', updatedBy: 'x' });
+  const board = { name: 'b', rotationOverrides: [ovr('2026-12-08', 'A'), ovr('2026-12-09', 'B')] };
+
+  it('adds a stamped row and leaves everything else alone', () => {
+    const out = putOverride(board, { id: '2026-12-10', person: 'C', note: 'sick' }, 'Aboud', NOW);
+    expect(out.name).toBe('b');
+    expect(out.rotationOverrides).toEqual([...board.rotationOverrides, { id: '2026-12-10', person: 'C', note: 'sick', updatedAt: NOW, updatedBy: 'Aboud' }]);
+  });
+  it('replaces the same day instead of duplicating it', () => {
+    const out = putOverride(board, { id: '2026-12-08', person: 'Z' }, 'Aboud', NOW);
+    expect(out.rotationOverrides!.filter((o) => o.id === '2026-12-08')).toEqual([{ id: '2026-12-08', person: 'Z', updatedAt: NOW, updatedBy: 'Aboud' }]);
+    expect(out.rotationOverrides).toHaveLength(2);
+  });
+  it('a removal keeps the row as a tombstone', () => {
+    const out = putOverride(board, { ...board.rotationOverrides[0], deletedAt: NOW }, 'Aboud', NOW);
+    const row = out.rotationOverrides!.find((o) => o.id === '2026-12-08')!;
+    expect(row).toMatchObject({ person: 'A', deletedAt: NOW, updatedAt: NOW, updatedBy: 'Aboud' });
+    expect(liveOverrides(out.rotationOverrides).map((o) => o.id)).toEqual(['2026-12-09']);
+  });
+  it('works on a board with no overrides and does not mutate its input', () => {
+    const empty: { rotationOverrides?: RotationOverride[] } = {};
+    const out = putOverride(empty, { id: '2026-12-08', person: '' }, '', NOW);
+    expect(out.rotationOverrides).toEqual([{ id: '2026-12-08', person: '', updatedAt: NOW, updatedBy: '' }]);
+    expect(empty.rotationOverrides).toBeUndefined();
+    expect(board.rotationOverrides).toHaveLength(2);
+  });
+});

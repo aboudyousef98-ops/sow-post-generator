@@ -12,6 +12,7 @@ import type { PostRecord } from '../types';
 import {
   activityEntry,
   autoSortOn,
+  cancelledStatusIds,
   cleanName,
   findDuplicate,
   labelById,
@@ -30,10 +31,24 @@ import {
   ratingGateCopy,
   ruleGateCopy,
 } from '../lib/boardEdit';
-import { installDateOf, sectionForProject, sortByStatus, splitSections } from '../lib/boardViews';
+import {
+  installDateOf,
+  isPresetActive,
+  matchesPerson,
+  needsAttention,
+  NO_FILTERS,
+  sectionForProject,
+  sortByInstallDate,
+  sortByStatus,
+  splitSections,
+  viewPresets,
+  type Filters,
+  type ViewPreset,
+} from '../lib/boardViews';
+import { isWorkingLabel, liveRequests, openRequestsFor, resolveOpenFromLive } from '../lib/requests';
 import { matchesSearch } from '../lib/boardSearch';
 import { liveFields } from '../lib/boardFields';
-import { canEditColumn, MANAGEABLE_COLUMNS } from '../lib/columnPerms';
+import { canEditColumn, isColumnHidden, MANAGEABLE_COLUMNS } from '../lib/columnPerms';
 import {
   clampWidths,
   dropStalePrefs,
@@ -41,14 +56,15 @@ import {
   saveMobileBoardPrefs,
   type MobileBoardPrefs,
   type MobileSectionKey,
+  type MobileSortKey,
 } from '../lib/mobilePrefs';
 import { Bone, SkeletonStatus } from '../components/Skeleton';
 import MobileProjectDetail from './MobileProjectDetail';
 import MobileUpdatesThread from './MobileUpdatesThread';
 import MobileActivityLog from './MobileActivityLog';
-import { canEditField, isSvt } from '../lib/teamPerms';
+import { canClaim, canEditField, canSetPartner, isSvt } from '../lib/teamPerms';
 import type { Session, Team } from '../types';
-import { isoToUs, relativeTime } from '../lib/dates';
+import { isoToUs, relativeTime, todayIso } from '../lib/dates';
 import {
   newUpdate,
   putUpdate,
@@ -58,7 +74,7 @@ import {
   waitingPatch,
   updateCounts,
 } from '../lib/updates';
-import type { BoardActivity, NoteGate, ProjectUpdate, UpdateKind } from '../board/types';
+import type { BoardActivity, NoteGate, ProjectRequest, ProjectUpdate, UpdateKind } from '../board/types';
 import BottomSheet from './BottomSheet';
 import MobileAccountButton from './MobileAccount';
 import { mentionRoster } from '../lib/mentions';
@@ -84,10 +100,11 @@ interface Props {
   openRequest?: { id: string; target: 'thread' | 'activity' } | null;
   onOpenHandled?: () => void;
   /**
-   * The board has not arrived yet (2026-12-18, CLAUDE.md skeleton rule). The
-   * phone board reads the store synchronously today, so nothing sets this
-   * yet; when it is true the archived list and the detail sheet show their
-   * skeletons instead of an empty (misleading) answer. Default false.
+   * The board has not arrived yet (2026-12-18, CLAUDE.md skeleton rule):
+   * App sets it on a cold start — the store is empty and its first sync has
+   * not answered (review S1). The active table, the archived list, the
+   * requests and the detail sheet then show skeletons instead of an empty
+   * (misleading) answer. Default false.
    */
   loading?: boolean;
 }
@@ -97,7 +114,10 @@ type SheetKind =
   | 'filterStatus' | 'filterCoord' | 'filterPhase' | 'updates'
   // Phase 1 (2026-12-18): the project detail sheet (1.3) and the activity
   // log's entry point (1.5 — MobileActivityLog mounts on it).
-  | 'detail' | 'activity';
+  | 'detail' | 'activity'
+  // Phase 2.2 (2026-12-18): one project's Slack requests — the web's amber
+  // chip / project-panel block, read + resolve.
+  | 'requests';
 interface Sheet {
   kind: SheetKind;
   id?: string;
@@ -132,6 +152,46 @@ function ArchivedSkeleton() {
             <Bone style={{ inlineSize: i === 1 ? '40%' : '55%', blockSize: '0.9rem' }} />
             <Bone style={{ inlineSize: '4.5rem', blockSize: '0.75rem' }} />
             <Bone style={{ inlineSize: '4rem', blockSize: '1.6rem', borderRadius: '100px' }} />
+          </div>
+        ))}
+      </SkeletonStatus>
+    </div>
+  );
+}
+
+/**
+ * The active table while the board is still arriving on a cold start
+ * (CLAUDE.md skeleton rule; review S1) — instead of "Nothing matches the
+ * filters." Row geometry of the table: name, coordinator, status pill.
+ */
+function BoardRowsSkeleton() {
+  return (
+    <div className="m-board-skel">
+      <SkeletonStatus message="Loading the board…">
+        {[0, 1, 2, 3, 4].map((i) => (
+          <div key={i} className="m-done-item m-skel-row">
+            <Bone style={{ inlineSize: i % 2 ? '38%' : '52%', blockSize: '0.9rem' }} />
+            <Bone style={{ inlineSize: '5rem', blockSize: '0.75rem' }} />
+            <Bone style={{ inlineSize: '4.5rem', blockSize: '1.4rem', borderRadius: '6px' }} />
+          </div>
+        ))}
+      </SkeletonStatus>
+    </div>
+  );
+}
+
+/**
+ * The Slack-requests sheet while the board is still arriving (CLAUDE.md
+ * skeleton rule, Phase 2.2) — the `.m-req-item` geometry: text, then meta.
+ */
+function RequestsSkeleton() {
+  return (
+    <div className="m-req-list">
+      <SkeletonStatus message="Loading Slack requests…">
+        {[0, 1].map((i) => (
+          <div key={i} className="m-req-item m-skel-row">
+            <Bone style={{ inlineSize: i ? '70%' : '90%', blockSize: '0.9rem' }} />
+            <Bone style={{ inlineSize: '8rem', blockSize: '0.75rem' }} />
           </div>
         ))}
       </SkeletonStatus>
@@ -197,6 +257,10 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
   const [statusFilter, setStatusFilter] = useState<string | null>(initial.statusId);
   const [phaseFilter, setPhaseFilter] = useState<string | null>(initial.phaseId);
   const [coordFilter, setCoordFilter] = useState<string | null>(initial.coordinator);
+  // Phase 2.3 (2026-12-18): "Needs attention" (the web's `staleOnly`) and the
+  // "Scheduled" preset's install-date order — both remembered like the rest.
+  const [staleOnly, setStaleOnly] = useState(initial.staleOnly);
+  const [sort, setSort] = useState<MobileSortKey | null>(initial.sort);
   // Installation Review opens expanded by default, as on the desktop (Aboud
   // 2026-11-03: "live work waiting on someone, not a parking space") — the
   // default lives in lib/mobilePrefs.DEFAULT_OPEN now.
@@ -219,6 +283,8 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
     setStatusFilter(p.statusId);
     setPhaseFilter(p.phaseId);
     setCoordFilter(p.coordinator);
+    setStaleOnly(p.staleOnly);
+    setSort(p.sort);
     setOpen(p.open);
     setColWidths(clampWidths(p.widths, DEFAULT_WIDTHS, MIN_WIDTHS, MAX_WIDTH));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -234,8 +300,10 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
       phaseId: phaseFilter,
       open,
       widths: colWidths,
+      staleOnly,
+      sort,
     });
-  }, [meUsername, mine, statusFilter, coordFilter, phaseFilter, open, colWidths, resizing]);
+  }, [meUsername, mine, statusFilter, coordFilter, phaseFilter, open, colWidths, resizing, staleOnly, sort]);
 
   // A label archived by a teammate while the filter was on: drop the filter
   // rather than keep a list filtered by something no chip can show.
@@ -281,6 +349,25 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
     setGateText('');
     setGateWaitingOn('');
   };
+  /**
+   * The Slack-requests HARD gate (Phase 2.2, 2026-12-18) — the web's
+   * RequestsGateModal as a bottom sheet. The status change is HELD here until
+   * every open request is ticked; `projectId`, never a row snapshot: confirm
+   * re-reads the LIVE row from boardRef.
+   */
+  const [reqGate, setReqGate] = useState<{
+    projectId: string;
+    projectName: string;
+    patch: ProjectPatch;
+    activity?: BoardActivity;
+    open: ProjectRequest[];
+    targetName: string;
+  } | null>(null);
+  const [reqTicked, setReqTicked] = useState<Record<string, boolean>>({});
+  const closeReqGate = () => {
+    setReqGate(null);
+    setReqTicked({});
+  };
   const addRef = useRef<HTMLInputElement>(null);
 
   const updateCountById = useMemo(() => updateCounts(board.updates), [board.updates]);
@@ -306,15 +393,25 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
    * answer both the write guard below and the detail sheet's up-front
    * refusal read, so the two can never disagree (2026-12-18).
    *
+   * Order: archived → column permission → team rule, as on the web.
    * Column permissions (2026-11-15) key on USERNAME; `f_…` team columns are
-   * their own key, as on the desktop cell. The TEAM gate (lib/teamPerms,
-   * 2026-12-08): nothing this screen edits is on the SVT whitelist, so an SVT
-   * session is refused everywhere here — the pre-design analysis has no
-   * phone editor yet (Phase 2), and the phone must not be the one surface
-   * where a guest team can move a SOW row. Archived rows are read-only until
+   * their own key, as on the desktop cell. Archived rows are read-only until
    * restored; restoring (and the archive/delete undo) is the exception.
+   *
+   * The TEAM gate (lib/teamPerms) is the web's `refuseIfTeamBlocked`
+   * (BoardTab ~1458), word for word since Phase 2.4 (2026-12-18), when the
+   * phone gained its Pre-Design editors: an SVT member may write
+   * `preDesignStatusId` / `flagReasons` only on a Pre-Design row paired to
+   * them (`canEditField`), and `svtPartner` is checked BY VALUE
+   * (`canSetPartner`) — their own name on a free row, or clearing their own
+   * claim; never someone else's. Everything else stays refused for SVT, so
+   * the phone is still not a surface where a guest team can move a SOW row.
+   *
+   * `patch` carries the value for the by-value check. Asked WITHOUT it (a
+   * sheet deciding whether to open the partner picker at all), `svtPartner`
+   * answers with `canClaim` — the web's PersonCell `canEdit` (~2739).
    */
-  const blockedReason = (project: BoardProject, field: string): string | null => {
+  const blockedReason = (project: BoardProject, field: string, patch?: ProjectPatch): string | null => {
     if (project.archivedAt && field !== 'archivedAt' && field !== 'deletedAt') {
       return 'Archived — restore it to edit.';
     }
@@ -325,14 +422,36 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
         : (MANAGEABLE_COLUMNS.find((c) => c.key === col)?.label ?? col);
       return `View only — the ${label} column is restricted to specific editors. Ask an admin.`;
     }
-    if (svt && !canEditField(meSession, project, sectionForProject(boardRef.current.labels, project), field)) {
-      return 'View only — SVT edits the Pre-Design analysis on the desktop board.';
+    if (!svt) return null;
+    const section = sectionForProject(boardRef.current.labels, project);
+    if (field === 'svtPartner') {
+      const ok =
+        patch && 'svtPartner' in patch
+          ? canSetPartner(meSession, project, section, String(patch.svtPartner ?? ''))
+          : canClaim(meSession, project, section);
+      return ok ? null : 'You can pick up a free Pre-Design project, or drop your own — not reassign someone else’s.';
+    }
+    if (!canEditField(meSession, project, section, field)) {
+      return 'View only — SVT edits the Pre-Design analysis on projects you are paired on.';
     }
     return null;
   };
+  /**
+   * The web's one-click "Pick up" condition (BoardTab ~2716): an SVT member,
+   * a free row, and `canSetPartner(me)` — which is only true in Pre-Design.
+   * Archived rows never offer it (they are read-only on the phone).
+   */
+  const canPickUp = (p: BoardProject): boolean =>
+    svt &&
+    !p.archivedAt &&
+    // A hidden SVT partner column offers nothing to pick up — the detail
+    // sheet and the web both respect it.
+    !isColumnHidden(boardRef.current.columnPerms, 'svtPartner', meUsername, isAdmin) &&
+    !(p.svtPartner ?? '').trim() &&
+    canSetPartner(meSession, p, sectionForProject(boardRef.current.labels, p), me);
   const refuseIfBlocked = (project: BoardProject, patch: ProjectPatch): boolean => {
     for (const field of Object.keys(patch)) {
-      const why = blockedReason(project, field);
+      const why = blockedReason(project, field, patch);
       if (why) {
         toast(why);
         return true;
@@ -399,6 +518,22 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
   };
 
   /**
+   * Upsert Slack requests in ONE board write — BoardTab.putRequests (~1384)
+   * mirrored exactly: no activity entry (the web writes none), built on
+   * boardRef and advancing it synchronously, because the requests gate's
+   * confirm writes the resolutions and then immediately re-dispatches the
+   * held status change, and that second write must see them or the gate
+   * re-pops forever.
+   */
+  const putRequestsHere = (items: ProjectRequest[]) => {
+    if (!items.length) return;
+    const cur = boardRef.current;
+    const byId = new Map((cur.requests ?? []).map((r) => [r.id, r]));
+    for (const r of items) byId.set(r.id, r);
+    commit({ ...cur, requests: [...byId.values()] });
+  };
+
+  /**
    * The gates, identical in effect AND order to the desktop board — the order
    * lives in lib/boardEdit.editGate, shared since 2026-12-18. Rating and
    * "needs a note" were added here 2026-11 (#3, #6); team-written "require an
@@ -406,43 +541,77 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
    * phone either.
    *
    * The column / SVT guard runs FIRST, on the user's own patch: someone who
-   * may not make the change should not be asked to write a reason for it.
+   * may not make the change should not be asked to write a reason for it —
+   * nor shown the open Slack requests it would have to resolve.
+   *
+   * Returns true when the change LANDED, false when it was refused or a gate
+   * is now holding it — the web's guardedPatch contract (BoardTab ~1585), so
+   * callers can follow up (the requests confirm's toast, the "Working on it"
+   * requests sheet) only when something actually happened.
    */
-  const guardedPatch = (project: BoardProject, patch: ProjectPatch, activity?: BoardActivity) => {
-    if (refuseIfBlocked(project, patch)) return;
+  const guardedPatch = (project: BoardProject, patch: ProjectPatch, activity?: BoardActivity): boolean => {
+    if (refuseIfBlocked(project, patch)) return false;
     const g = editGate(boardRef.current, project, patch, me);
     if (!g) {
       applyWithAutomations(project, patch, activity);
-      return;
+      return true;
     }
     switch (g.type) {
       case 'rating':
         setGate({ project, patch, kind: 'rating', rating: g.stars, rules: g.rules, copy: ratingGateCopy(g.stars), activity });
-        return;
+        break;
       case 'requests':
-        // The Slack-requests hard gate holds on a phone too (2026-11-15), but
-        // the resolve UI is desktop-only — so the move is refused with a
-        // pointer rather than silently slipping the gate.
-        toast('Open Slack requests on this project — resolve them on the desktop board first (amber chip).');
-        return;
+        // Hard gate (Aboud 2026-11-06): open Slack requests must be resolved
+        // before "Ready to submit"/"Done". Since Phase 2.2 (2026-12-18) the
+        // phone resolves them in a sheet, as the web does in its modal; the
+        // confirm re-dispatches this guard, so a needs-a-note or team-rule
+        // gate still runs after it.
+        setReqTicked({});
+        setReqGate({ projectId: project.id, projectName: project.name, patch, activity, open: g.open, targetName: g.target.name });
+        break;
       case 'status-note':
         // Reads the same label flag the desktop board reads, so a status the
         // team gates is gated on a phone too — "Pending Update" included.
         setGate({ project, patch, kind: g.kind, rules: g.rules, waiting: true, copy: statusGate(g.label), activity });
-        return;
+        break;
       case 'rule':
         setGate({
           project,
           patch,
           kind: g.kind,
           rules: g.rules,
-          copy: ruleGateCopy(g.rule, board.labels),
-          why: describeRule(g.rule, board.labels),
+          copy: ruleGateCopy(g.rule, boardRef.current.labels),
+          why: describeRule(g.rule, boardRef.current.labels),
           activity,
         });
-        return;
+        break;
+    }
+    return false;
+  };
+
+  /**
+   * A status pick from the Status sheet — guardedPatch, then the web's SOFT
+   * trigger (BoardTab ~2777): the change landed on a "Working on it" label
+   * and the row has open Slack requests → show them once (the web opens its
+   * project panel with the requests on top). Nothing is blocked.
+   */
+  const pickStatus = (project: BoardProject, statusId: string | null) => {
+    if (!guardedPatch(project, { statusId })) return;
+    const landed = labelById(boardRef.current.labels, statusId);
+    if (isWorkingLabel(landed) && openRequestsFor(boardRef.current.requests, project.id).length > 0) {
+      setSheet({ kind: 'requests', id: project.id });
     }
   };
+
+  /**
+   * The pre-design analysis writes (Phase 2.4, 2026-12-18): SVT partner,
+   * Pre-Design status and Flag reasons all go through applyPatch on the web
+   * (BoardTab ~2720 / ~2740 / ~2817 / ~2850) — a plain write, no gates, no
+   * automations — so they do here too. applyPatch reads the LIVE row and
+   * runs the guard (archived → column → team, partner by value).
+   */
+  const preDesignEdit = (project: BoardProject, patch: ProjectPatch) => applyPatch(project, patch);
+  const pickUp = (project: BoardProject) => applyPatch(project, { svtPartner: me });
 
   /** The desktop's restore, step for step: its own 'restore' entry, `rules: []` (applyPatch). */
   const restore = (project: BoardProject) => {
@@ -455,47 +624,110 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
   // Search is the desktop's own predicate since 2026-12-18 (lib/boardSearch:
   // name AND coordinator, punctuation-folded, every term required) — the
   // phone matched the name only, so "yarob" found nothing here (audit §3.2).
+  //
+  // Phase 2.3 (2026-12-18): "My projects" is the web's `matchesPerson` —
+  // coordinator OR SVT partner (BoardTab ~2205) — so "Mine" means the same on
+  // both boards, and "Needs attention" is the web's `staleOnly` predicate,
+  // shared through lib/boardViews.needsAttention (install date from the
+  // linked post, cancelled rows never flagged).
+  const today = todayIso();
+  /** projectId → install date, from the linked post (read-only, as on the web). */
+  const installByProject = useMemo(() => {
+    const map = new Map<string, string | null>();
+    for (const r of records) {
+      if (!r.projectId || r.deletedAt || map.has(r.projectId)) continue;
+      map.set(r.projectId, installDateOf(linkedPosts(records, r.projectId)));
+    }
+    return map;
+  }, [records]);
+  const cancelledIds = useMemo(() => cancelledStatusIds(board.labels), [board.labels]);
   const filtered = useMemo(
     () =>
       board.projects
         .filter((p) => !p.deletedAt)
         .filter((p) => matchesSearch(p, search))
-        .filter((p) => !mine || p.coordinator === me)
-        .filter((p) => !coordFilter || p.coordinator === coordFilter)
+        .filter((p) => !mine || matchesPerson(p, me))
+        // The web's coordinator filter is matchesPerson too (coordinator OR
+        // SVT partner) — the same person picked must find the same rows.
+        .filter((p) => !coordFilter || matchesPerson(p, coordFilter))
         .filter((p) => !statusFilter || p.statusId === statusFilter)
         .filter((p) => !phaseFilter || p.phaseId === phaseFilter)
+        .filter((p) => !staleOnly || needsAttention(p, installByProject.get(p.id) ?? null, today, cancelledIds))
         .sort((a, b) => b.position - a.position),
-    [board.projects, search, mine, me, coordFilter, statusFilter, phaseFilter],
+    [board.projects, search, mine, me, coordFilter, statusFilter, phaseFilter, staleOnly, installByProject, today, cancelledIds],
   );
   const visible = useMemo(() => liveProjects(filtered), [filtered]);
+
+  /**
+   * The phone's filter state as the web's `Filters` (Phase 2.3), so the view
+   * presets are lit by the SAME `isPresetActive` — the preset definitions are
+   * never re-implemented here. The phone holds one status / coordinator /
+   * Design-Schedule at a time; everything it has no control for is NO_FILTERS.
+   */
+  const asFilters: Filters = {
+    ...NO_FILTERS,
+    search,
+    mine,
+    staleOnly,
+    coordinators: coordFilter ? [coordFilter] : [],
+    statusIds: statusFilter ? [statusFilter] : [],
+    phaseIds: phaseFilter ? [phaseFilter] : [],
+  };
+  const presets = useMemo(() => viewPresets(board.labels), [board.labels]);
+  /** The web's preset click (BoardTab ~3276): a clean slate + the patch, and the sort only when it carries one. */
+  const applyPreset = (v: ViewPreset) => {
+    const f: Filters = { ...NO_FILTERS, ...v.patch };
+    setSearch(f.search);
+    setMine(f.mine);
+    setStaleOnly(f.staleOnly);
+    setCoordFilter(f.coordinators[0] ?? null);
+    setStatusFilter(f.statusIds[0] ?? null);
+    setPhaseFilter(f.phaseIds[0] ?? null);
+    if (v.sort) setSort(v.sort[0]?.id === 'installDate' ? 'installDate' : null);
+  };
   /**
    * Archived rows (Phase 1 item 1.6). The web's "Show archived" widens the
    * table; a phone has no room for that, so they get their own collapsed
    * card at the bottom — read-only, with Restore — and never appear in the
-   * live sections.
+   * live sections (`archivedRows` below).
+   *
+   * The "Scheduled" preset's order (Phase 2.3): soonest install first, rows
+   * with no install date last. Like the web's shared column sort it applies
+   * to every list on the board, and while it is on, auto-sort steps aside
+   * (the web's `autoSort && sorting.length === 0`, BoardTab ~2277).
    */
-  const archivedRows = useMemo(() => filtered.filter((p) => p.archivedAt), [filtered]);
-  const filtersOn = mine || !!statusFilter || !!coordFilter || !!phaseFilter;
+  const filtersOn = mine || !!statusFilter || !!coordFilter || !!phaseFilter || staleOnly;
   // Same sections as the desktop board, same rules (lib/boardViews), every
   // one of them listed: Pre-Design joined 2026-11-15 and Installation Review
   // 2026-12-18 — before that a row moved to review vanished from the phone.
-  const {
-    active: activeUnsorted,
-    preDesign,
-    installReview,
-    outOfScope,
-    completed,
-  } = useMemo(() => splitSections(visible, board.labels), [visible, board.labels]);
+  //
+  // Auto-sort is TEAM state, so a phone reads the same ordered board as a
+  // laptop (Aboud 2026-11-05). There is no drag to reorder here; the only
+  // sort that outranks it is a view preset's, exactly as a column sort
+  // outranks it on the web.
+  const { active, preDesign, installReview, outOfScope, completed, archivedRows } = useMemo(() => {
+    const s = splitSections(visible, board.labels);
+    const bySort = (rows: BoardProject[]) =>
+      sort === 'installDate' ? sortByInstallDate(rows, (p) => installByProject.get(p.id) ?? null) : rows;
+    return {
+      active: sort ? bySort(s.active) : autoSortOn(board) ? sortByStatus(s.active, board.labels) : s.active,
+      preDesign: bySort(s.preDesign),
+      installReview: bySort(s.installReview),
+      outOfScope: bySort(s.outOfScope),
+      completed: bySort(s.completed),
+      archivedRows: bySort(filtered.filter((p) => p.archivedAt)),
+    };
+  }, [visible, filtered, board, sort, installByProject]);
 
-  /**
-   * Auto-sort is TEAM state, so a phone reads the same ordered board as a
-   * laptop (Aboud 2026-11-05). There is no column sort here to defer to, and
-   * no drag to reorder, so it simply applies when it is on.
-   */
-  const active = useMemo(
-    () => (autoSortOn(board) ? sortByStatus(activeUnsorted, board.labels) : activeUnsorted),
-    [board, activeUnsorted],
-  );
+  /** Open Slack requests per row — the web's openReqCountById (BoardTab ~1371). */
+  const openReqCountById = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const r of board.requests ?? []) {
+      if (r.deleted || r.resolvedAt || !r.projectId) continue;
+      map.set(r.projectId, (map.get(r.projectId) ?? 0) + 1);
+    }
+    return map;
+  }, [board.requests]);
 
   const startResize = (key: string, e: React.PointerEvent) => {
     e.preventDefault();
@@ -586,7 +818,47 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
+        {/* The web's view presets (Phase 2.3, BoardTab ~3264): ONE control,
+            one visible selection, from lib/boardViews.viewPresets and lit by
+            isPresetActive over the phone's filters — a filter state matching
+            no preset lights nothing. One line, scrolls sideways. */}
+        <div className="m-views" role="group" aria-label="View">
+          {presets.map((v) => (
+            <button
+              key={v.id}
+              type="button"
+              className="m-view"
+              aria-pressed={isPresetActive(asFilters, v)}
+              title={v.title}
+              onClick={() => applyPreset(v)}
+            >
+              {v.label}
+            </button>
+          ))}
+        </div>
         <div className="m-chips">
+          {/* "Needs attention" and the preset's sort are never invisible:
+              each shows as its own lit chip, one tap to remove. */}
+          {staleOnly && (
+            <button
+              type="button"
+              className="m-chip on"
+              aria-label="Needs attention — remove this filter"
+              onClick={() => setStaleOnly(false)}
+            >
+              Needs attention ✕
+            </button>
+          )}
+          {sort === 'installDate' && (
+            <button
+              type="button"
+              className="m-chip on"
+              aria-label="Soonest install first — remove this sort"
+              onClick={() => setSort(null)}
+            >
+              Soonest install first ✕
+            </button>
+          )}
           <button className={`m-chip ${mine ? 'on' : ''}`} onClick={() => setMine(!mine)}>
             My projects
           </button>
@@ -609,6 +881,7 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
                 setStatusFilter(null);
                 setCoordFilter(null);
                 setPhaseFilter(null);
+                setStaleOnly(false);
               }}
             >
               Clear filters
@@ -657,6 +930,17 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
                 <tr key={p.id}>
                   <td className="m-col-sticky m-cell-name" onClick={() => setSheet({ kind: 'menu', id: p.id })}>
                     <span className="m-cell-name-text">{p.name}</span>
+                    {/* The web's amber chip (BoardTab ~2561): designers'
+                        requests still open on this row. The row menu lists
+                        them (Phase 2.2). */}
+                    {(openReqCountById.get(p.id) ?? 0) > 0 && (
+                      <span
+                        className="m-req-dot"
+                        title={`${openReqCountById.get(p.id)} open Slack request${openReqCountById.get(p.id) === 1 ? '' : 's'} from the designers — resolve before Done`}
+                      >
+                        ● {openReqCountById.get(p.id)}
+                      </span>
+                    )}
                     <span className="m-cell-dots">⋯</span>
                   </td>
                   <td onClick={() => setSheet({ kind: 'person', id: p.id })}>
@@ -703,7 +987,12 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
             })}
           </tbody>
         </table>
-        {active.length === 0 && <p className="m-empty">Nothing matches the filters.</p>}
+        {active.length === 0 &&
+          (loading ? (
+            <BoardRowsSkeleton />
+          ) : (
+            <p className="m-empty">Nothing matches the filters.</p>
+          ))}
 
         {!svt && (
         <div className="m-add-row">
@@ -736,14 +1025,18 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
             {open.predesign && (
               <div className="m-done-list">
                 {preDesign.map((c) => {
-                  const partner = (c.svtPartner ?? '').trim();
+                  // A hidden SVT partner column hides the name here too.
+                  const partner = isColumnHidden(board.columnPerms, 'svtPartner', meUsername, isAdmin)
+                    ? ''
+                    : (c.svtPartner ?? '').trim();
                   return (
                     <div key={c.id} className="m-done-item">
-                      {/* Opens the detail sheet (phone-parity 1.3, 2026-12-18) so
-                          Reviewer / Install date / team columns / source are
-                          readable for Pre-Design rows too. Its per-field guard
-                          is blockedReason — the web's column rules, plus the
-                          SVT refusal; no inline cell editing on this card. */}
+                      {/* Opens the detail sheet (phone-parity 1.3, 2026-12-18) —
+                          which, for a Pre-Design row, also carries the
+                          pre-design analysis editors (Phase 2.4): SVT partner,
+                          Pre-Design status, Flag reasons. Its per-field guard
+                          is blockedReason — the web's column rules, then the
+                          web's team rule. No other inline editing here. */}
                       <button type="button" className="m-done-name m-done-open" onClick={() => setSheet({ kind: 'detail', id: c.id })}>
                         {c.name}
                       </button>
@@ -751,14 +1044,26 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
                           a pre-design project has two owners, and a card that
                           showed only the coordinator was the half of the pair
                           the SVT member could not find themselves in.
-                          Read-only here — the pairing is picked up on the
-                          desktop board, where the one-click "Pick up" lives.
                           "+ <name>" rather than a second plain column: it is
                           one line, and the + says these two are a pair. */}
                       <span className="m-done-coord">
                         {c.coordinator || 'Unassigned'}
                         {partner ? ` + ${partner}` : ''}
                       </span>
+                      {/* The web's ONE-tap "Pick up" (BoardTab ~2716) for an
+                          SVT member on a free row — same condition, same
+                          write (applyPatch, no automations). */}
+                      {canPickUp(c) && (
+                        <button
+                          type="button"
+                          className="m-pickup"
+                          title="Pair yourself with this project"
+                          aria-label={`Pick up ${c.name}`}
+                          onClick={() => pickUp(c)}
+                        >
+                          Pick up
+                        </button>
+                      )}
                       <span className="m-done-pill">
                         {labelById(board.labels, c.preDesignStatusId ?? null)?.name ?? 'Pre-Design'}
                       </span>
@@ -890,7 +1195,7 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
                   onClick={() => {
                     const next = cur === l.id ? null : l.id;
                     close();
-                    if (key === 'statusId') guardedPatch(target, { statusId: next });
+                    if (key === 'statusId') pickStatus(target, next);
                     else applyPatch(target, { phaseId: next });
                   }}
                 >
@@ -1105,6 +1410,113 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
         </BottomSheet>
       )}
 
+      {/* The Slack-requests hard gate (Phase 2.2) — the web's
+          RequestsGateModal (board/RequestsModal.tsx), same words. Held until
+          every request is ticked; dismissing writes nothing. */}
+      {reqGate && (
+        <BottomSheet title="Open Slack requests" sub={reqGate.projectName} onClose={closeReqGate}>
+          <div className="m-req-gate">
+            <p className="m-req-head">
+              {reqGate.open.length} open Slack request{reqGate.open.length === 1 ? '' : 's'} on {reqGate.projectName}
+            </p>
+            <p className="m-sheet-hint">
+              The designers asked for these. Confirm each one is actually DONE — the wire ordered, the call made —
+              before the project moves to “{reqGate.targetName}”.
+            </p>
+            <div className="m-req-list">
+              {reqGate.open.map((r) => (
+                <div key={r.id} className={`m-req-item ${reqTicked[r.id] ? 'done' : ''}`}>
+                  <div className="m-req-text">{r.text}</div>
+                  <label className="m-req-tick">
+                    <input
+                      type="checkbox"
+                      checked={reqTicked[r.id] ?? false}
+                      onChange={(e) => setReqTicked((t) => ({ ...t, [r.id]: e.target.checked }))}
+                    />
+                    Resolved — this is done
+                  </label>
+                </div>
+              ))}
+            </div>
+            <button
+              type="button"
+              className="m-sheet-primary"
+              disabled={!reqGate.open.every((r) => reqTicked[r.id])}
+              onClick={() => {
+                // The web's onConfirm (BoardTab ~4128): write the
+                // resolutions, then re-dispatch the HELD change through the
+                // guard on the LIVE row, so a needs-a-note or team-rule gate
+                // still gets its say behind this one.
+                const held = reqGate;
+                // From the LIVE requests (lib/requests.resolveOpenFromLive): a
+                // request a teammate deleted, moved to another project or
+                // already resolved while this sheet was open is left alone.
+                putRequestsHere(
+                  resolveOpenFromLive(boardRef.current.requests, held.projectId, held.open.map((r) => r.id), me),
+                );
+                closeReqGate();
+                const cur = boardRef.current.projects.find((p) => p.id === held.projectId);
+                if (cur && guardedPatch(cur, held.patch, held.activity)) {
+                  toast(`${held.projectName} → ${held.targetName}.`);
+                }
+              }}
+            >
+              Resolve {reqGate.open.length === 1 ? 'it' : 'all'} and set “{reqGate.targetName}”
+            </button>
+            <button type="button" className="m-sheet-clear" onClick={closeReqGate}>
+              Cancel
+            </button>
+          </div>
+        </BottomSheet>
+      )}
+
+      {/* One project's Slack requests (Phase 2.2) — the web's project-panel
+          block (UpdatesPanel ~388): open ones with "Mark resolved", resolved
+          ones with who resolved them. Reached from the row menu, the detail
+          sheet, and — once — when a row moves to "Working on it" with
+          requests open (the web's soft trigger). Resolving is open to anyone
+          who can see the row, exactly as in the web panel. Capturing new
+          requests ("Paste from Slack" / "Add request") stays on the desktop. */}
+      {sheet?.kind === 'requests' && (target || loading) && (
+        <BottomSheet title="Slack requests" sub={target?.name} onClose={close}>
+          {loading || !target ? (
+            <RequestsSkeleton />
+          ) : (
+            (() => {
+              const rows = liveRequests(board.requests).filter((r) => r.projectId === target.id);
+              const openReqs = rows.filter((r) => !r.resolvedAt);
+              const resolved = rows.filter((r) => r.resolvedAt);
+              return (
+                <div className="m-req-list">
+                  {rows.length === 0 && <p className="m-sheet-hint">No Slack requests on this project.</p>}
+                  {openReqs.map((r) => (
+                    <div key={r.id} className="m-req-item">
+                      <div className="m-req-text">{r.text}</div>
+                      <div className="m-req-meta">
+                        <span>added by {r.addedBy}</span>
+                        <button
+                          type="button"
+                          className="m-req-resolve"
+                          onClick={() => putRequestsHere(resolveOpenFromLive(boardRef.current.requests, target.id, [r.id], me))}
+                        >
+                          Mark resolved
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                  {resolved.map((r) => (
+                    <div key={r.id} className="m-req-item done">
+                      <div className="m-req-text">{r.text}</div>
+                      <div className="m-req-meta">✓ resolved by {r.resolvedBy}</div>
+                    </div>
+                  ))}
+                </div>
+              );
+            })()
+          )}
+        </BottomSheet>
+      )}
+
       {sheet?.kind === 'detail' && (target || loading) && (
         <MobileProjectDetail
           project={target}
@@ -1115,10 +1527,29 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
           me={me}
           meUsername={meUsername}
           isAdmin={isAdmin}
-          blockedReason={(field) => (target ? blockedReason(target, field) : 'Loading…')}
+          blockedReason={(field, patch) => (target ? blockedReason(target, field, patch) : 'Loading…')}
           // Every write through guardedPatch: lib/boardEdit's gates, then its
           // automation path — the desktop's order, the desktop's rules.
-          onEdit={(patch, activity) => target && guardedPatch(target, patch, activity)}
+          onEdit={(patch, activity) => {
+            if (target) guardedPatch(target, patch, activity);
+          }}
+          // Phase 2.4: the pre-design analysis, offered only for a row in the
+          // Pre-Design section (the web scopes these columns to that table),
+          // written through applyPatch as the web does.
+          preDesign={
+            target && sectionForProject(board.labels, target) === 'predesign'
+              ? {
+                  svt,
+                  canPickUp: canPickUp(target),
+                  onPickUp: () => pickUp(target),
+                  onEdit: (patch) => preDesignEdit(target, patch),
+                }
+              : undefined
+          }
+          // Phase 2.2: the web's amber chip, as a row of the sheet.
+          openRequests={target ? (openReqCountById.get(target.id) ?? 0) : 0}
+          totalRequests={target ? liveRequests(board.requests).filter((r) => r.projectId === target.id).length : 0}
+          onOpenRequests={() => target && setSheet({ kind: 'requests', id: target.id })}
           onRefuse={(why) => toast(why)}
           onOpenSheet={(kind) => target && setSheet({ kind, id: target.id })}
           onOpenActivity={() => target && setSheet({ kind: 'activity', id: target.id })}
@@ -1170,6 +1601,12 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
               onClick={() => setSheet({ kind: 'updates', id: target.id })}
             >
               Updates ({updateCountById.get(target.id) ?? 0})
+            </button>
+            {/* The web's amber chip (Phase 2.2): the designers' requests. */}
+            <button className="m-sheet-item" onClick={() => setSheet({ kind: 'requests', id: target.id })}>
+              {(openReqCountById.get(target.id) ?? 0) > 0
+                ? `Slack requests (${openReqCountById.get(target.id)} open)`
+                : 'Slack requests'}
             </button>
             <button className="m-sheet-item" onClick={() => setSheet({ kind: 'activity', id: target.id })}>
               Activity log

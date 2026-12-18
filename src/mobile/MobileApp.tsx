@@ -1,5 +1,5 @@
 // iPhone shell (design handoff 2026-10-06): bottom tab bar Board · Drafts ·
-// AHJ · Hours · Admin (Admin only for admins). Replaces the desktop layout
+// Reqs · Hours · Admin (Admin only for admins). Replaces the desktop layout
 // under 480px — same state, same sync, different skin. Compose stays
 // desktop-only by design; the phone reviews, edits the board, logs hours.
 
@@ -10,13 +10,12 @@ import type { ExtraWorkState } from '../extrawork/types';
 import type { Ahj, PostRecord, Session, Settings } from '../types';
 import type { SetSettings } from '../lib/teamSettingsSync';
 import MobileAdmin from './MobileAdmin';
-import { boardsOfKind, replaceKind } from '../lib/ahj';
 import { todayIso } from '../lib/dates';
-import { liveOverrides } from '../lib/rotation';
+import { liveOverrides, putOverride } from '../lib/rotation';
 import { canSeeExtraWork } from '../lib/teamPerms';
 import { syncIndicatorView, type SyncIndicator, type SyncQueueInfo } from '../lib/syncIndicator';
 import { MobileAccountContext } from './MobileAccount';
-import MobileAhj from './MobileAhj';
+import MobileRequirements from './MobileRequirements';
 import MobileBoard from './MobileBoard';
 import MobileDrafts from './MobileDrafts';
 import MobileHours from './MobileHours';
@@ -50,6 +49,11 @@ interface Props {
   cacheOk: boolean;
   /** Phase 3 edit queue (switch on only) — the same info the web top bar gets. */
   syncQueue?: SyncQueueInfo;
+  /** The board / the requirements store has not arrived yet (cold start —
+   * App: empty store, first sync not answered, online). Drives the screens'
+   * skeletons (CLAUDE.md skeleton rule). */
+  boardLoading?: boolean;
+  reqsLoading?: boolean;
   /** Bumped by App when a toast action asks to open the rotation sheet. */
   openRotationSignal?: number;
   toast: (text: string, action?: { label: string; fn: () => void }) => void;
@@ -64,6 +68,10 @@ export default function MobileApp(props: Props) {
   const [screen, setScreen] = useState<MobileScreen>('board');
   const ahjsLatest = useRef(props.ahjs);
   ahjsLatest.current = props.ahjs;
+  // The LATEST board for the admin day editor's write (Phase 2.6): a save must
+  // not rebuild from the render the sheet was opened in.
+  const boardLatest = useRef(props.board);
+  boardLatest.current = props.board;
   const [draftOpenId, setDraftOpenId] = useState<string | null>(null);
   // "Open History" on a "lives in History" toast (2026-12-18): the phone now
   // has a History, so the posted-project notices point at it.
@@ -102,7 +110,7 @@ export default function MobileApp(props: Props) {
   const tabs: [MobileScreen, string][] = [
     ['board', 'Board'],
     ['drafts', 'Drafts'],
-    ['ahj', 'AHJ'],
+    ['ahj', 'Reqs'],
     ...(canSeeHours ? ([['hours', 'Hours']] as [MobileScreen, string][]) : []),
     ...(isAdmin ? ([['admin', 'Admin']] as [MobileScreen, string][]) : []),
   ];
@@ -132,6 +140,17 @@ export default function MobileApp(props: Props) {
           overrides={liveOverrides(props.board.rotationOverrides)}
           today={todayIso()}
           openSignal={rotationSignal}
+          // Admin only — the same test as the web RotationTab. A member gets
+          // neither prop, so the sheet is exactly the read-only one.
+          onSaveOverride={
+            isAdmin
+              ? (row) =>
+                  props.setBoard(
+                    putOverride(boardLatest.current, row, session.displayName, new Date().toISOString()),
+                  )
+              : undefined
+          }
+          roster={isAdmin ? props.roster : undefined}
         />
       )}
       {screen === 'board' && (
@@ -148,6 +167,7 @@ export default function MobileApp(props: Props) {
           onOpenDraft={openDraftFromBoard}
           openRequest={boardOpen}
           onOpenHandled={() => setBoardOpen(null)}
+          loading={props.boardLoading}
         />
       )}
       {screen === 'drafts' && (
@@ -167,17 +187,18 @@ export default function MobileApp(props: Props) {
           stampNoteCheck={stampNoteCheck}
         />
       )}
-      {/* AHJ boards only — the same store now also holds Utility / Funding /
-          General boards, which are desktop-managed (2026-10-08). The setter
-          stitches this slice back so the other kinds survive. */}
+      {/* Requirements (Phase 2.1): AHJ · Utility · Funding · SOW Notes, all in
+          the one store. Each kind gets its slice; writes stitch back onto the
+          LATEST store (ahjsLatest), not the render a toast's Undo was raised in. */}
       {screen === 'ahj' && (
-        <MobileAhj
-          ahjs={boardsOfKind(props.ahjs, 'ahj')}
-          // The other kinds from the LATEST render, not the one a toast's Undo
-          // was raised in (the web tab does the same with App's memory).
-          setAhjs={(next) => props.setAhjs(replaceKind(ahjsLatest.current, 'ahj', next))}
+        <MobileRequirements
+          ahjs={props.ahjs}
+          setAhjs={props.setAhjs}
+          getLatest={() => ahjsLatest.current}
           me={session.displayName}
+          username={session.username}
           toast={props.toast}
+          loading={props.reqsLoading}
         />
       )}
       {/* SOW-team only (lib/teamPerms.canSeeExtraWork) — guarded again here,

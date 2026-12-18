@@ -165,6 +165,39 @@ export function agingState(
   return 'none';
 }
 
+/**
+ * The "Needs attention" filter (`Filters.staleOnly`) for one row: aging says
+ * stale or overdue, and the row is not cancelled — a cancelled project is
+ * parked and never flagged (Aboud 2026-11-24). Extracted from BoardTab's
+ * filter chain on 2026-12-18 (Phase 2.3) so the phone board's preset asks the
+ * very same question; `installIso` is the linked post's date (installDateOf).
+ */
+export function needsAttention(
+  project: BoardProject,
+  installIso: string | null,
+  todayIso: string,
+  cancelledIds: Set<string>,
+): boolean {
+  return !(project.statusId && cancelledIds.has(project.statusId)) && agingState(project, installIso, todayIso) !== 'none';
+}
+
+/**
+ * Soonest install first, rows with no install date LAST, the incoming order
+ * kept among equals — the web's "Scheduled" preset sort (the Install date
+ * column's `sortUndefined: 'last'`, a stable sort), for lists that have no
+ * TanStack table behind them (the phone board, Phase 2.3). Copies; never
+ * sorts the caller's array in place.
+ */
+export function sortByInstallDate(
+  projects: BoardProject[],
+  installOf: (p: BoardProject) => string | null | undefined,
+): BoardProject[] {
+  return projects
+    .map((p, i) => ({ p, i, d: installOf(p) || '' }))
+    .sort((a, b) => (a.d && b.d ? a.d.localeCompare(b.d) : a.d ? -1 : b.d ? 1 : 0) || a.i - b.i)
+    .map((x) => x.p);
+}
+
 export function agingTitle(state: AgingState, project: BoardProject, installIso: string | null, todayIso: string): string {
   if (state === 'overdue') return `Install date passed ${daysSince(installIso ?? '', todayIso)} day(s) ago`;
   if (state === 'stale') return `No change in ${daysSince(project.updatedAt, todayIso)} days`;

@@ -1,38 +1,49 @@
-// Mobile AHJ Requirements (iPhone design handoff 2026-10-06): searchable list
-// (name/alias + full-text post hits with a highlight) → requirements board
-// with a composer, pinned-first posts, pin/unpin and delete with Undo.
+// Mobile Requirements boards (iPhone design handoff 2026-10-06; generalised by
+// kind in Phase 2.1): searchable list (name/alias + full-text post hits with a
+// highlight) → requirements board with a composer, pinned-first posts, edit,
+// pin/unpin and delete with Undo. Used for AHJ, Utility and Funding — the
+// caller passes ONE kind's slice and a setter that stitches it back.
 // Renames, aliases, history and trash stay desktop jobs.
 
 import MobileAccountButton from './MobileAccount';
-import { useMemo, useRef, useState } from 'react';
-import type { Ahj, AhjPost } from '../types';
-import { ahjLastActivity, livePosts, searchAhjs } from '../lib/ahj';
+import { useMemo, useState, type ReactNode } from 'react';
+import type { Ahj, AhjPost, RequirementKind } from '../types';
+import { REQUIREMENT_KIND_LABELS, ahjLastActivity, editPostText, livePosts, searchAhjs } from '../lib/ahj';
 import { relativeTime } from '../lib/dates';
+import {
+  EditPostSheet,
+  PostCard,
+  RequirementsBoardSkeleton,
+  RequirementsListSkeleton,
+  initials,
+  when,
+} from './MobileReqParts';
 
 interface Props {
+  kind: Exclude<RequirementKind, 'general'>;
+  /** This kind's boards, as of this render (for display). */
   ahjs: Ahj[];
-  setAhjs: (a: Ahj[]) => void;
+  /** This kind's boards RIGHT NOW. Writes build on this, never on `ahjs`: a
+   *  toast's Undo runs seconds later, and rebuilding from the render it was
+   *  raised in would undo every change made since. */
+  getSlice: () => Ahj[];
+  /** Stitches a new slice of this kind back into the whole store. */
+  setSlice: (next: Ahj[]) => void;
   me: string;
   toast: (text: string, action?: { label: string; fn: () => void }) => void;
+  /** The kind switch, drawn at the top of the list screen. */
+  switcher?: ReactNode;
+  loading?: boolean;
 }
 
-function initials(name: string): string {
-  return name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
-}
-
-function when(iso: string): string {
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime())
-    ? ''
-    : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-}
-
-export default function MobileAhj({ ahjs, setAhjs, me, toast }: Props) {
+export default function MobileAhj({ kind, ahjs, getSlice, setSlice, me, toast, switcher, loading = false }: Props) {
+  const L = REQUIREMENT_KIND_LABELS[kind];
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<'name' | 'updated'>('name');
   const [selId, setSelId] = useState<string | null>(null);
   const [composer, setComposer] = useState('');
   const [flashId, setFlashId] = useState<string | null>(null);
+  const [editing, setEditing] = useState<AhjPost | null>(null);
 
   const live = useMemo(() => ahjs.filter((a) => !a.deleted), [ahjs]);
   const q = query.trim();
@@ -56,17 +67,12 @@ export default function MobileAhj({ ahjs, setAhjs, me, toast }: Props) {
 
   const sel = selId ? live.find((a) => a.id === selId) : undefined;
 
-  // The LATEST boards for writes, not this render's: a toast's Undo runs
-  // seconds later, and rebuilding from the render it was raised in wrote the
-  // boards as they were then — undoing every change made since (the web
-  // AhjTab reads its ref the same way).
-  const ahjsRef = useRef(ahjs);
-  ahjsRef.current = ahjs;
-  const mutatePost = (ahj: Ahj, postId: string, fn: (p: AhjPost) => Partial<AhjPost>) => {
+  // Writes read the LATEST slice at call time (see Props.getSlice).
+  const mutatePost = (boardId: string, postId: string, fn: (p: AhjPost) => Partial<AhjPost>) => {
     const now = new Date().toISOString();
-    setAhjs(
-      ahjsRef.current.map((a) =>
-        a.id !== ahj.id
+    setSlice(
+      getSlice().map((a) =>
+        a.id !== boardId
           ? a
           : { ...a, posts: a.posts.map((p) => (p.id === postId ? { ...p, ...fn(p), updatedAt: now } : p)) },
       ),
@@ -78,14 +84,15 @@ export default function MobileAhj({ ahjs, setAhjs, me, toast }: Props) {
       <div className="m-screen">
         <header className="m-head">
           <div className="m-head-row">
-            <h1>AHJ Requirements</h1>
+            <h1>{L.heading}</h1>
             <span className="m-spacer" />
             <MobileAccountButton />
           </div>
+          {switcher}
           <input
             type="search"
             className="m-search"
-            placeholder="Search AHJs and posts…"
+            placeholder={`Search ${L.itemPlural} and posts…`}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -99,71 +106,83 @@ export default function MobileAhj({ ahjs, setAhjs, me, toast }: Props) {
           </div>
         </header>
         <div className="m-list-scroll">
-          {q.length >= 2 && (
+          {loading ? (
+            <RequirementsListSkeleton message={`Loading ${L.itemPlural}…`} />
+          ) : (
             <>
-              <div className="m-section-label">Posts matching “{q}”</div>
-              <div className="m-hit-list">
-                {hits.map((h, i) =>
-                  h.kind === 'post' ? (
+              {q.length >= 2 && (
+                <>
+                  <div className="m-section-label">Posts matching “{q}”</div>
+                  <div className="m-hit-list">
+                    {hits.map((h, i) =>
+                      h.kind === 'post' ? (
+                        <button
+                          key={i}
+                          className="m-hit"
+                          onClick={() => {
+                            setSelId(h.ahj.id);
+                            setFlashId(h.post.id);
+                            setQuery('');
+                          }}
+                        >
+                          <span className="m-hit-top">
+                            <strong>{h.ahj.name}</strong>
+                            <span>Post by {h.post.by}</span>
+                          </span>
+                          <span className="m-hit-text">
+                            {h.pre}
+                            <mark>{h.match}</mark>
+                            {h.after}
+                          </span>
+                        </button>
+                      ) : null,
+                    )}
+                    {hits.length === 0 && <div className="m-hit-none">Nothing mentions “{q}”.</div>}
+                  </div>
+                </>
+              )}
+              <div className="m-card">
+                {list.map((a) => {
+                  const posts = livePosts(a);
+                  const last = ahjLastActivity(a);
+                  return (
                     <button
-                      key={i}
-                      className="m-hit"
+                      key={a.id}
+                      className="m-ahj-row"
                       onClick={() => {
-                        setSelId(h.ahj.id);
-                        setFlashId(h.post.id);
-                        setQuery('');
+                        setSelId(a.id);
+                        setComposer('');
+                        setFlashId(null);
                       }}
                     >
-                      <span className="m-hit-top">
-                        <strong>{h.ahj.name}</strong>
-                        <span>Post by {h.post.by}</span>
+                      <span className="m-ahj-main">
+                        <span className="m-ahj-name">{a.name}</span>
+                        <span className="m-ahj-sub">
+                          {a.aliases.length ? a.aliases.join(', ') : 'No aliases'}
+                          {last ? ` · Updated ${relativeTime(last.at)}` : ''}
+                        </span>
                       </span>
-                      <span className="m-hit-text">
-                        {h.pre}
-                        <mark>{h.match}</mark>
-                        {h.after}
-                      </span>
+                      <span className="m-ahj-count">{posts.length}</span>
+                      <span className="m-chev">›</span>
                     </button>
-                  ) : null,
+                  );
+                })}
+                {list.length === 0 && (
+                  <p className="m-empty">
+                    {live.length === 0
+                      ? `No ${L.itemNoun} boards yet — add them on desktop.`
+                      : `No ${L.itemNoun} board matches “${q}”.`}
+                  </p>
                 )}
-                {hits.length === 0 && <div className="m-hit-none">Nothing mentions “{q}”.</div>}
               </div>
             </>
           )}
-          <div className="m-card">
-            {list.map((a) => {
-              const posts = livePosts(a);
-              const last = ahjLastActivity(a);
-              return (
-                <button
-                  key={a.id}
-                  className="m-ahj-row"
-                  onClick={() => {
-                    setSelId(a.id);
-                    setComposer('');
-                    setFlashId(null);
-                  }}
-                >
-                  <span className="m-ahj-main">
-                    <span className="m-ahj-name">{a.name}</span>
-                    <span className="m-ahj-sub">
-                      {a.aliases.length ? a.aliases.join(', ') : 'No aliases'}
-                      {last ? ` · Updated ${relativeTime(last.at)}` : ''}
-                    </span>
-                  </span>
-                  <span className="m-ahj-count">{posts.length}</span>
-                  <span className="m-chev">›</span>
-                </button>
-              );
-            })}
-            {list.length === 0 && <p className="m-empty">No AHJ boards yet — add them on desktop.</p>}
-          </div>
         </div>
       </div>
     );
   }
 
-  const posts = livePosts(sel).sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || b.at.localeCompare(a.at));
+  const posts = livePosts(sel);
   const last = ahjLastActivity(sel);
 
   const addPost = () => {
@@ -179,108 +198,127 @@ export default function MobileAhj({ ahjs, setAhjs, me, toast }: Props) {
       pinned: false,
       updatedAt: now,
     };
-    setAhjs(ahjsRef.current.map((a) => (a.id !== sel.id ? a : { ...a, posts: [...a.posts, post] })));
+    setSlice(getSlice().map((a) => (a.id !== sel.id ? a : { ...a, posts: [...a.posts, post] })));
     setComposer('');
     setFlashId(post.id);
     toast('Requirement posted.');
+  };
+
+  const saveEdit = (text: string) => {
+    if (!editing) return;
+    const id = editing.id;
+    setEditing(null);
+    const now = new Date().toISOString();
+    // Same rule as the web saveEdit (lib/ahj.editPostText). Unchanged text
+    // writes nothing — the web re-stamps updatedAt for no content change.
+    const cur = getSlice().find((a) => a.id === sel.id)?.posts.find((p) => p.id === id);
+    if (!cur || editPostText(cur, text, me, now) === cur) return;
+    setSlice(
+      getSlice().map((a) =>
+        a.id !== sel.id ? a : { ...a, posts: a.posts.map((p) => (p.id === id ? editPostText(p, text, me, now) : p)) },
+      ),
+    );
+    setFlashId(id);
+    toast('Post updated.');
   };
 
   return (
     <div className="m-screen">
       <header className="m-head m-head-nav">
         <button className="m-back" onClick={() => setSelId(null)}>
-          <span>‹</span>AHJs
+          <span>‹</span>
+          {L.itemPlural}
         </button>
         <span className="m-head-title">{sel.name}</span>
         <span className="m-head-pad" />
       </header>
 
       <div className="m-list-scroll">
-        <div className="m-card m-pad">
-          <div className="m-card-label">Requirements board</div>
-          <div className="m-ahj-title">{sel.name}</div>
-          {sel.aliases.length > 0 && (
-            <div className="m-alias-row">
-              {sel.aliases.map((al) => (
-                <span key={al}>{al}</span>
-              ))}
-            </div>
-          )}
-          <div className="m-ahj-meta">
-            {posts.length} requirement{posts.length === 1 ? '' : 's'}
-            {last ? ` · Last edited by ${last.by} · ${when(last.at)}` : ''}
-          </div>
-        </div>
-
-        <div className="m-card m-pad m-composer">
-          <span className="m-avatar">{initials(me)}</span>
-          <div className="m-composer-main">
-            <textarea
-              rows={3}
-              placeholder={`Post a new requirement for ${sel.name}…`}
-              value={composer}
-              onChange={(e) => setComposer(e.target.value)}
-            />
-            <div className="m-composer-row">
-              <span>
-                Posting as <strong>{me}</strong>
-              </span>
-              <button
-                className="m-btn-orange small"
-                style={{ opacity: composer.trim() ? 1 : 0.55 }}
-                onClick={addPost}
-              >
-                Post
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div className="m-section-row">
-          <span className="m-section-label">Requirements ({posts.length})</span>
-          <span className="m-section-note">Pinned first, then newest</span>
-        </div>
-
-        {posts.map((p) => (
-          <article key={p.id} className={`m-card m-pad m-post ${flashId === p.id ? 'flash' : ''}`}>
-            <div className="m-post-head">
-              <span className="m-avatar">{initials(p.by)}</span>
-              <div className="m-post-by">
-                <span>{p.by}</span>
-                <span className="m-post-when">{when(p.at)}</span>
+        {loading ? (
+          <RequirementsBoardSkeleton message={`Loading ${sel.name}…`} />
+        ) : (
+          <>
+            <div className="m-card m-pad">
+              <div className="m-card-label">Requirements board</div>
+              <div className="m-ahj-title">{sel.name}</div>
+              {sel.aliases.length > 0 && (
+                <div className="m-alias-row">
+                  {sel.aliases.map((al) => (
+                    <span key={al}>{al}</span>
+                  ))}
+                </div>
+              )}
+              <div className="m-ahj-meta">
+                {posts.length} requirement{posts.length === 1 ? '' : 's'}
+                {last ? ` · Last edited by ${last.by} · ${when(last.at)}` : ''}
               </div>
-              {p.pinned && <span className="m-pinned-pill">Pinned</span>}
             </div>
-            <div className="m-post-text">{p.text}</div>
-            <div className="m-post-actions">
-              <button
-                onClick={() => {
-                  mutatePost(sel, p.id, (x) => ({ pinned: !x.pinned }));
+
+            <div className="m-card m-pad m-composer">
+              <span className="m-avatar">{initials(me)}</span>
+              <div className="m-composer-main">
+                <textarea
+                  rows={3}
+                  placeholder={`Post a new requirement for ${sel.name}…`}
+                  value={composer}
+                  onChange={(e) => setComposer(e.target.value)}
+                />
+                <div className="m-composer-row">
+                  <span>
+                    Posting as <strong>{me}</strong>
+                  </span>
+                  <button
+                    className="m-btn-orange small"
+                    style={{ opacity: composer.trim() ? 1 : 0.55 }}
+                    onClick={addPost}
+                  >
+                    Post
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="m-section-row">
+              <span className="m-section-label">Requirements ({posts.length})</span>
+              <span className="m-section-note">Pinned first, then newest</span>
+            </div>
+
+            {posts.map((p) => (
+              <PostCard
+                key={p.id}
+                p={p}
+                flash={flashId === p.id}
+                onEdit={() => setEditing(p)}
+                onPin={() => {
+                  mutatePost(sel.id, p.id, (x) => ({ pinned: !x.pinned }));
                   toast(p.pinned ? 'Unpinned.' : 'Pinned to top.');
                 }}
-              >
-                {p.pinned ? 'Unpin' : 'Pin to top'}
-              </button>
-              <button
-                className="danger"
-                onClick={() => {
+                onDelete={() => {
                   const now = new Date().toISOString();
-                  mutatePost(sel, p.id, () => ({ deleted: { at: now, by: me } }));
+                  mutatePost(sel.id, p.id, () => ({ deleted: { at: now, by: me } }));
                   toast('Post moved to Trash.', {
                     label: 'Undo',
-                    fn: () => mutatePost(sel, p.id, () => ({ deleted: undefined })),
+                    fn: () => mutatePost(sel.id, p.id, () => ({ deleted: undefined })),
                   });
                 }}
-              >
-                Delete
-              </button>
-            </div>
-          </article>
-        ))}
-        {posts.length === 0 && (
-          <div className="m-empty-box">No requirements posted for {sel.name} yet. Write the first one above.</div>
+              />
+            ))}
+            {posts.length === 0 && (
+              <div className="m-empty-box">No requirements posted for {sel.name} yet. Write the first one above.</div>
+            )}
+          </>
         )}
       </div>
+
+      {editing && (
+        <EditPostSheet
+          noun="requirement"
+          initial={editing.text}
+          onSave={saveEdit}
+          onCancel={() => setEditing(null)}
+          onEmpty={() => toast("A post can't be empty. Use Delete instead.")}
+        />
+      )}
     </div>
   );
 }

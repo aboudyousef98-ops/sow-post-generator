@@ -20,6 +20,8 @@ const sample = (): MobileBoardPrefs => ({
   phaseId: 'phase-schedule',
   open: { predesign: true, review: false, scope: true, done: false, archived: true },
   widths: { name: 180, rating: 130 },
+  staleOnly: true,
+  sort: 'installDate',
 });
 
 describe('mobilePrefs', () => {
@@ -94,5 +96,22 @@ describe('mobilePrefs', () => {
     expect(
       clampWidths({ name: 900, rating: 10, gone: 200 }, { name: 150, rating: 120, post: 130 }, { name: 110, rating: 110, post: 90 }, 400),
     ).toEqual({ name: 400, rating: 110, post: 130 });
+  });
+
+  // ---- Phase 2.3 (2026-12-18): staleOnly + sort ----------------------------
+
+  it('prefs stored before Phase 2.3 (no staleOnly / sort) load with both off, the rest intact', () => {
+    const old: Partial<MobileBoardPrefs> = sample();
+    delete old.staleOnly;
+    delete old.sort;
+    localStorage.setItem(`${MOBILE_PREFS_PREFIX}omar`, JSON.stringify(old));
+    expect(loadMobileBoardPrefs('omar')).toEqual({ ...sample(), staleOnly: false, sort: null });
+  });
+
+  it('a wrong-shaped staleOnly / unknown sort falls back to off', () => {
+    localStorage.setItem(`${MOBILE_PREFS_PREFIX}omar`, JSON.stringify({ staleOnly: 'yes', sort: 'name' }));
+    expect(loadMobileBoardPrefs('omar')).toMatchObject({ staleOnly: false, sort: null });
+    localStorage.setItem(`${MOBILE_PREFS_PREFIX}omar`, JSON.stringify({ staleOnly: true, sort: 'installDate' }));
+    expect(loadMobileBoardPrefs('omar')).toMatchObject({ staleOnly: true, sort: 'installDate' });
   });
 });

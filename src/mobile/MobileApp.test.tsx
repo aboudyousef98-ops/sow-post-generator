@@ -373,10 +373,11 @@ describe('MobileApp shell', () => {
 
 // ---- the SVT/Pre-Design collab on a phone (Aboud 2026-12-07/08) ------------
 //
-// The mobile board has no editor for the pre-design analysis (sub-status, flag
-// reasons, the pairing all live on the desktop board), so for an SVT session
-// the whole phone is read-only — which is the intended answer, not a gap: the
-// phone must not be the one surface where a guest team can move a SOW row.
+// Since Phase 2.4 (2026-12-18) the phone edits the pre-design analysis
+// (sub-status, flag reasons, the pairing) in the detail sheet of a Pre-Design
+// row, under the web's rules — see MobileBoard.svt.test.tsx. Everything else
+// stays read-only for an SVT session: the phone must not be the one surface
+// where a guest team can move a SOW row.
 
 describe('MobileBoard — the SVT pairing', () => {
   const SARA: Session = { username: 'snajjar', displayName: 'Sara Al Najjar', role: 'member', team: 'svt' };
@@ -440,14 +441,15 @@ describe('MobileBoard — the SVT pairing', () => {
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Status' })).getByRole('button', { name: 'Working on it' }));
 
     expect(lastBoard).toBeUndefined();
-    expect(toasts.some((t) => /SVT edits the Pre-Design analysis on the desktop board/.test(t.text))).toBe(true);
+    // The web's refusal wording since Phase 2.4 (BoardTab.refuseIfTeamBlocked).
+    expect(toasts.some((t) => /SVT edits the Pre-Design analysis on projects you are paired on/.test(t.text))).toBe(true);
   });
 
   it('the pre-design card has no inline editing — the name opens the read-only-where-forbidden details', () => {
     // Phone parity 1.3 (2026-12-18): the name now opens the detail sheet so
     // Reviewer / install date / team columns are readable on Pre-Design rows.
-    // Still no inline cell editing on the card, and the pre-design analysis
-    // itself (sub-status, flag reasons, pick up) stays on the desktop.
+    // Still no inline cell editing on the card (the analysis is edited in the
+    // details sheet, Phase 2.4; a paired row offers no Pick up).
     render(<Harness who={SARA} board={predesignBoard()} />);
     openPredesign();
     const card = document.querySelector('.m-predesign') as HTMLElement;

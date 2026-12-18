@@ -56,6 +56,29 @@ export function resolveRequest(r: ProjectRequest, by: string, now: string = new 
   return { ...r, resolvedBy: by, resolvedAt: now, updatedAt: now };
 }
 
+/**
+ * Resolve `ids` on `projectId` from the LIVE requests — never from a copy a
+ * sheet or modal captured when it opened. Only ids that are STILL live (not
+ * tombstoned), unresolved and attached to that project are returned, each
+ * built from its live row; anything a teammate deleted, re-attached to
+ * another project or already resolved meanwhile is left alone (resolving the
+ * captured copy would resurrect / move back / overwrite it, and its fresh
+ * `updatedAt` would win every merge). Shared by the web's requests gate and
+ * the phone's (Phase 2 review S2) and the phone's "Mark resolved".
+ */
+export function resolveOpenFromLive(
+  requests: ProjectRequest[] | undefined,
+  projectId: string,
+  ids: Iterable<string>,
+  by: string,
+  now: string = new Date().toISOString(),
+): ProjectRequest[] {
+  const want = new Set(ids);
+  return openRequestsFor(requests, projectId)
+    .filter((r) => want.has(r.id))
+    .map((r) => resolveRequest(r, by, now));
+}
+
 /** Attach a parked (inbox) request to the row that now exists. */
 export function attachRequest(
   r: ProjectRequest,

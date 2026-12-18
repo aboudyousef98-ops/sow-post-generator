@@ -185,6 +185,23 @@ export interface RotationOverride {
   deletedAt?: string;
 }
 
+/**
+ * Add or replace ONE day's override on a board, stamped with who and when.
+ * A removal is a row carrying `deletedAt` (a tombstone), never a splice — the
+ * row is kept. Shared by the web RotationTab and the phone day editor so the
+ * two cannot drift. Everything else on the board is returned untouched.
+ */
+export function putOverride<B extends { rotationOverrides?: RotationOverride[] }>(
+  board: B,
+  row: Omit<RotationOverride, 'updatedAt' | 'updatedBy'>,
+  by: string,
+  now: string,
+): B {
+  const stamped: RotationOverride = { ...row, updatedAt: now, updatedBy: by };
+  const rest = (board.rotationOverrides ?? []).filter((o) => o.id !== row.id);
+  return { ...board, rotationOverrides: [...rest, stamped] };
+}
+
 /** One day's answer, whether generated or overridden. */
 export interface Duty {
   iso: string;

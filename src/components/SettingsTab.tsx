@@ -357,7 +357,7 @@ export default function SettingsTab({ settings, setSettings, records, setRecords
               <span>Printed when a feedback box is left empty.</span>
             </div>
             <div className="sv2-phrases">
-              <div className="sv2-phrase-inputs">
+              <div className="sv2-phrase-inputs" data-autosaved>
                 {PHRASES.map(([key, label]) => (
                   <label key={key}>
                     {label} <span className="sv2-arrow">empty →</span>

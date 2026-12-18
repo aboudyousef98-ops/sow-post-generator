@@ -69,6 +69,76 @@ export function livePosts(a: Ahj): AhjPost[] {
     .sort((x, y) => Number(y.pinned) - Number(x.pinned) || y.at.localeCompare(x.at));
 }
 
+// ---- Shared by the web tabs and the phone Requirements screen (Phase 2.1) --
+
+/** Fixed id of the ONE general-notes board, so two people writing the first
+ *  note concurrently converge on one board instead of each creating their own. */
+export const SOW_NOTES_ID = 'sow-general-notes';
+
+/** Headings and nouns per kind. App.tsx keeps its own copy of the first three
+ *  (it is owned elsewhere); keep the two in step. */
+export const REQUIREMENT_KIND_LABELS: Record<
+  RequirementKind,
+  { heading: string; itemNoun: string; itemPlural: string; switchLabel: string }
+> = {
+  ahj: { heading: 'AHJ Requirements', itemNoun: 'AHJ', itemPlural: 'AHJs', switchLabel: 'AHJ' },
+  utility: { heading: 'Utility Requirements', itemNoun: 'Utility', itemPlural: 'Utilities', switchLabel: 'Utility' },
+  funding: {
+    heading: 'Solrite / Funding Requirements',
+    itemNoun: 'Funding source',
+    itemPlural: 'Funding sources',
+    switchLabel: 'Funding',
+  },
+  general: { heading: 'SOW General Notes', itemNoun: 'Note group', itemPlural: 'Note groups', switchLabel: 'SOW Notes' },
+};
+
+/**
+ * What an edit changes on a post — the web `saveEdit` rule, extracted: the
+ * previous text goes onto the front of `history` stamped with its last
+ * edit/author, and `editedAt`/`editedBy` record this edit. `text` is expected
+ * trimmed and non-empty (the callers refuse an empty post). Unchanged text
+ * yields `{}`.
+ */
+export function postEditPatch(p: AhjPost, text: string, by: string, now: string): Partial<AhjPost> {
+  return p.text === text
+    ? {}
+    : {
+        text,
+        editedAt: now,
+        editedBy: by,
+        history: [{ text: p.text, at: p.editedAt ?? p.at, by: p.editedBy ?? p.by }, ...p.history],
+      };
+}
+
+/** The post after an edit, `updatedAt` bumped like the web `mutPost`. The SAME
+ *  object comes back when the text is unchanged (nothing to write). */
+export function editPostText(p: AhjPost, text: string, by: string, now: string): AhjPost {
+  const patch = postEditPatch(p, text, by, now);
+  return Object.keys(patch).length === 0 ? p : { ...p, ...patch, updatedAt: now };
+}
+
+/**
+ * Add a note to the one general board; the first note ever creates it with
+ * `SOW_NOTES_ID` (exactly what SowNotesTab.addNote did inline). Tolerates
+ * older/duplicate general boards: the first live one wins.
+ */
+export function addGeneralNote(all: Ahj[], post: AhjPost, now: string): Ahj[] {
+  const existing = boardsOfKind(all, 'general').find((b) => !b.deleted);
+  if (existing) return all.map((a) => (a.id === existing.id ? { ...a, posts: [...a.posts, post] } : a));
+  return [
+    ...all,
+    {
+      id: SOW_NOTES_ID,
+      name: 'SOW General Notes',
+      aliases: [],
+      kind: 'general',
+      posts: [post],
+      updatedAt: now,
+      schemaVersion: 1,
+    },
+  ];
+}
+
 // ---- Per-rule fields (Aboud 2026-11-17) -----------------------------------
 
 /**

@@ -508,6 +508,7 @@ export default function OutputColumn({ record, settings, ahjs, boardProjects, up
         ) : (
           <textarea
             className="preview-editor"
+            data-autosaved="false"
             value={editing}
             aria-label="Post text"
             onChange={(e) => setEditing(e.target.value)}

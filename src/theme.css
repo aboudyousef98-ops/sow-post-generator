@@ -7163,8 +7163,12 @@ span.board-date,
   max-width: none;
 }
 
-/* Login on a phone: big touch targets, centered column (mock: Login screen). */
-@media (max-width: 480px) {
+/* Login on a phone: big touch targets, centered column (mock: Login screen).
+   Phase 2.5: the same query as the phone-layout rule (useIsMobile
+   PHONE_LAYOUT_MEDIA, CSS can only use the viewport height for "sideways
+   phone") — the sign-in screen is shown before App, so there is no phone
+   shell to scope by; the mid-session overlay is covered by data-layout. */
+@media (max-width: 480px), (pointer: coarse) and (max-height: 480px), (pointer: coarse) and (max-width: 900px) {
   .login-screen {
     padding: 24px;
   }
@@ -8924,24 +8928,25 @@ div.notif-item:not(:has(.notif-item-main)) {
   flex-wrap: wrap;
 }
 
-@media (max-width: 480px) {
-  .notif-remind {
-    inset-inline: 12px;
-    max-inline-size: none;
-    /* Clears the bottom tab bar. */
-    inset-block-end: calc(84px + env(safe-area-inset-bottom, 0px) + 12px);
-  }
-  /* Comfortable tap targets (Aboud 2026-12-18, phone parity). */
-  .notif-remind .btn {
-    min-block-size: 44px;
-    padding-inline: 18px;
-  }
-  /* .m-app is position: fixed, i.e. its own stacking context, so the sheets (41)
-     and scrims (40) inside it still paint UNDER this card (35). Hide the card
-     while one is open; it comes back when the sheet closes. */
-  .m-app:has(.m-scrim) ~ .notif-remind {
-    display: none;
-  }
+/* Phone shell (Phase 2.5: scoped by the shell, not by `max-width: 480px` —
+   the phone app also runs on sideways phones and upright tablets now). The
+   card is rendered right after .m-app, so `.m-app ~` reaches it. */
+.m-app ~ .notif-remind {
+  inset-inline: 12px;
+  max-inline-size: none;
+  /* Clears the bottom tab bar. */
+  inset-block-end: calc(84px + env(safe-area-inset-bottom, 0px) + 12px);
+}
+/* Comfortable tap targets (Aboud 2026-12-18, phone parity). */
+.m-app ~ .notif-remind .btn {
+  min-block-size: 44px;
+  padding-inline: 18px;
+}
+/* .m-app is position: fixed, i.e. its own stacking context, so the sheets (41)
+   and scrims (40) inside it still paint UNDER this card (35). Hide the card
+   while one is open; it comes back when the sheet closes. */
+.m-app:has(.m-scrim) ~ .notif-remind {
+  display: none;
 }
 
 /* "Last update" is the way into the activity log (Aboud 2026-10-17). It must
@@ -10813,6 +10818,104 @@ div.notif-item:not(:has(.notif-item-main)) {
   width: calc(100% - 32px);
 }
 
+/* ---- Phase 2 — phone requirements + rotation editor -----------------------
+   2.1 Requirements kind switch, post edit sheet, skeleton rows; 2.6 admin
+   day editor in the rotation sheet. Logical properties only (RTL-safe). */
+.m-req-kinds {
+  margin-block-end: 8px;
+}
+.m-req-kinds button {
+  padding-inline: 4px;
+  min-inline-size: 0;
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.m-post-edited {
+  color: var(--dyn-muted);
+}
+.m-req-text > * {
+  margin-block: 0;
+}
+.m-req-edit {
+  padding-inline: 16px;
+  padding-block-end: 12px;
+}
+.m-req-edit textarea {
+  inline-size: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--dyn-line);
+  border-radius: 10px;
+  padding-block: 10px;
+  padding-inline: 12px;
+  font: inherit;
+  font-size: 15px;
+  color: var(--dyn-text);
+  resize: vertical;
+  min-block-size: 120px;
+}
+.m-req-edit-actions,
+.m-rot-editor-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  margin-block-start: 10px;
+}
+.m-req-skel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.m-rot-day-btn {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  inline-size: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+  min-block-size: 32px;
+}
+.m-rot-day.editable {
+  padding-block: 4px;
+}
+.m-rot-editor {
+  padding-inline: 16px;
+  padding-block-end: 12px;
+}
+.m-rot-editor-day {
+  font-weight: 700;
+  color: var(--dyn-navy);
+  margin-block-end: 8px;
+}
+.m-rot-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-block-end: 10px;
+  font-size: 13px;
+  color: var(--dyn-muted);
+}
+.m-rot-field select,
+.m-rot-field input {
+  font: inherit;
+  font-size: 15px;
+  color: var(--dyn-text);
+  min-block-size: 40px;
+  padding-inline: 10px;
+  border: 1px solid var(--dyn-line);
+  border-radius: 10px;
+  background: #fff;
+}
+.m-rot-clear {
+  margin-inline-end: auto;
+  color: #c62828;
+}
+
 /* ---- Phone Updates thread: edit / reply, and the Activity sheet -----------
    (parity audit items 1.4 / 1.5, 2026-12-18.) Logical properties only. */
 .m-upd-avatar {
@@ -11031,6 +11134,140 @@ button.m-detail-row {
   padding-inline: 6px;
 }
 
+/* ---- Phase 2 — phone board: requests, presets, pre-design (2026-12-18) ----
+   2.2 Slack requests (gate sheet + per-project sheet + amber dot), 2.3 the
+   view presets row, 2.4 the one-tap "Pick up". Logical properties only
+   (RTL-safe), the app's own tokens; the requests skeleton reuses .m-skel-row
+   and pulses on its bones only (.skel-bone). */
+.m-views {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  margin-inline: -16px;
+  padding-inline: 16px;
+  margin-block-end: 8px;
+}
+.m-view {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  min-block-size: 34px;
+  padding-inline: 12px;
+  border: 1px solid var(--dyn-border);
+  border-radius: 100px;
+  background: var(--dyn-subtle);
+  color: var(--dyn-muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.m-view[aria-pressed='true'] {
+  background: var(--dyn-navy);
+  border-color: var(--dyn-navy);
+  color: var(--dyn-surface);
+}
+/* The name gives way (ellipsis) so the "⋯" and the amber request count stay
+   visible in the fixed-width sticky column instead of being clipped. */
+.m-cell-name .m-cell-name-text {
+  max-inline-size: calc(100% - 12px);
+  white-space: nowrap;
+}
+
+.m-cell-name:has(.m-req-dot) .m-cell-name-text {
+  max-inline-size: calc(100% - 54px);
+}
+
+.m-req-dot {
+  flex: 0 0 auto;
+  margin-inline-start: 4px;
+  padding-block: 1px;
+  padding-inline: 6px;
+  border-radius: 999px;
+  background: var(--dyn-warn-bg);
+  color: var(--dyn-warn-ink);
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.m-req-gate {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.m-req-head {
+  margin: 0;
+  font-weight: 700;
+  color: var(--dyn-ink);
+}
+.m-req-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-block-size: 55vh;
+  overflow: auto;
+}
+.m-req-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-block: 10px;
+  padding-inline: 12px;
+  border: 1px solid var(--dyn-border);
+  border-inline-start: 3px solid var(--dyn-yellow);
+  border-radius: 10px;
+  background: var(--dyn-surface);
+}
+.m-req-item.done {
+  border-inline-start-color: var(--dyn-teal);
+  background: var(--dyn-subtle);
+}
+.m-req-item.m-skel-row {
+  flex-direction: column;
+  align-items: flex-start;
+}
+.m-req-text {
+  font-size: 14.5px;
+  color: var(--dyn-ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.m-req-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--dyn-muted);
+}
+.m-req-tick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-block-size: 36px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--dyn-navy);
+}
+.m-req-tick input {
+  inline-size: 20px;
+  block-size: 20px;
+}
+.m-req-resolve,
+.m-pickup {
+  flex: 0 0 auto;
+  border: 1px solid var(--dyn-teal-line);
+  border-radius: 100px;
+  background: var(--dyn-teal-soft);
+  color: var(--dyn-teal-ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  padding-block: 6px;
+  padding-inline: 12px;
+  cursor: pointer;
+}
+
 /* ---- Return-to-app refresh gate (Phase 1.2, 2026-12-18) ------------------
    App.tsx holds input for at most ~4 s while the first refresh after a real
    absence runs. The layer is transparent (it only catches real pointers);
@@ -11081,4 +11318,170 @@ button.m-detail-row {
   .refresh-gate-dot {
     animation: none;
   }
+}
+
+/* ===========================================================================
+   Phase 2.5 — phone layout on sideways phones and tablets (2026-12-18).
+   The phone app (.m-app) now also renders on a touch device held sideways
+   (844×390, very little height) and on an upright tablet (820×1180, a lot of
+   width) — see CLAUDE.md "Phone vs web layout rule". Everything here is
+   scoped by the phone shell (`.m-app`, or html[data-layout='phone'] for what
+   is portalled / rendered beside it), never by `max-width: 480px`. At 390
+   wide nothing below changes the existing look.
+   =========================================================================== */
+
+/* Notched phones held sideways: keep content out of the notch. Symmetric
+   (the larger of the two insets on both sides) so it stays logical / RTL-safe.
+   The env() values are 0 unless the page opts into viewport-fit=cover, in
+   which case Safari letterboxes the page itself. */
+.m-app {
+  --m-safe-inline: max(env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
+  padding-inline: var(--m-safe-inline);
+}
+
+/* Bottom sheets: centred and capped so an upright tablet does not get a
+   820-px-wide sheet of one-word rows. At phone widths the cap never bites. */
+.m-app .m-sheet {
+  inset-inline: 0;
+  margin-inline: auto;
+  max-inline-size: 640px;
+  padding-inline: calc(16px + var(--m-safe-inline));
+}
+html[data-layout='phone'] .notif-panel.sheet {
+  margin-inline: auto;
+  max-inline-size: 640px;
+}
+
+/* Tab bar: on a wide screen the four pills stay a thumb's reach apart
+   instead of stretching to 200 px each. */
+.m-app .m-tabbar {
+  padding-inline: max(12px, calc((100% - 720px) / 2));
+}
+
+/* The reminder card: a card, not a banner, once there is room. */
+.m-app ~ .notif-remind {
+  max-inline-size: 480px;
+}
+
+/* Mid-session sign-in over the phone shell: same touch sizes as the
+   pre-App sign-in screen (its own block uses the media-query form). */
+html[data-layout='phone'] .login-screen input {
+  font-size: 17px;
+  min-height: 48px;
+}
+html[data-layout='phone'] .login-screen .btn {
+  width: 100%;
+  min-height: 50px;
+  border-radius: 100px;
+}
+
+/* Sideways phone — compact header and tab bar. Scoped by
+   html[data-phone-short], which App sets from usePhoneShort()
+   (src/mobile/useIsMobile.ts; Phase 2 review M3): a touch device whose SCREEN
+   is a phone's (shorter side ≤ 480 px) held sideways, read in a way an
+   on-screen keyboard cannot change. It used to be `@media (max-height:
+   480px)`, which an UPRIGHT Android phone matches as soon as its keyboard
+   opens — the header flipped into this mode mid-typing. Every pixel of height
+   counts here: the header is two lines (title · search · account, then the
+   view presets and the filter chips side by side, each scrolling sideways),
+   the rows are shorter, and sheets may use almost the whole height. At
+   844×390 that leaves four or more board rows above the tab bar. */
+html[data-phone-short] .m-app .m-head {
+  padding-block: calc(4px + env(safe-area-inset-top, 0px)) 6px;
+  gap: 6px;
+}
+/* Line 1: the title row, the search box, then the account button (the logo
+   row with its logo dropped). Line 2: everything else — on the Board, the
+   views and the chips share it. Back-button headers (.m-head-nav) are one
+   row already. */
+html[data-phone-short] .m-app .m-head:not(.m-head-nav) {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 12px;
+}
+html[data-phone-short] .m-app .m-head:not(.m-head-nav) > * {
+  flex: 1 1 100%;
+  min-inline-size: 0;
+  order: 3;
+}
+/* The title row takes the line's free space when it is alone on it; next to
+   a search box, the search box takes (nearly) all of it. */
+html[data-phone-short] .m-app .m-head:not(.m-head-nav) > .m-head-row {
+  flex: 1 1 auto;
+  order: 0;
+}
+html[data-phone-short] .m-app .m-head:not(.m-head-nav) > .m-search {
+  flex: 999 1 160px;
+  order: 1;
+}
+html[data-phone-short] .m-app .m-head:not(.m-head-nav) > .m-head-row:has(> .m-logo) {
+  flex: 0 0 auto;
+  order: 2;
+}
+html[data-phone-short] .m-app .m-head .m-logo {
+  display: none;
+}
+/* Views and chips: one line, each its own sideways scroller. */
+html[data-phone-short] .m-app .m-head:not(.m-head-nav) > .m-views {
+  flex: 0 1 auto;
+  max-inline-size: 55%;
+  margin-inline: 0;
+  padding-inline: 0;
+  margin-block-end: 0;
+}
+html[data-phone-short] .m-app .m-head:not(.m-head-nav) > .m-chips {
+  flex: 1 1 0;
+  margin-inline: 0;
+  padding-inline: 0;
+}
+html[data-phone-short] .m-app .m-view {
+  min-block-size: 30px;
+  padding-inline: 10px;
+}
+html[data-phone-short] .m-app .m-head-row h1 {
+  font-size: 20px;
+}
+html[data-phone-short] .m-app .m-head-sub {
+  font-size: 12px;
+}
+html[data-phone-short] .m-app .m-chip {
+  height: 30px;
+  padding-inline: 12px;
+}
+html[data-phone-short] .m-app .m-search {
+  padding-block: 6px;
+}
+/* The rotation line and the board table: shorter, same content. */
+html[data-phone-short] .m-app .m-rot-strip {
+  padding-block: 4px;
+}
+html[data-phone-short] .m-app .m-board-table th {
+  height: 34px;
+}
+html[data-phone-short] .m-app .m-board-table td {
+  height: 42px;
+}
+html[data-phone-short] .m-app .m-tabbar {
+  height: calc(52px + env(safe-area-inset-bottom, 0px));
+  padding-block-start: 4px;
+}
+html[data-phone-short] .m-app .m-tabbar button {
+  height: 44px;
+  flex-direction: row;
+  gap: 6px;
+}
+html[data-phone-short] .m-app .m-sheet {
+  max-height: calc(100% - 16px);
+  padding-block-end: calc(12px + env(safe-area-inset-bottom, 0px));
+}
+/* Same clearance as the compact tab bar above. */
+html[data-phone-short] .notif-panel.sheet {
+  inset-block-end: calc(52px + env(safe-area-inset-bottom, 0px));
+}
+html[data-phone-short] .notif-list {
+  max-block-size: calc(100vh - 52px - 140px);
+}
+html[data-phone-short] .m-app ~ .notif-remind {
+  inset-block-end: calc(52px + env(safe-area-inset-bottom, 0px) + 8px);
 }

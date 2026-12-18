@@ -88,6 +88,7 @@ import {
   isUnratedInstallSoon,
   idsBetween,
   matchesPerson,
+  needsAttention,
   sectionOf,
   sectionForProject,
   selectedRows,
@@ -155,7 +156,7 @@ import RequireNoteModal, { type NoteGate } from './RequireNoteModal';
 import { PasteFromSlackModal, RequestsGateModal } from './RequestsModal';
 import PermissionsModal, { type TeamMember } from './PermissionsModal';
 import { canEditColumn, HIDEABLE_COLUMNS, isColumnHidden, MANAGEABLE_COLUMNS, setPerm } from '../lib/columnPerms';
-import { isReadyOrDoneLabel, isWorkingLabel } from '../lib/requests';
+import { isReadyOrDoneLabel, isWorkingLabel, resolveOpenFromLive } from '../lib/requests';
 import { runSowBot } from '../lib/api';
 import {
   createField,
@@ -2218,10 +2219,8 @@ export default function BoardTab({
       // "Needs attention": install date passed, or untouched for STALE_DAYS.
       // Cancelled rows are parked — never flagged as needing attention.
       .filter((p) =>
-        filters.staleOnly
-          ? !(p.statusId && cancelledIds.has(p.statusId)) &&
-            agingState(p, installByProject.get(p.id) ?? null, today) !== 'none'
-          : true,
+        // (lib/boardViews.needsAttention — the phone board's preset asks it too.)
+        filters.staleOnly ? needsAttention(p, installByProject.get(p.id) ?? null, today, cancelledIds) : true,
       )
       // "Unrated + installing soon" (item 6): no rating and install within 7
       // days — but never for a cancelled project.
@@ -4128,8 +4127,13 @@ export default function BoardTab({
           onConfirm={(resolved) => {
             // Write the resolutions, then re-dispatch the held change through
             // the guard so a needs-a-note gate still gets its say.
-            putRequests(resolved);
+            // Rebuilt from the LIVE requests (lib/requests.resolveOpenFromLive):
+            // the modal's copies are from when it opened, and a request a
+            // teammate deleted, moved or resolved meanwhile must stay so.
             const held = reqGate;
+            putRequests(
+              resolveOpenFromLive(boardRef.current.requests, held.project.id, resolved.map((r) => r.id), me),
+            );
             setReqGate(null);
             const cur = boardRef.current.projects.find((p) => p.id === held.project.id);
             if (cur) {
