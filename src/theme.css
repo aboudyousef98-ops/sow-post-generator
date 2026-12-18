@@ -797,8 +797,8 @@ table.list tr.row:hover {
 /* Toasts */
 .toasts {
   position: fixed;
-  bottom: 18px;
-  right: 18px;
+  inset-block-end: 18px;
+  inset-inline-end: 18px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -8750,6 +8750,48 @@ div.notif-item:not(:has(.notif-item-main)) {
   font-size: 13px;
   line-height: 1.45;
   word-break: break-word;
+}
+
+/* "Turn on notifications?" reminder: bottom inline-start corner (toasts own the
+   other one). Above the phone tab bar (30), under sheets, side panels and
+   their scrims (40+), toasts (50) and the notification sheet (70). */
+.notif-remind {
+  position: fixed;
+  inset-block-end: 18px;
+  inset-inline-start: 18px;
+  max-inline-size: 340px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  font-size: 13px;
+  color: var(--dyn-ink);
+  background: var(--dyn-surface);
+  border: 1px solid var(--dyn-border);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+  z-index: 35;
+}
+
+.notif-remind p {
+  margin: 0;
+  line-height: 1.45;
+  color: var(--dyn-text);
+}
+
+.notif-remind-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 480px) {
+  .notif-remind {
+    inset-inline: 12px;
+    max-inline-size: none;
+    /* Clears the bottom tab bar. */
+    inset-block-end: calc(84px + env(safe-area-inset-bottom, 0px) + 12px);
+  }
 }
 
 /* "Last update" is the way into the activity log (Aboud 2026-10-17). It must
