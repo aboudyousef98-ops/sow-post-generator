@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import BoardTab from './board/BoardTab';
 import BotsSettings from './components/BotsSettings';
 import NotificationBell from './components/NotificationBell';
+import NotificationReminder from './components/NotificationReminder';
 import NotificationSettings from './components/NotificationSettings';
 import type { BoardProject, BoardState } from './board/types';
 import AhjTab from './components/AhjTab';
@@ -1159,6 +1160,7 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
           toast={toast}
         />
         <Toasts toasts={toasts} />
+        {session && <NotificationReminder key={session.username} user={session.username} />}
       </>
     );
   }
@@ -1492,6 +1494,7 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
       </main>
 
       <Toasts toasts={toasts} />
+      {session && <NotificationReminder key={session.username} user={session.username} />}
     </>
   );
 }
