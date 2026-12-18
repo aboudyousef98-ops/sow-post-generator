@@ -14,7 +14,7 @@ import { boardsOfKind, replaceKind } from '../lib/ahj';
 import { todayIso } from '../lib/dates';
 import { liveOverrides } from '../lib/rotation';
 import { canSeeExtraWork } from '../lib/teamPerms';
-import { syncIndicatorView, type SyncIndicator } from '../lib/syncIndicator';
+import { syncIndicatorView, type SyncIndicator, type SyncQueueInfo } from '../lib/syncIndicator';
 import { MobileAccountContext } from './MobileAccount';
 import MobileAhj from './MobileAhj';
 import MobileBoard from './MobileBoard';
@@ -48,6 +48,8 @@ interface Props {
   /** Combined sync + offline-copy state (lib/syncIndicator.ts). */
   sync: SyncIndicator;
   cacheOk: boolean;
+  /** Phase 3 edit queue (switch on only) — the same info the web top bar gets. */
+  syncQueue?: SyncQueueInfo;
   /** Bumped by App when a toast action asks to open the rotation sheet. */
   openRotationSignal?: number;
   toast: (text: string, action?: { label: string; fn: () => void }) => void;
@@ -60,6 +62,8 @@ export default function MobileApp(props: Props) {
   // SVT/designer/lead don't see Hours, even as admin.
   const canSeeHours = canSeeExtraWork(session);
   const [screen, setScreen] = useState<MobileScreen>('board');
+  const ahjsLatest = useRef(props.ahjs);
+  ahjsLatest.current = props.ahjs;
   const [draftOpenId, setDraftOpenId] = useState<string | null>(null);
   // "Open History" on a "lives in History" toast (2026-12-18): the phone now
   // has a History, so the posted-project notices point at it.
@@ -87,7 +91,7 @@ export default function MobileApp(props: Props) {
     if (rotationSignal > 0) setScreen('board');
   }, [rotationSignal]);
 
-  const view = syncIndicatorView(props.sync, props.cacheOk);
+  const view = syncIndicatorView(props.sync, props.cacheOk, props.syncQueue);
   const loud = view.tone === 'warn' || view.tone === 'danger';
 
   const openDraftFromBoard = (recordId: string) => {
@@ -110,8 +114,14 @@ export default function MobileApp(props: Props) {
           so any saving problem is a strip above every screen instead. */}
       {loud && (
         <div className={`m-sync-banner ${view.tone}`} role="status">
-          {view.label}
-          {view.tone === 'danger' ? ' — your changes are only on this device' : ' — this device\u2019s storage is full'}
+          {/* Delta mode (Phase 3) words its own strip — "Offline · 2 waiting"
+              is not a storage problem. Otherwise the pre-Phase-3 text. */}
+          {view.banner ?? (
+            <>
+              {view.label}
+              {view.tone === 'danger' ? ' — your changes are only on this device' : ' — this device\u2019s storage is full'}
+            </>
+          )}
         </div>
       )}
       {/* Who is on the SVT_SOW_Collab channel — one line above the board, the
@@ -163,7 +173,9 @@ export default function MobileApp(props: Props) {
       {screen === 'ahj' && (
         <MobileAhj
           ahjs={boardsOfKind(props.ahjs, 'ahj')}
-          setAhjs={(next) => props.setAhjs(replaceKind(props.ahjs, 'ahj', next))}
+          // The other kinds from the LATEST render, not the one a toast's Undo
+          // was raised in (the web tab does the same with App's memory).
+          setAhjs={(next) => props.setAhjs(replaceKind(ahjsLatest.current, 'ahj', next))}
           me={session.displayName}
           toast={props.toast}
         />

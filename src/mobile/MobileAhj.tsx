@@ -4,7 +4,7 @@
 // Renames, aliases, history and trash stay desktop jobs.
 
 import MobileAccountButton from './MobileAccount';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { Ahj, AhjPost } from '../types';
 import { ahjLastActivity, livePosts, searchAhjs } from '../lib/ahj';
 import { relativeTime } from '../lib/dates';
@@ -56,10 +56,16 @@ export default function MobileAhj({ ahjs, setAhjs, me, toast }: Props) {
 
   const sel = selId ? live.find((a) => a.id === selId) : undefined;
 
+  // The LATEST boards for writes, not this render's: a toast's Undo runs
+  // seconds later, and rebuilding from the render it was raised in wrote the
+  // boards as they were then — undoing every change made since (the web
+  // AhjTab reads its ref the same way).
+  const ahjsRef = useRef(ahjs);
+  ahjsRef.current = ahjs;
   const mutatePost = (ahj: Ahj, postId: string, fn: (p: AhjPost) => Partial<AhjPost>) => {
     const now = new Date().toISOString();
     setAhjs(
-      ahjs.map((a) =>
+      ahjsRef.current.map((a) =>
         a.id !== ahj.id
           ? a
           : { ...a, posts: a.posts.map((p) => (p.id === postId ? { ...p, ...fn(p), updatedAt: now } : p)) },
@@ -173,7 +179,7 @@ export default function MobileAhj({ ahjs, setAhjs, me, toast }: Props) {
       pinned: false,
       updatedAt: now,
     };
-    setAhjs(ahjs.map((a) => (a.id !== sel.id ? a : { ...a, posts: [...a.posts, post] })));
+    setAhjs(ahjsRef.current.map((a) => (a.id !== sel.id ? a : { ...a, posts: [...a.posts, post] })));
     setComposer('');
     setFlashId(post.id);
     toast('Requirement posted.');

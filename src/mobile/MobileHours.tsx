@@ -8,7 +8,7 @@
 // Whole hours only (Aboud 2026-10-06). Same lib as the desktop tab.
 
 import MobileAccountButton from './MobileAccount';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { DayType, ExtraWorkEntry, ExtraWorkState } from '../extrawork/types';
 import { loadCachedUsers } from '../lib/auth';
 import { isStaleChunkError, STALE_CHUNK_MESSAGE } from '../lib/staleChunk';
@@ -95,15 +95,23 @@ export default function MobileHours({ state, setState, me, myUsername, isAdmin, 
     .filter((e) => e.person === who)
     .sort((a, b) => b.dateIso.localeCompare(a.dateIso));
 
+  // The LATEST entries for writes, not this render's: a toast's Undo runs
+  // seconds later, and rebuilding from the render it was raised in wrote the
+  // log as it was then — undoing every change made since (and, with "save
+  // only what changed", reviving entries deleted elsewhere). Same on the web.
+  const stateRef = useRef(state);
+  stateRef.current = state;
   const upsert = (entry: ExtraWorkEntry) =>
-    setState({ entries: [...state.entries.filter((e) => e.id !== entry.id), entry] });
+    setState({ entries: [...stateRef.current.entries.filter((e) => e.id !== entry.id), entry] });
+  /** The live copy of an entry (falls back to the one given). */
+  const liveEntry = (e: ExtraWorkEntry) => stateRef.current.entries.find((x) => x.id === e.id) ?? e;
 
   const remove = (e: ExtraWorkEntry) => {
     const dead = patchEntry(e, { deletedAt: new Date().toISOString() });
     upsert(dead);
     toast(`Deleted ${isoToUs(e.dateIso)} · ${e.hours} h.`, {
       label: 'Undo',
-      fn: () => upsert(patchEntry(dead, { deletedAt: undefined })),
+      fn: () => upsert(patchEntry(liveEntry(dead), { deletedAt: undefined })),
     });
   };
 
@@ -202,7 +210,7 @@ export default function MobileHours({ state, setState, me, myUsername, isAdmin, 
       // Undo tombstones rather than filters, so the removal survives sync.
       toast(`Logged ${entry.hours} h on ${isoToUs(entry.dateIso)}.`, {
         label: 'Undo',
-        fn: () => upsert(patchEntry(entry, { deletedAt: new Date().toISOString() })),
+        fn: () => upsert(patchEntry(liveEntry(entry), { deletedAt: new Date().toISOString() })),
       });
     };
 

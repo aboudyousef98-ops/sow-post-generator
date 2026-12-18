@@ -115,6 +115,14 @@
   to = "/.netlify/functions/pollsync"
   status = 200
 
+# Phase 3 "save only what changed" (2026-12-18): field-level ops for the four
+# shared stores. POST only. Env DELTA_SYNC_KILL=1 turns it off (404) and
+# clients fall back to the whole-store PUTs above; see ops.mts.
+[[redirects]]
+  from = "/api/:token/ops"
+  to = "/.netlify/functions/ops"
+  status = 200
+
 # Bot API (Aboud 2026-11-23) — the BEARER lane. A splat, because the router
 # inside bot.mts handles /api/bot/v1/<anything>. The :token rules above never
 # match these (they are 4+ segments), so order is not load-bearing.

@@ -6,7 +6,7 @@
 // add row. Delete is instant with an Undo toast (tombstone + revive).
 // Members open only their own log; admins open anyone's.
 
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { DayType, ExtraWorkEntry, ExtraWorkState } from '../extrawork/types';
 import { loadCachedUsers } from '../lib/auth';
 import { isStaleChunkError, STALE_CHUNK_MESSAGE } from '../lib/staleChunk';
@@ -137,9 +137,18 @@ export default function ExtraWorkTab({
     return seen.length ? seen : FALLBACK_CHIPS;
   }, [state.entries, sel, me]);
 
+  // The LATEST entries for writes, not this render's: a toast's Undo runs
+  // seconds later, and rebuilding from the render it was raised in wrote the
+  // log as it was then — undoing every change made since (and, with "save
+  // only what changed", reviving entries deleted elsewhere). Same on the phone.
+  const stateRef = useRef(state);
+  stateRef.current = state;
   const upsert = (entry: ExtraWorkEntry) => {
-    setState({ entries: [...state.entries.filter((e) => e.id !== entry.id), entry] });
+    const cur = stateRef.current;
+    setState({ entries: [...cur.entries.filter((e) => e.id !== entry.id), entry] });
   };
+  /** The live copy of an entry (falls back to the one given). */
+  const liveEntry = (e: ExtraWorkEntry) => stateRef.current.entries.find((x) => x.id === e.id) ?? e;
 
   const selectPerson = (name: string) => {
     if (!isAdmin && name !== me) return; // members read others only via the summary
@@ -185,7 +194,7 @@ export default function ExtraWorkTab({
     upsert(dead);
     toast(`Deleted ${isoToUs(e.dateIso)} · ${e.hours} h.`, {
       label: 'Undo',
-      fn: () => upsert(patchEntry(dead, { deletedAt: undefined })),
+      fn: () => upsert(patchEntry(liveEntry(dead), { deletedAt: undefined })),
     });
   };
 

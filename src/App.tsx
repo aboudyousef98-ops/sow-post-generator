@@ -27,7 +27,11 @@ import {
   fetchTeamSettings,
   health,
   isSettingsUnavailable,
+  currentEtag,
+  forgetEtag,
   pollSync,
+  postOps,
+  rememberSyncEtag,
   type PutOptions,
   type SyncStore,
   type TeamSettingsDoc,
@@ -39,6 +43,28 @@ import {
 } from './lib/api';
 import { boardsOfKind, mergeAhjs, replaceKind } from './lib/ahj';
 import { boardSignature, linkedPosts, mergeBoard } from './lib/board';
+import { applyOps, applyTouched, opBytes, type DeltaStateMap, type DeltaStore, type Op, type OpResult } from './lib/deltaOps';
+import { describeDeltaSwitch, deltaSyncEnabled } from './lib/deltaSwitch';
+import {
+  clearComposeBase,
+  composeBaseState,
+  composeRecovery,
+  diffEdit,
+  guardStale,
+  loadDeltaBase,
+  normalizeSnapshot,
+  rebase,
+  saveDeltaBase,
+  saveComposeBase,
+  loadComposeBase,
+  StampHistory,
+  chainEtag,
+  replayAcks,
+  type LandedAck,
+  type SnapshotInput,
+  type StoredComposeBase,
+} from './lib/deltaSync';
+import { BATCH_MAX_BYTES, BATCH_MAX_OPS, getClientId, OP_QUEUE_KEY, OpQueue } from './lib/opQueue';
 import { isoToUs, todayIso } from './lib/dates';
 import { permission as popPermission, showPop } from './lib/desktopNotify';
 import { dutyNotice } from './lib/rotation';
@@ -94,7 +120,7 @@ import {
   type TeamSettings,
 } from './lib/teamSettings';
 import { TeamSettingsSyncContext, type SetSettings, type TeamSettingsStatus, type TeamSettingsSync } from './lib/teamSettingsSync';
-import { syncIndicator, syncIndicatorView } from './lib/syncIndicator';
+import { syncIndicator, syncIndicatorView, type SyncQueueInfo } from './lib/syncIndicator';
 import { buildPostHtml, buildPostText } from './lib/template';
 import type { Ahj, PostRecord, RequirementKind, Session, Settings } from './types';
 
@@ -229,6 +255,25 @@ const GATE_BLOCKED_EVENTS = [
   'submit',
 ] as const;
 
+/**
+ * Phase 3: ONE toast per /ops answer, in plain words, when the server refused
+ * a change for good (the op leaves the queue; memory adopts the server's row).
+ */
+function opsProblem(results: readonly OpResult[]): string | null {
+  const n = (st: OpResult['status']) => results.filter((r) => r.status === st).length;
+  const deleted = n('deleted');
+  const missing = n('missing');
+  const invalid = n('invalid');
+  if (deleted) {
+    return deleted === 1
+      ? 'That item was deleted on another device — your change to it was not saved.'
+      : `${deleted} items were deleted on another device — your changes to them were not saved.`;
+  }
+  if (missing) return 'That item is no longer on the team copy — your change to it was not saved.';
+  if (invalid) return invalid === 1 ? 'One change could not be saved.' : `${invalid} changes could not be saved.`;
+  return null;
+}
+
 interface AppProps {
   /** Absent only in tests, which render the inner app without the login gate. */
   session?: Session;
@@ -316,20 +361,38 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
   const [aiStatus, setAiStatus] = useState<'checking' | 'ok' | 'off'>('checking');
   const [syncStatus, setSyncStatus] = useState<'checking' | 'synced' | 'local'>('checking');
 
-  const [current, setCurrent] = useState<PostRecord>(() => {
+  // What Compose opens with, and Compose's BASE for it (see composeBase
+  // below), decided once.
+  const [composeBoot] = useState<{ current: PostRecord; base: PostRecord | null }>(() => {
     const stored = loadRecords();
     const id = loadCurrentId();
     const found = id ? stored.find((r) => r.id === id && r.status === 'draft') : undefined;
+    // Phase 3: records saving in delta mode from this boot on (switch on AND
+    // the one-time transition upload done).
+    const deltaRecords = deltaSyncEnabled() && loadDeltaBase().records;
+    // A stored Compose base is only kept up to date in delta mode: anything
+    // left from an earlier delta session is out of date now.
+    if (!deltaRecords) clearComposeBase();
     // Crash recovery: the live key is written on every keystroke, the draft
     // list on a 500 ms debounce. After a power cut the live copy is the newer
     // of the two, and it is the one with the work in it.
     const live = loadLiveDraft();
     if (live && live.status === 'draft' && !live.deletedAt) {
       const onDisk = stored.find((r) => r.id === live.id);
-      if (!onDisk || live.updatedAt > onDisk.updatedAt) return live;
+      // Phase 3 (second review, finding 3): decided by content against the
+      // base the live draft was typed on — never by comparing stamps (the
+      // disk row carries the server's clock, the live draft this device's) —
+      // and restored ON that base, so the first save sends only the
+      // keystrokes (lib/deltaSync.composeRecovery).
+      const rule = deltaRecords ? composeRecovery(live, onDisk, loadComposeBase()) : 'legacy';
+      if (rule !== 'legacy') {
+        if (rule.restore) return { current: live, base: rule.base };
+      } else if (!onDisk || live.updatedAt > onDisk.updatedAt) return { current: live, base: onDisk ?? null };
     }
-    return found ?? blankRecord(session?.displayName ?? loadSettings().lastAuthor ?? 'Aboud Yousef', loadSettings());
+    const cur = found ?? blankRecord(session?.displayName ?? loadSettings().lastAuthor ?? 'Aboud Yousef', loadSettings());
+    return { current: cur, base: stored.find((r) => r.id === cur.id) ?? null };
   });
+  const [current, setCurrent] = useState<PostRecord>(composeBoot.current);
 
   // ---- team settings: memory + local parts (Phase 1.1, 2026-12-18) --------
   // Settings are ONE team copy now (lib/teamSettings.ts). Like the four stores,
@@ -495,19 +558,30 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
   // second write would silently drop the first. Before uploads read memory,
   // the merge-on-write disk copy (saveX merges over what is on disk) papered
   // over this; now the upload sends exactly what memory holds.
+  //
+  // Phase 3 (switch on only): every replacement also records the outgoing
+  // row stamps (lib/deltaSync.StampHistory), so the setters can tell a write
+  // built from an OLD COPY of a row from a real edit. Switch off: null, and
+  // these are exactly the pre-Phase-3 commits.
+  const stampsRef = useRef<StampHistory | null | undefined>(undefined);
+  if (stampsRef.current === undefined) stampsRef.current = deltaSyncEnabled() ? new StampHistory() : null;
   const commitRecords = useCallback((next: PostRecord[]) => {
+    stampsRef.current?.note('records', recordsRef.current, next);
     recordsRef.current = next;
     setRecordsState(next);
   }, []);
   const commitAhjs = useCallback((next: Ahj[]) => {
+    stampsRef.current?.note('ahjs', ahjsRef.current, next);
     ahjsRef.current = next;
     setAhjsState(next);
   }, []);
   const commitBoard = useCallback((next: BoardState) => {
+    stampsRef.current?.note('board', boardRef.current, next);
     boardRef.current = next;
     setBoardState(next);
   }, []);
   const commitExtraWork = useCallback((next: ExtraWorkState) => {
+    stampsRef.current?.note('extrawork', extraWorkRef.current, next);
     extraWorkRef.current = next;
     setExtraWorkState(next);
   }, []);
@@ -526,6 +600,368 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
     };
   }, []);
 
+  // ---- Phase 3: save only what changed (plan §2.1–2.6, 2026-12-18) -------
+  //
+  // Switch OFF (the default, lib/deltaSwitch.ts): nothing in this block runs —
+  // every save path below is guarded by `isDelta(store)` and falls through to
+  // the pre-Phase-3 code unchanged (whole-store PUT, newest-row-wins merge).
+  //
+  // Switch ON: each setter DIFFS memory against the next state and queues the
+  // ops (lib/opQueue.ts, persisted); they go to POST /ops, one request in
+  // flight per store. Every server snapshot (mount GET, poll, the return gate's
+  // pull) becomes "server copy + my still-queued ops" (lib/deltaSync.rebase):
+  // the server is authoritative and device clocks decide nothing. ONE
+  // implementation: the phone layout calls the very same setters.
+  //
+  // A store is in delta mode only once its one-time legacy upload has landed
+  // (`deltaBase`, plan §2.5) — until then it saves the old way.
+  const delta = useRef(deltaSyncEnabled());
+  /** Turns false for the rest of the session when /ops proves unsupported (automatic fallback). */
+  const deltaLive = useRef(delta.current);
+  const [deltaLiveShown, setDeltaLiveShown] = useState(delta.current);
+  const queueRef = useRef<OpQueue | null>(null);
+  if (!queueRef.current) queueRef.current = new OpQueue();
+  const queue = queueRef.current;
+  const deltaBase = useRef(loadDeltaBase());
+  const isDelta = useCallback((store: SyncStore) => deltaLive.current && deltaBase.current[store], []);
+  const setDeltaBase = useCallback((store: SyncStore, on: boolean) => {
+    if (deltaBase.current[store] === on) return;
+    deltaBase.current = { ...deltaBase.current, [store]: on };
+    // Refused (storage full) → kept in memory for this session; the next
+    // load simply does the transition upload again, which is harmless.
+    saveDeltaBase(deltaBase.current);
+  }, []);
+  // What the screen showed, assigned every render: an edit is diffed against
+  // it AND against memory, so a snapshot that landed between the render and
+  // the click is never reverted by the edit (lib/deltaSync.diffEdit).
+  const renderedStores = useRef<{ [S in DeltaStore]: DeltaStateMap[S] }>({ board: boardState, records, ahjs, extrawork: extraWork });
+  renderedStores.current = { board: boardState, records, ahjs, extrawork: extraWork };
+  const memOf = useCallback(<S extends DeltaStore>(store: S): DeltaStateMap[S] => {
+    const m: { [K in DeltaStore]: DeltaStateMap[K] } = {
+      board: boardRef.current,
+      records: recordsRef.current,
+      ahjs: ahjsRef.current,
+      extrawork: extraWorkRef.current,
+    };
+    return m[store] as DeltaStateMap[S];
+  }, []);
+  const commitMem = useCallback(
+    (store: DeltaStore, next: unknown) => {
+      if (store === 'board') commitBoard(next as BoardState);
+      else if (store === 'records') commitRecords(next as PostRecord[]);
+      else if (store === 'ahjs') commitAhjs(next as Ahj[]);
+      else commitExtraWork(next as ExtraWorkState);
+    },
+    [commitBoard, commitRecords, commitAhjs, commitExtraWork],
+  );
+  // Delta mode only: the cache is an exact copy of memory (lib/storage.ts
+  // CacheWriteOptions explains why a newest-stamp merge is wrong here).
+  const saveCache = (store: DeltaStore, next: unknown): boolean =>
+    store === 'board'
+      ? saveBoard(next as BoardState, { replace: true })
+      : store === 'records'
+        ? saveRecords(next as PostRecord[], { replace: true })
+        : store === 'ahjs'
+          ? saveAhjs(next as Ahj[])
+          : saveExtraWork(next as ExtraWorkState, { replace: true });
+  /** Memory + cache for a server-originated state. Never queues anything. */
+  const commitServer = useCallback(
+    (store: DeltaStore, next: unknown) => {
+      const cur = memOf(store);
+      if (next === cur) return;
+      // Same rule as applyServerBoard: nothing new → keep the board object.
+      if (store === 'board' && boardSignature(next as BoardState) === boardSignature(cur as BoardState)) return;
+      commitMem(store, next);
+      reportCache(store, saveCache(store, next));
+    },
+    [memOf, commitMem, reportCache],
+  );
+
+  // What the indicator needs from the queue (both layouts get the same).
+  const [queueInfo, setQueueInfo] = useState(() => ({ pending: queue.changeCount(), stored: queue.persisted }));
+  useEffect(
+    () => queue.subscribe(() => setQueueInfo({ pending: queue.changeCount(), stored: queue.persisted })),
+    [queue],
+  );
+  const opsInFlight = useRef(0);
+  const [opsInFlightShown, setOpsInFlightShown] = useState(0);
+  const [online, setOnline] = useState(() => typeof navigator === 'undefined' || navigator.onLine !== false);
+
+  /** Bumped on every /ops answer: a snapshot requested before it is stale (see the poll). */
+  const ackEpoch = useRef<Record<SyncStore, number>>({ records: 0, ahjs: 0, board: 0, extrawork: 0 });
+  /** One chained /ops request per store; its answer sends the next batch. */
+  const opsBusy = useRef<Record<SyncStore, boolean>>({ records: false, ahjs: false, board: false, extrawork: false });
+  const opsFailed = useRef<Record<SyncStore, boolean>>({ records: false, ahjs: false, board: false, extrawork: false });
+  /** Halved on 413 for that store. */
+  const batchMax = useRef<Record<SyncStore, number>>({
+    records: BATCH_MAX_OPS,
+    ahjs: BATCH_MAX_OPS,
+    board: BATCH_MAX_OPS,
+    extrawork: BATCH_MAX_OPS,
+  });
+  const flushTimers = useRef<Partial<Record<SyncStore, ReturnType<typeof setTimeout>>>>({});
+  /** Ops the page-hide flush already sent during this hide (beforeunload → pagehide → hidden). */
+  const leaveSent = useRef(new Set<string>());
+  // Defined further down; reached through refs to keep the callbacks stable.
+  const toastRef = useRef<(text: string) => void>(() => {});
+  const pushStoreRef = useRef<(store: SyncStore, opts?: PutOptions) => void>(() => {});
+  const flushRef = useRef<(store: SyncStore) => void>(() => {});
+
+  /**
+   * Stores whose memory cannot be trusted until the next snapshot lands: an
+   * /ops answer refused a change (memory may still show it) or arrived out of
+   * step with this tab's copy. Until that re-pull lands the indicator says
+   * "Saving…", never "Synced" over a change the team does not have.
+   */
+  const resyncing = useRef(new Set<SyncStore>());
+  const [resyncShown, setResyncShown] = useState(0);
+  const markResync = useCallback((store: SyncStore, on: boolean) => {
+    if (resyncing.current.has(store) === on) return;
+    if (on) resyncing.current.add(store);
+    else resyncing.current.delete(store);
+    setResyncShown(resyncing.current.size);
+  }, []);
+
+  /** Server snapshot → memory, in delta mode: normalise, rebase the queue on top. */
+  const applySnapshot = useCallback(
+    <S extends DeltaStore>(store: S, raw: SnapshotInput[S], landed: readonly LandedAck[] = []) => {
+      if (!mounted.current) return;
+      markResync(store, false);
+      const cur = memOf(store);
+      // /ops answers that landed while this snapshot was on its way are
+      // replayed on top of it, row by row where newer (finding 2, second review).
+      const snap = normalizeSnapshot(store, raw);
+      const base = landed.length ? replayAcks(store, snap, landed) : snap;
+      commitServer(store, rebase(store, base, queue.opsFor(store), cur, new Date().toISOString()));
+    },
+    [memOf, commitServer, queue, markResync],
+  );
+
+  // Automatic fallback (plan §2.5): the server has no /ops (404, the kill
+  // switch, or an undeployed route answering the SPA's index.html). This tab
+  // saves the old way for the rest of the session; the queue is handed over
+  // like a switch-OFF boot: a whole-store upload of memory (which already
+  // shows every queued op) for each store with ops, and those ops are dropped
+  // once that upload has landed (afterLegacyUpload). The stored switch is
+  // left alone, so the next page load tries delta again.
+  const fallBackToLegacy = useCallback(() => {
+    if (!deltaLive.current) return;
+    deltaLive.current = false;
+    setDeltaLiveShown(false);
+    // Compose's stored base is no longer kept up to date (legacy saves).
+    clearComposeBase();
+    for (const store of SYNC_STORES) {
+      clearTimeout(flushTimers.current[store]);
+      delete flushTimers.current[store];
+      if (queue.pendingCount(store)) pushStoreRef.current(store);
+    }
+  }, [queue]);
+
+  /**
+   * The ops of each /ops request still unanswered → whether that request
+   * carries `keepalive` (survives the page closing). The page-hide flush
+   * re-sends only ops that are NOT in flight, or in flight without keepalive.
+   */
+  const opsInFlightIds = useRef(new Map<string, boolean>());
+  /** Asks the poll loop for a pull of `store` as soon as possible (set by the poll effect). */
+  const pullSoonRef = useRef<(store: SyncStore) => void>(() => {});
+  /**
+   * One collector per pull in flight (delta mode): every /ops answer that
+   * lands while it is out is recorded there, and that pull replays them on
+   * top of its snapshot instead of dropping it (second review, finding 2).
+   */
+  const ackCollectors = useRef(new Set<Record<SyncStore, LandedAck[]>>());
+
+  /** Send `batch` (a prefix of the store's unsent ops) to /ops. `chained`: the per-store slot. */
+  const sendOps = useCallback(
+    (store: SyncStore, batch: Op[], chained: boolean) => {
+      queue.markSent(batch);
+      opsInFlight.current++;
+      setOpsInFlightShown(opsInFlight.current);
+      for (const o of batch) opsInFlightIds.current.set(o.id, false);
+      const settle = () => {
+        opsInFlight.current--;
+        setOpsInFlightShown(opsInFlight.current);
+        for (const o of batch) opsInFlightIds.current.delete(o.id);
+        if (chained) opsBusy.current[store] = false;
+      };
+      // Every /ops request asks for keepalive (review fix 5): the bodies are
+      // small, so an edit already on its way survives the page closing and
+      // the page-hide flush does not need to send it a second time.
+      const opts: PutOptions = {
+        keepalive: true,
+        onKeepalive: (granted) => {
+          for (const o of batch) if (opsInFlightIds.current.has(o.id)) opsInFlightIds.current.set(o.id, granted);
+        },
+      };
+      postOps(store, getClientId(), batch, opts).then(
+        (res) => {
+          settle();
+          if (res.kind === 'unsupported') {
+            fallBackToLegacy();
+            return;
+          }
+          // Every status is final: answered ops leave the queue.
+          queue.ack(store, res.results);
+          ackEpoch.current[store]++;
+          // Pulls still out replay this answer on their snapshot (finding 2).
+          for (const c of ackCollectors.current) c[store].push({ prevEtag: res.prevEtag, etag: res.etag, touched: res.touched });
+          opsFailed.current[store] = false;
+          if (chained) batchMax.current[store] = Math.min(BATCH_MAX_OPS, batchMax.current[store] * 2);
+          // This tab's copy cannot be trusted to line up with the answer when
+          // (a) it was not exactly the copy the write was applied to — a poll
+          // may have brought a NEWER copy meanwhile (review fix 3) — or (b)
+          // the server refused a change outright (`invalid` / `missing`), or
+          // found a row this tab thought it was creating (`exists`): memory
+          // still shows the unsaved change (review fix 4). Then the store's
+          // etag is forgotten and it is pulled again at once; the pull
+          // rebases memory onto the server's copy.
+          const refused = res.results.some((r) => r.status === 'invalid' || r.status === 'missing' || r.status === 'exists');
+          if (mounted.current && isDelta(store) && res.inStep) {
+            // The server's rows replace ours; ops still queued go back on top.
+            const cur = memOf(store);
+            const patched = applyTouched(store, cur, res.touched);
+            commitServer(
+              store,
+              patched === cur ? cur : rebase(store, patched, queue.opsFor(store), cur, new Date().toISOString()),
+            );
+          }
+          // (Not in step: the touched rows are NOT patched in — they may be
+          // older than what a poll already brought; memory keeps its copy,
+          // which already shows this tab's ops, until the re-pull lands.)
+          if (!res.inStep || refused) {
+            forgetEtag(store);
+            if (mounted.current) {
+              markResync(store, true);
+              pullSoonRef.current(store);
+            }
+          }
+          if (!mounted.current) return;
+          const problem = opsProblem(res.results);
+          if (problem) toastRef.current(problem);
+          reportSync(store, true);
+          if (queue.pendingCount(store)) flushRef.current(store);
+        },
+        (e: { status?: number }) => {
+          settle();
+          if (e?.status === 413) {
+            if (batch.length > 1) batchMax.current[store] = Math.max(1, Math.floor(batch.length / 2));
+            else {
+              // One op the server can never take: drop it, say so, go on.
+              queue.dropIds(store, [batch[0].id]);
+              if (mounted.current) toastRef.current('One change was too large to save and was not sent.');
+            }
+            if (chained) flushRef.current(store);
+            return;
+          }
+          // Network error, 5xx, 401 (the sign-in overlay shows): keep the queue.
+          // Retried on the poll tick, focus / visible (both pull), `online`,
+          // and the next edit.
+          opsFailed.current[store] = true;
+          if (mounted.current) reportSync(store, false);
+        },
+      );
+    },
+    [queue, fallBackToLegacy, isDelta, memOf, commitServer, reportSync, markResync],
+  );
+
+  const flushStore = useCallback(
+    (store: SyncStore) => {
+      if (!isDelta(store)) return;
+      clearTimeout(flushTimers.current[store]);
+      delete flushTimers.current[store];
+      if (opsBusy.current[store]) return; // its answer sends what is left
+      // Known offline: wait for `online`. Not sending also keeps the ops
+      // unfrozen, so an hour of offline typing coalesces into one op.
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      // Ops a page-hide request still carries: wait for its answer (which
+      // flushes again) rather than send them twice at the same time.
+      const q = queue.opsFor(store);
+      if (opsInFlightIds.current.size && q.some((o) => opsInFlightIds.current.has(o.id))) return;
+      const batch = queue.batchFor(store, { maxOps: batchMax.current[store] });
+      if (!batch.length) return;
+      opsBusy.current[store] = true;
+      sendOps(store, batch, true);
+    },
+    [isDelta, queue, sendOps],
+  );
+  flushRef.current = flushStore;
+
+  /** Edit → flush, same debounce as the whole-store push. */
+  const scheduleFlush = useCallback((store: SyncStore) => {
+    clearTimeout(flushTimers.current[store]);
+    flushTimers.current[store] = setTimeout(() => {
+      delete flushTimers.current[store];
+      flushRef.current(store);
+    }, PUSH_DEBOUNCE_MS[store]);
+  }, []);
+  // Nothing of the delta machinery outlives the page's App (logout, tests).
+  useEffect(
+    () => () => {
+      for (const store of SYNC_STORES) clearTimeout(flushTimers.current[store]);
+      flushTimers.current = {};
+    },
+    [],
+  );
+
+  /**
+   * The delta-mode setter body, shared by all four stores. `prev` is the TRUE
+   * previous memory (commitDraft advances boardRef before writing).
+   *
+   * Old copies first (review fix 1a): a row of `next` that memory has already
+   * moved past (lib/deltaSync.guardStale) is replaced by memory's row — no op,
+   * and the screen and the cache keep the newer values. Then the ops: a field
+   * is sent only if `next` differs from memory AND from what the screen
+   * showed (lib/deltaSync.diffEdit).
+   */
+  const deltaWrite = useCallback(
+    (store: DeltaStore, next: unknown, prev: unknown = memOf(store)) => {
+      const hist = stampsRef.current;
+      const kept = hist ? guardStale(store, prev as never, next as never, hist) : next;
+      const ops = diffEdit(store, prev as never, renderedStores.current[store] as never, kept as never);
+      if (ops.length) queue.enqueue(ops);
+      commitMem(store, kept);
+      reportCache(store, saveCache(store, kept));
+      if (ops.length) scheduleFlush(store);
+    },
+    [memOf, queue, commitMem, reportCache, scheduleFlush],
+  );
+
+  /**
+   * Page hide: every op of a store NOT already on its way with keepalive goes
+   * NOW, keepalive. An op in a request that got keepalive survives the page
+   * and is not sent twice; one whose request did not (the shared keepalive
+   * budget was full) is re-sent — the server's replay log answers
+   * `duplicate` if the first copy landed.
+   */
+  const leaveFlushOps = useCallback(
+    (store: SyncStore) => {
+      const fresh = queue
+        .opsFor(store)
+        .filter((o) => !leaveSent.current.has(o.id) && opsInFlightIds.current.get(o.id) !== true);
+      if (!fresh.length) return;
+      clearTimeout(flushTimers.current[store]);
+      delete flushTimers.current[store];
+      let chunk: Op[] = [];
+      let bytes = 2;
+      const go = () => {
+        if (!chunk.length) return;
+        for (const o of chunk) leaveSent.current.add(o.id);
+        sendOps(store, chunk, false);
+        chunk = [];
+        bytes = 2;
+      };
+      for (const op of fresh) {
+        const b = opBytes(op) + 1;
+        if (chunk.length && (chunk.length >= BATCH_MAX_OPS || bytes + b > BATCH_MAX_BYTES)) go();
+        chunk.push(op);
+        bytes += b;
+      }
+      go();
+    },
+    [queue, sendOps],
+  );
+
   // A server response is a SNAPSHOT of what we pushed, merged with the store —
   // by the time it arrives the user may have made newer local changes, so it
   // must be MERGED into current state, never assigned over it (otherwise a
@@ -537,20 +973,22 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
   const applyServerRecords = useCallback(
     (server: PostRecord[]) => {
       if (!mounted.current) return;
+      if (isDelta('records')) return applySnapshot('records', server);
       const { records: merged } = mergeRecords(recordsRef.current, server);
       commitRecords(merged);
       reportCache('records', saveRecords(merged));
     },
-    [commitRecords, reportCache],
+    [commitRecords, reportCache, isDelta, applySnapshot],
   );
   const applyServerAhjs = useCallback(
     (server: Ahj[]) => {
       if (!mounted.current) return;
+      if (isDelta('ahjs')) return applySnapshot('ahjs', server);
       const merged = mergeAhjs(ahjsRef.current, server);
       commitAhjs(merged);
       reportCache('ahjs', saveAhjs(merged));
     },
-    [commitAhjs, reportCache],
+    [commitAhjs, reportCache, isDelta, applySnapshot],
   );
 
   // The Project Board syncs the same way: localStorage cache + debounced push;
@@ -558,6 +996,7 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
   const applyServerBoard = useCallback(
     (server: Partial<BoardState>) => {
       if (!mounted.current) return;
+      if (isDelta('board')) return applySnapshot('board', server);
       const cur = boardRef.current;
       const merged = mergeBoard(cur, server);
       // A poll that brings nothing new must NOT replace the board object:
@@ -568,17 +1007,53 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
       commitBoard(merged);
       reportCache('board', saveBoard(merged));
     },
-    [commitBoard, reportCache],
+    [commitBoard, reportCache, isDelta, applySnapshot],
   );
   // Extra Work syncs the same way: localStorage cache + debounced push.
   const applyServerExtraWork = useCallback(
     (server: ExtraWorkEntry[]) => {
       if (!mounted.current) return;
+      if (isDelta('extrawork')) return applySnapshot('extrawork', server);
       const merged = mergeExtraWork(extraWorkRef.current, { entries: server });
       commitExtraWork(merged);
       reportCache('extrawork', saveExtraWork(merged));
     },
-    [commitExtraWork, reportCache],
+    [commitExtraWork, reportCache, isDelta, applySnapshot],
+  );
+
+  // Phase 3 hand-over (plan §2.5): a whole-store upload that landed carried
+  // every op queued when it read memory (memory always shows them), so those
+  // ops are done — unless the store is in delta mode, where they still go to
+  // /ops (field level beats the whole-row merge). It also moves the
+  // transition marker: set by the first legacy upload after the switch went
+  // on, cleared by one made with the switch off. With the switch off and no
+  // queue on disk this does nothing.
+  //
+  // The flip to delta mode waits until NO legacy save of the store is
+  // scheduled, in flight, dirty or waiting for a retry (review fix 2): an
+  // edit made during the transition goes by the legacy save, and if that save
+  // failed after the flip, nothing would retry it and the next snapshot
+  // rebase (which has no op for it) would wipe it. pushStore's settle calls
+  // tryDeltaFlip again, so the flip happens when the last one lands.
+  const legacyUploaded = useRef<Record<SyncStore, boolean>>({ records: false, ahjs: false, board: false, extrawork: false });
+  const pushBusyRef = useRef<(store: SyncStore) => boolean>(() => false);
+  const tryDeltaFlip = useCallback(
+    (store: SyncStore) => {
+      if (!deltaLive.current || deltaBase.current[store] || !legacyUploaded.current[store]) return;
+      if (pushBusyRef.current(store)) return;
+      setDeltaBase(store, true);
+    },
+    [setDeltaBase],
+  );
+  const afterLegacyUpload = useCallback(
+    (store: SyncStore, handed: readonly string[]) => {
+      if (handed.length && !isDelta(store)) queue.dropIds(store, handed);
+      if (deltaLive.current) {
+        legacyUploaded.current[store] = true;
+        tryDeltaFlip(store);
+      } else if (deltaBase.current[store]) setDeltaBase(store, false);
+    },
+    [isDelta, queue, setDeltaBase, tryDeltaFlip],
   );
 
   // What each store uploads: the in-memory value, never the cache. The board
@@ -593,18 +1068,20 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
     (store: SyncStore, opts?: PutOptions): Promise<unknown> => {
       // This push reads memory NOW, so every local edit so far is handed over.
       dirty.current.delete(store);
+      const handed = queue.idsFor(store); // Phase 3: [] with the switch off
+      const handOver = () => afterLegacyUpload(store, handed);
       switch (store) {
         case 'records':
-          return putSharedRecords(recordsRef.current, opts).then(applyServerRecords);
+          return putSharedRecords(recordsRef.current, opts).then(applyServerRecords).then(handOver);
         case 'ahjs':
-          return putSharedAhjs(ahjsRef.current, opts).then(applyServerAhjs);
+          return putSharedAhjs(ahjsRef.current, opts).then(applyServerAhjs).then(handOver);
         case 'board':
-          return putSharedBoard(trimCachedActivity(boardRef.current), opts).then(applyServerBoard);
+          return putSharedBoard(trimCachedActivity(boardRef.current), opts).then(applyServerBoard).then(handOver);
         case 'extrawork':
-          return putSharedExtraWork(extraWorkRef.current.entries, opts).then(applyServerExtraWork);
+          return putSharedExtraWork(extraWorkRef.current.entries, opts).then(applyServerExtraWork).then(handOver);
       }
     },
-    [applyServerRecords, applyServerAhjs, applyServerBoard, applyServerExtraWork],
+    [applyServerRecords, applyServerAhjs, applyServerBoard, applyServerExtraWork, queue, afterLegacyUpload],
   );
 
   // Overlapping pushes of one store (2026-12-18): with the debounce shortened
@@ -628,18 +1105,31 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
       pushInFlight.current[store]++;
       const settle = (ok: boolean) => {
         pushInFlight.current[store]--;
-        if (seq !== pushSeq.current[store]) return; // superseded — the newer push reports
+        if (seq !== pushSeq.current[store]) {
+          // Superseded — the newer push reports. Phase 3: but when the newer
+          // one settled FIRST (this one still busy then), this is the last
+          // legacy save of the store and the first ON boot's flip is due now
+          // (tryDeltaFlip checks that nothing else is busy / failed; with
+          // the switch off it returns at once).
+          tryDeltaFlip(store);
+          return;
+        }
         if (ok) pendingPush.current.delete(store);
         else pendingPush.current.add(store);
         reportSync(store, ok);
+        // Phase 3: the first ON boot's flip waits for the last legacy save.
+        // Called on every settle: tryDeltaFlip itself refuses while a legacy
+        // save is busy or failed (pendingPush).
+        tryDeltaFlip(store);
       };
       uploadBody(store, opts).then(
         () => settle(true),
         () => settle(false),
       );
     },
-    [uploadBody, reportSync],
+    [uploadBody, reportSync, tryDeltaFlip],
   );
+  pushStoreRef.current = pushStore;
 
   // Edit-driven pushes are debounced per store. The timers are kept by store
   // so the page-hide flush can see which stores hold an edit not yet sent.
@@ -660,6 +1150,11 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
     },
     [pushStore],
   );
+  pushBusyRef.current = (store) =>
+    pushInFlight.current[store] > 0 ||
+    pendingPush.current.has(store) ||
+    dirty.current.has(store) ||
+    pushTimers.current[store] !== undefined;
 
   // ---- team settings sync (audit 4.2, Phase 1.1, 2026-12-18) --------------
   //
@@ -944,32 +1439,38 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
   // pill to "not saved" and the poll tick retries it until it lands.
   const setRecords = useCallback(
     (r: PostRecord[]) => {
+      // Phase 3: with the switch on, the same write as ops (see deltaWrite).
+      if (isDelta('records')) return deltaWrite('records', r);
       commitRecords(r);
       reportCache('records', saveRecords(r));
       dirty.current.add('records');
       schedulePush('records');
     },
-    [commitRecords, reportCache, schedulePush],
+    [commitRecords, reportCache, schedulePush, isDelta, deltaWrite],
   );
 
   const setExtraWork = useCallback(
     (s: ExtraWorkState) => {
+      // Phase 3: with the switch on, the same write as ops (see deltaWrite).
+      if (isDelta('extrawork')) return deltaWrite('extrawork', s);
       commitExtraWork(s);
       reportCache('extrawork', saveExtraWork(s));
       dirty.current.add('extrawork');
       schedulePush('extrawork');
     },
-    [commitExtraWork, reportCache, schedulePush],
+    [commitExtraWork, reportCache, schedulePush, isDelta, deltaWrite],
   );
 
   const setBoard = useCallback(
     (b: BoardState) => {
+      // Phase 3: with the switch on, the same write as ops (see deltaWrite).
+      if (isDelta('board')) return deltaWrite('board', b);
       commitBoard(b);
       reportCache('board', saveBoard(b));
       dirty.current.add('board');
       schedulePush('board');
     },
-    [commitBoard, reportCache, schedulePush],
+    [commitBoard, reportCache, schedulePush, isDelta, deltaWrite],
   );
 
   // "Live" updates without websockets: ONE cheap /pollsync request on an
@@ -1000,6 +1501,13 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
     let pullStartedAt = 0;
     let pullToken = 0;
     let inFlight: Promise<boolean> | null = null;
+    // Phase 3: stores an /ops answer asked a fresh copy of (pullSoonRef). A
+    // pull that is already out serves them when it brings their data (it
+    // replays the answers that landed meanwhile — finding 2, second review);
+    // only a store it could NOT serve gets one more pull after it.
+    const wanted = new Set<SyncStore>();
+    /** This effect was cleaned up: its closures never start another pull. */
+    let disposed = false;
     // A request still in flight when the page was hidden was answered — or
     // will be, or will fail on resume — from BEFORE the time away (a locked
     // phone freezes it mid-air). The return-to-app gate must not join it:
@@ -1018,19 +1526,78 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
       if (inFlight && pullStartedAt && Date.now() - pullStartedAt < POLL_GUARD_MS) return inFlight;
       pullStartedAt = Date.now();
       const mine = ++pullToken;
-      const p = pollSync()
+      // Phase 3 stale-snapshot rule: an answer to a request that STARTED
+      // before an /ops answer of that store landed may predate the write —
+      // the acked op is no longer queued, so a plain rebase could not put it
+      // back and the edit would flicker away for a tick. Such answers are
+      // recorded while this pull is out (ackCollectors) and replayed on top
+      // of its snapshot, row by row where newer (lib/deltaSync.replayAcks);
+      // the etag kept is the one that result stands for (chainEtag). The
+      // snapshot is no longer dropped: dropping it cost one more whole-store
+      // download per answer while the user typed (second review, finding 2).
+      // Switch off: none of this — pollSync() exactly as before.
+      const landed: Record<SyncStore, LandedAck[]> | null = deltaLive.current
+        ? { records: [], ahjs: [], board: [], extrawork: [] }
+        : null;
+      if (landed) ackCollectors.current.add(landed);
+      let served = false;
+      const p = (landed ? pollSync({ deferEtags: true }) : pollSync())
         .then((changed) => {
-          if (changed.records) applyServerRecords(changed.records);
-          if (changed.ahjs) applyServerAhjs(changed.ahjs);
-          if (changed.board) applyServerBoard(changed.board);
-          if (changed.extrawork) applyServerExtraWork(changed.extrawork);
+          if (landed) {
+            ackCollectors.current.delete(landed);
+            const take = <S extends SyncStore>(store: S, data: SnapshotInput[S] | undefined, legacyApply: (d: SnapshotInput[S]) => void) => {
+              const etag = changed.etags?.[store];
+              if (!isDelta(store)) {
+                // A store not (yet) in delta mode: exactly the legacy poll.
+                if (data !== undefined) legacyApply(data);
+                rememberSyncEtag(store, etag ?? currentEtag(store));
+                return;
+              }
+              const acks = landed[store];
+              if (data !== undefined) {
+                applySnapshot(store, data, acks);
+                rememberSyncEtag(store, chainEtag(etag, acks));
+                wanted.delete(store);
+              } else if (!acks.length) {
+                // Unchanged and nothing of ours landed meanwhile.
+                if (etag) rememberSyncEtag(store, etag);
+              }
+              // Unchanged since the request left, but answers landed since:
+              // the etag those answers left (adopted when in step, forgotten
+              // otherwise) stands; a store still wanted gets one more pull.
+            };
+            take('records', changed.records, applyServerRecords);
+            take('ahjs', changed.ahjs, applyServerAhjs);
+            take('board', changed.board, applyServerBoard);
+            take('extrawork', changed.extrawork, applyServerExtraWork);
+          }
+          // A store that left delta mode (automatic fallback) wants nothing more.
+          for (const store of SYNC_STORES) if (!isDelta(store)) wanted.delete(store);
+          if (!landed) {
+            if (changed.records) applyServerRecords(changed.records);
+            if (changed.ahjs) applyServerAhjs(changed.ahjs);
+            if (changed.board) applyServerBoard(changed.board);
+            if (changed.extrawork) applyServerExtraWork(changed.extrawork);
+          }
           if (changed.settings !== undefined) applyServerSettings(changed.settings);
           for (const store of ['records', 'ahjs', 'board', 'extrawork'] as const) {
-            if (pendingPush.current.has(store)) pushStore(store);
-            else reportSync(store, true);
+            // A failed whole-store push is retried whatever the mode: an edit
+            // made while a store was still on the legacy save (the first ON
+            // boot's transition, or after a fallback) must not be stranded
+            // (review fix 2). With the switch off this is the old line.
+            const legacyPending = pendingPush.current.has(store);
+            if (legacyPending) pushStore(store);
+            // Phase 3: a delta store also retries its queue on the tick.
+            if (isDelta(store)) {
+              if (queue.pendingCount(store)) flushStore(store);
+              else if (!legacyPending) reportSync(store, true);
+              continue;
+            }
+            if (!legacyPending) reportSync(store, true);
           }
           // A failed settings push is retried on the tick like the stores.
           if (settingsPushFailed.current && settingsInFlight.current === 0) pushSettings();
+          served = true;
           return true;
         })
         .catch(() => {
@@ -1039,15 +1606,25 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
           return false;
         })
         .finally(() => {
+          if (landed) ackCollectors.current.delete(landed);
           if (mine === pullToken) {
             pullStartedAt = 0;
             inFlight = null;
+            // At most ONE more pull, for the stores this one answered without
+            // their data. A failed pull leaves them to the next tick (no
+            // tight retry loop while offline).
+            if (served && wanted.size && !disposed && mounted.current) void pull();
           }
         });
       inFlight = p;
       return p;
     };
     pullRef.current = pull;
+    pullSoonRef.current = (store) => {
+      wanted.add(store);
+      // A pull already out serves it (see `landed`); none out → one now.
+      if (!inFlight) void pull();
+    };
     const tick = () => void pull();
     const onVisible = () => {
       if (document.visibilityState === 'visible') void pull();
@@ -1059,6 +1636,16 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
     window.addEventListener('pagehide', onFrozen);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
+      disposed = true;
+      // A re-pull an /ops answer asked for is handed to the next run of this
+      // effect (if the app is still mounted), not dropped and not run here.
+      if (wanted.size) {
+        const stores = [...wanted];
+        wanted.clear();
+        setTimeout(() => {
+          if (mounted.current) for (const s of stores) pullSoonRef.current(s);
+        }, 0);
+      }
       clearInterval(interval);
       window.removeEventListener('focus', tick);
       document.removeEventListener('visibilitychange', onHidden);
@@ -1074,6 +1661,10 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
     pushStore,
     pushSettings,
     reportSync,
+    isDelta,
+    queue,
+    flushStore,
+    applySnapshot,
   ]);
 
   // ---- return-to-app gate (audit 4.4 "stale phone", Phase 1.2, 2026-12-18)
@@ -1215,12 +1806,14 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
   // AHJ boards sync the same way (Phase 5): debounced deep-merge push.
   const setAhjs = useCallback(
     (a: Ahj[]) => {
+      // Phase 3: with the switch on, the same write as ops (see deltaWrite).
+      if (isDelta('ahjs')) return deltaWrite('ahjs', a);
       commitAhjs(a);
       reportCache('ahjs', saveAhjs(a));
       dirty.current.add('ahjs');
       schedulePush('ahjs');
     },
-    [commitAhjs, reportCache, schedulePush],
+    [commitAhjs, reportCache, schedulePush, isDelta, deltaWrite],
   );
 
   // Initial sync: pull the shared history + AHJ boards, merge (newer updatedAt
@@ -1232,13 +1825,68 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
   // wrote to disk last session, is uploaded even if the cache write after the
   // merge is refused.
   useEffect(() => {
+    // Phase 3: ops queued by an earlier page load go onto memory first. The
+    // cached view normally shows them already (then this changes nothing),
+    // but the cache write can have been refused where the small queue write
+    // landed — and every upload below reads memory. Nothing queued (always
+    // the case with the switch off and no leftover queue) → nothing happens.
+    const reapplyQueued = (store: SyncStore) => {
+      const q = queue.opsFor(store);
+      if (!q.length || !mounted.current) return;
+      const cur = memOf(store);
+      const next = applyOps(store, cur, q, { mode: 'local', now: new Date().toISOString() }).state;
+      if (next !== cur) commitMem(store, next);
+    };
+    for (const store of SYNC_STORES) reapplyQueued(store);
     (async () => {
       const results = await Promise.allSettled(
         (['records', 'ahjs', 'board', 'extrawork'] as const).map(async (store) => {
+          // Phase 3, delta store: download + rebase + flush the queue. No
+          // whole-store upload. A snapshot answered after an /ops answer of
+          // the same store landed is dropped (the poll brings a fresh one).
+          if (isDelta(store)) {
+            const epoch = ackEpoch.current[store];
+            // Stale (an /ops answer landed meanwhile): dropped, and its etag
+            // forgotten so the next poll downloads the store again.
+            const fresh = () => {
+              if (ackEpoch.current[store] === epoch) return true;
+              forgetEtag(store);
+              return false;
+            };
+            try {
+              if (store === 'records') {
+                const data = await fetchSharedRecords();
+                if (fresh()) applySnapshot(store, data);
+              } else if (store === 'ahjs') {
+                const data = await fetchSharedAhjs();
+                if (fresh()) applySnapshot(store, data);
+              } else if (store === 'board') {
+                const data = await fetchSharedBoard();
+                if (fresh()) applySnapshot(store, data);
+              } else {
+                const data = await fetchSharedExtraWork();
+                if (fresh()) applySnapshot(store, data);
+              }
+            } finally {
+              flushStore(store);
+            }
+            return;
+          }
+          // Otherwise the pre-Phase-3 mount sync — also the one-time
+          // transition upload of a store whose switch just went on
+          // (uploadBody → afterLegacyUpload sets its marker).
           if (store === 'records') applyServerRecords(await fetchSharedRecords());
           else if (store === 'ahjs') applyServerAhjs(await fetchSharedAhjs());
           else if (store === 'board') applyServerBoard(await fetchSharedBoard());
           else applyServerExtraWork(await fetchSharedExtraWork());
+          // Phase 3 hand-over (switch off, or the transition upload): queued
+          // ops go on top of the MERGED copy too. The pass above only reached
+          // the rows the cache held — a row the cache lacks (never cached, or
+          // the board cache evicted to make room) would see its op do nothing,
+          // and the op is dropped once this upload lands. Re-applying is
+          // idempotent; the fresh stamps win the server's newest-row merge.
+          // Nothing queued → nothing happens.
+          reapplyQueued(store);
           await uploadBody(store);
         }),
       );
@@ -1246,8 +1894,11 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
         const ok = results[i].status === 'fulfilled';
         // A failed mount sync means the PUSH half died too — book a retry on
         // the poll tick so local-only work still reaches the team (2026-12-03).
-        if (!ok) pendingPush.current.add(store);
-        reportSync(store, ok);
+        // (A delta store has no push half: its queue is retried on the tick.)
+        if (!ok && !isDelta(store)) pendingPush.current.add(store);
+        // A delta store whose queue flush has already failed stays "not
+        // saved" even though its download worked (its answer reported first).
+        reportSync(store, ok && !(isDelta(store) && opsFailed.current[store]));
       });
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- run once on mount
@@ -1263,6 +1914,7 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
     setToasts((ts) => [...ts, { id, text, action }]);
     setTimeout(() => setToasts((ts) => ts.filter((t) => t.id !== id)), 5000);
   }, []);
+  toastRef.current = toast;
 
   /**
    * "You are on the SVT_SOW_Collab channel today" (Aboud 2026-12-09).
@@ -1308,27 +1960,87 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
    * worked on (the openFromBoard prefill) — a prefill must not write a
    * Designed date to the board.
    */
+  // Compose's BASE (review fix 1b, switch on): the version of the open
+  // record Compose last committed — or opened, or null for a brand-new draft.
+  // A Compose write sends only the fields the user changed since then
+  // (lib/deltaSync.diffEdit / composeBaseState), so a field another device
+  // changed while the draft was open is never reverted, and an idle Compose
+  // re-committing a record that was deleted elsewhere sends nothing (no
+  // zombie). Unused with the switch off.
+  //
+  // Second review, finding 3: kept on disk too (lib/deltaSync.saveComposeBase)
+  // while records save in delta mode, so a crash-recovered live draft is
+  // restored on the base it was typed on. Decided once at boot (composeBoot).
+  const composeBase = useRef<StoredComposeBase | null>(null);
+  if (composeBase.current === null) composeBase.current = { id: composeBoot.current.id, rec: composeBoot.base };
+  const putComposeBase = useCallback(
+    (v: StoredComposeBase) => {
+      composeBase.current = v;
+      if (isDelta('records')) saveComposeBase(v);
+    },
+    [isDelta],
+  );
+  // The boot base on disk too (once), so a crash before the first commit
+  // still finds it.
+  useEffect(() => {
+    if (isDelta('records') && composeBase.current) saveComposeBase(composeBase.current);
+  }, [isDelta]);
+  const setComposeBase = useCallback(
+    (rec: PostRecord, base: PostRecord | null) => putComposeBase({ id: rec.id, rec: base }),
+    [putComposeBase],
+  );
+
+  /**
+   * Delta mode: one Compose write. Memory becomes memory + the ops (never
+   * Compose's whole copy), so a teammate's field stays on screen and in the
+   * cache too.
+   */
+  const composeWrite = useCallback(
+    (rec: PostRecord) => {
+      const mem = recordsRef.current;
+      const b = composeBase.current;
+      const base = b && b.id === rec.id ? b.rec : (mem.find((r) => r.id === rec.id) ?? null);
+      const next = [...mem.filter((r) => r.id !== rec.id), rec];
+      const ops = diffEdit('records', mem, composeBaseState(mem, rec.id, base), next);
+      // The ops are queued (persisted) before the base moves on: on disk the
+      // base never runs ahead of what is saved (finding 3, crash recovery).
+      if (ops.length) queue.enqueue(ops);
+      putComposeBase({ id: rec.id, rec });
+      if (!ops.length) return;
+      commitRecords(applyOps('records', mem, ops, { mode: 'local', now: rec.updatedAt }).state);
+      reportCache('records', saveRecords(recordsRef.current, { replace: true }));
+      scheduleFlush('records');
+    },
+    [queue, commitRecords, reportCache, scheduleFlush, putComposeBase],
+  );
+
   const commitDraft = useCallback(
     (rec: PostRecord, stamp = true) => {
-      setRecords([...recordsRef.current.filter((r) => r.id !== rec.id), rec]);
+      if (isDelta('records')) composeWrite(rec);
+      else setRecords([...recordsRef.current.filter((r) => r.id !== rec.id), rec]);
       saveCurrentId(rec.id);
       if (!stamp) return;
       // Designed-date auto-stamp: a saved draft linked to a board project fills
       // the project's BLANK date with the local day. Fires on every autosave but
       // stamps at most once (blank-only), and the toast tells the coordinator
       // the board was written on their behalf.
-      const stamped = designStamp(boardRef.current, rec, todayIso());
+      const beforeStamp = boardRef.current;
+      const stamped = designStamp(beforeStamp, rec, todayIso());
       if (stamped) {
         const name = boardRef.current.projects.find((p) => p.id === rec.projectId)?.name ?? 'the linked project';
         // Keep the ref in step immediately: openFromBoard commits twice in one
         // tick, and a stale ref here would rebuild the board WITHOUT this stamp
         // and silently drop it on the second commit.
+        stampsRef.current?.note('board', beforeStamp, stamped);
         boardRef.current = stamped;
-        setBoard(stamped);
+        // Phase 3: the ref was just advanced, so the diff needs the board as
+        // it was before the stamp, explicitly.
+        if (isDelta('board')) deltaWrite('board', stamped, beforeStamp);
+        else setBoard(stamped);
         toast(`Board: Designed date set to ${isoToUs(todayIso())} for ${name}.`);
       }
     },
-    [setRecords, setBoard, toast],
+    [setRecords, setBoard, toast, isDelta, deltaWrite, composeWrite],
   );
 
   // Autosave the Compose form (debounced 500 ms). A draft now exists the moment
@@ -1363,6 +2075,15 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
       if (!hasContent(rec)) return;
       const next = [...recordsRef.current.filter((r) => r.id !== rec.id), rec];
       const known = recordsRef.current.find((r) => r.id === rec.id);
+      if (isDelta('records')) {
+        // Phase 3: the same Compose write as the autosave (only the fields
+        // changed since Compose's base — no clock comparison); flushPushes
+        // below sends it. The cache is an exact copy of memory in this mode.
+        composeWrite(rec);
+        reportCache('records', saveRecords(recordsRef.current, { replace: true }));
+        saveCurrentId(rec.id);
+        return;
+      }
       if (!known || rec.updatedAt > known.updatedAt) {
         commitRecords(next);
         dirty.current.add('records');
@@ -1372,6 +2093,11 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
     };
     const flushPushes = () => {
       for (const store of SYNC_STORES) {
+        // Phase 3: a delta store's unsent ops go now, keepalive (tiny bodies).
+        // The whole-store check below still runs: it only acts on a store
+        // with a legacy edit or a failed legacy push, which a delta store
+        // has not (bar a transition upload still on its debounce).
+        if (isDelta(store)) leaveFlushOps(store);
         // A failed push already being retried is left alone — a second copy
         // would only race it.
         const failed = pendingPush.current.has(store) && pushInFlight.current[store] === 0;
@@ -1394,6 +2120,8 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
     };
     const onHide = () => {
       if (document.visibilityState === 'hidden') onLeave();
+      // Back: the next hide sends whatever is still queued again.
+      else leaveSent.current.clear();
     };
     // beforeunload only flushes Compose: it can still be cancelled, and
     // pagehide follows it on a real close. The record it merges is dirty, so
@@ -1406,7 +2134,7 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
       window.removeEventListener('pagehide', onLeave);
       document.removeEventListener('visibilitychange', onHide);
     };
-  }, [commitRecords, pushStore, pushSettings, reportCache]);
+  }, [commitRecords, pushStore, pushSettings, reportCache, isDelta, composeWrite, leaveFlushOps]);
 
   // Another tab of this app wrote to a store. The save* functions merge on
   // write, so the DISK copy holds both tabs' rows; this brings the other tab's
@@ -1424,9 +2152,20 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
   // Not marked dirty: the tab that made the edit has its own debounce and
   // leave-flush and uploads it itself. The rows still ride along on this
   // tab's next push of that store, as they did before.
+  //
+  // Phase 3, switch on: kept exactly as above. The merge goes straight into
+  // memory, NOT through the setters, so another tab's write never turns into
+  // ops here (that tab queues and sends its own). Whatever it brought is
+  // replaced by "server copy + this tab's queue" at the next snapshot — by
+  // then the other tab has normally sent it, so it comes back from the server.
+  // The queue key itself only refreshes the indicator: each tab sends the ops
+  // it holds in memory (lib/opQueue.ts explains the multi-tab limits).
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
       switch (e.key) {
+        case OP_QUEUE_KEY:
+          if (delta.current) queue.externalChange();
+          return;
         case 'sowpost.records': {
           const merged = mergeRecords(recordsRef.current, loadRecords());
           if (merged.added || merged.updated) commitRecords(merged.records);
@@ -1454,7 +2193,24 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-  }, [commitRecords, commitBoard, commitAhjs, commitExtraWork]);
+  }, [commitRecords, commitBoard, commitAhjs, commitExtraWork, queue]);
+
+  // Phase 3: the network is back → send what waited. Also feeds the
+  // indicator's "Offline · N waiting". Not registered with the switch off.
+  useEffect(() => {
+    if (!delta.current) return;
+    const onOnline = () => {
+      setOnline(true);
+      for (const store of SYNC_STORES) if (queue.pendingCount(store)) flushRef.current(store);
+    };
+    const onOffline = () => setOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [queue]);
 
   useEffect(() => {
     health()
@@ -1479,10 +2235,12 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
     // so "New post" must never be able to discard typed work.
     if (hasContent(currentRef.current)) commitDraft(currentRef.current);
     clearLiveDraft();
-    setCurrent(blankRecord(settings.lastAuthor ?? settings.authors[0], settings));
+    const blank = blankRecord(settings.lastAuthor ?? settings.authors[0], settings);
+    setComposeBase(blank, null);
+    setCurrent(blank);
     saveCurrentId(null);
     setTab('compose');
-  }, [settings, commitDraft]);
+  }, [settings, commitDraft, setComposeBase]);
 
   /** Explicit "Save as Draft" — bypasses the debounce and confirms out loud. */
   const saveDraftNow = useCallback(() => {
@@ -1500,19 +2258,46 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
    * driven from a Drafts row without opening the draft in Compose first
    * (Aboud, 2026-09-28).
    */
-  const markPostedById = useCallback(
-    (id: string) => {
-      const rec =
-        currentRef.current.id === id
-          ? currentRef.current
-          : recordsRef.current.find((r) => r.id === id && !r.deletedAt);
-      if (!rec || rec.status === 'posted') return;
+  const markPosted = useCallback(
+    (id: string, fromCompose: boolean) => {
+      const open = currentRef.current.id === id;
+      let rec: PostRecord | undefined;
+      /** What the user was looking at when they posted: the frozen text is built from it. */
+      let shown: PostRecord | undefined;
+      if (isDelta('records')) {
+        // Phase 3 (second review, finding 1): the Compose rule holds here too.
+        // Compose's copy never takes in remote changes, so it must not become
+        // the posted row: its stale fields would be sent back (a teammate's
+        // field reverted, a deleted draft brought back).
+        const before = recordsRef.current.find((r) => r.id === id);
+        if (before?.deletedAt) {
+          // Deleted on another device: not posted, nothing sent.
+          toast('This draft was deleted on another device.');
+          return;
+        }
+        // 1. The user's own Compose changes, through the Compose rule
+        //    (diff base → current). On the phone this is the draft restored
+        //    at boot, which the autosave has normally committed already —
+        //    then nothing is sent.
+        if (open) composeWrite(currentRef.current);
+        // 2. The posted row = the LIVE record + the posting fields only.
+        rec = recordsRef.current.find((r) => r.id === id && !r.deletedAt);
+        // The frozen text is what was on screen: Compose's preview when the
+        // Compose button posted, the live row for a Drafts row (web list or
+        // phone review screen, both rendered from memory). finalText /
+        // finalHtml are posting fields, so neither choice reverts a field.
+        shown = fromCompose && open ? currentRef.current : rec;
+      } else {
+        rec = open ? currentRef.current : recordsRef.current.find((r) => r.id === id && !r.deletedAt);
+        shown = rec;
+      }
+      if (!rec || !shown || rec.status === 'posted') return;
       const now = new Date().toISOString();
       const posted: PostRecord = {
         ...rec,
         status: 'posted',
-        finalText: buildPostText(rec, settings, ahjsRef.current),
-        finalHtml: buildPostHtml(rec, settings, ahjsRef.current),
+        finalText: buildPostText(shown, settings, ahjsRef.current),
+        finalHtml: buildPostHtml(shown, settings, ahjsRef.current),
         postedAt: now,
         updatedAt: now,
       };
@@ -1520,14 +2305,19 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
       // Only clear Compose when the record being posted is the one open in it.
       const wasOpen = currentRef.current.id === posted.id;
       if (wasOpen) {
-        setCurrent(blankRecord(rec.author, settings));
+        const blank = blankRecord(rec.author, settings);
+        setComposeBase(blank, null);
+        setCurrent(blank);
         saveCurrentId(null);
       }
       toast(`Marked as posted${rec.sf.customerName ? ` — ${rec.sf.customerName}` : ''}.`, {
         label: 'Undo',
         fn: () => {
+          // From the LIVE record, not the one captured when the toast was
+          // raised: a teammate's change made since must survive the Undo.
+          const live = recordsRef.current.find((r) => r.id === posted.id) ?? posted;
           const reverted: PostRecord = {
-            ...posted,
+            ...live,
             status: 'draft',
             postedAt: undefined,
             finalText: undefined,
@@ -1536,6 +2326,7 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
           };
           setRecords([...recordsRef.current.filter((r) => r.id !== posted.id), reverted]);
           if (wasOpen) {
+            setComposeBase(reverted, reverted);
             setCurrent(reverted);
             saveCurrentId(reverted.id);
             setTab('compose');
@@ -1543,10 +2334,13 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
         },
       });
     },
-    [settings, setRecords, toast],
+    [settings, setRecords, toast, isDelta, composeWrite, setComposeBase],
   );
 
-  const markAsPosted = useCallback(() => markPostedById(currentRef.current.id), [markPostedById]);
+  /** A Drafts row (web list, phone review screen): the record as the list shows it. */
+  const markPostedById = useCallback((id: string) => markPosted(id, false), [markPosted]);
+  /** Compose's own "Mark as posted": the frozen text is Compose's preview. */
+  const markAsPosted = useCallback(() => markPosted(currentRef.current.id, true), [markPosted]);
 
   const openDraft = useCallback(
     (id: string) => {
@@ -1559,11 +2353,14 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
       // the stale one we just replaced.
       const rec = open.id === id ? open : recordsRef.current.find((r) => r.id === id);
       if (!rec) return;
+      // Compose's base: re-opening the open draft keeps the one the commit
+      // above just set; another draft starts from memory's copy.
+      if (open.id !== id) setComposeBase(rec, rec);
       setCurrent(rec);
       saveCurrentId(id);
       setTab('compose');
     },
-    [commitDraft],
+    [commitDraft, setComposeBase],
   );
 
   const duplicateDraft = useCallback(
@@ -1631,6 +2428,7 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
         projectId: project.id,
         sf: { ...blank.sf, customerName: titleCaseName(project.name) },
       };
+      setComposeBase(rec, null);
       setCurrent(rec);
       // stamp: false — a prefilled record is not design work; stamping here
       // would write today's Designed date on a mere "Open in Compose" click.
@@ -1638,7 +2436,7 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
       commitDraft(rec, false);
       setTab('compose');
     },
-    [openDraft, commitDraft, settings, session, toast],
+    [openDraft, commitDraft, settings, session, toast, setComposeBase],
   );
 
   // Delete = tombstone (deletedAt) so the deletion syncs to every browser
@@ -1687,8 +2485,38 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
   // ONE sync indicator for both shells (lib/syncIndicator.ts, 2026-12-18):
   // the server round trip and the offline-cache health combined. The phone
   // gets the same two values (MobileApp builds its account button from them).
-  const indicator = syncIndicator(syncStatus, cacheOk);
-  const indicatorView = syncIndicatorView(indicator, cacheOk);
+  //
+  // Phase 3: a queue the browser refused to store counts as a refused cache
+  // write ("No offline copy"); with the switch on, the queue's own states
+  // (Saving…, Offline · N waiting) come from the same file. With it off,
+  // `syncQueue` is undefined and the view is the pre-Phase-3 one.
+  const cacheShown = cacheOk && queueInfo.stored;
+  // After an automatic fallback the view is the legacy one plus a mode line
+  // saying the whole-store save is in use (review fix 6).
+  const syncQueue: SyncQueueInfo | undefined = deltaLiveShown
+    ? {
+        deltaOn: true,
+        pending: queueInfo.pending,
+        // A store waiting for its re-pull (a refused / out-of-step answer)
+        // counts as still saving: never "Synced" over an unsaved change.
+        inFlight: opsInFlightShown + resyncShown,
+        online,
+        stored: queueInfo.stored,
+        mode: describeDeltaSwitch(true),
+      }
+    : delta.current
+      ? {
+          deltaOn: false,
+          fellBack: true,
+          pending: queueInfo.pending,
+          inFlight: opsInFlightShown,
+          online,
+          stored: queueInfo.stored,
+          mode: describeDeltaSwitch(true, true),
+        }
+      : undefined;
+  const indicator = syncIndicator(syncStatus, cacheShown);
+  const indicatorView = syncIndicatorView(indicator, cacheShown, syncQueue);
 
   // iPhone shell (≤480px, design handoff 2026-10-06). Same state and sync as
   // the desktop tree — only the skin changes. Gateless test renders (no
@@ -1715,7 +2543,8 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
           duplicateDraft={duplicateDraft}
           deleteRecord={deleteRecord}
           sync={indicator}
-          cacheOk={cacheOk}
+          cacheOk={cacheShown}
+          syncQueue={syncQueue}
           openRotationSignal={rotationPhoneSignal}
           toast={toast}
         />
@@ -1956,7 +2785,9 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
             // than carrying the previous kind's search/composer across.
             key={tab}
             ahjs={boardsOfKind(ahjs, TAB_KIND[tab as keyof typeof TAB_KIND])}
-            setAhjs={(next) => setAhjs(replaceKind(ahjs, TAB_KIND[tab as keyof typeof TAB_KIND], next))}
+            // The other kinds come from LIVE memory, not this render: a toast's
+            // Undo calls this seconds later (review fix 2026-12-18).
+            setAhjs={(next) => setAhjs(replaceKind(ahjsRef.current, TAB_KIND[tab as keyof typeof TAB_KIND], next))}
             // Bulk import writes across every kind from one sheet, so it needs
             // the whole list — replaceKind would drop the other kinds' rows.
             allAhjs={ahjs}

@@ -199,6 +199,39 @@ deploy._
   clears for the WHOLE team).
 - Export JSON is now just an occasional offline backup, not a routine chore.
 
+## Save only what changed (Phase 3, 2026-12-18) — OFF by default
+
+A second way of saving, behind a per-device switch. Nothing changes for anyone until a device
+is switched on deliberately.
+
+- **OFF (default):** every edit uploads the whole store and the newer row wins — exactly as before.
+- **ON:** an edit sends only the changed field(s) of one row (`POST /api/<token>/ops`). The server
+  applies it to its current copy and stamps its own time. Two people editing different fields of
+  one project both keep their edits; deleted and archived rows stay that way unless restored;
+  edits made offline wait in a queue on the device and are sent in order on reconnect. Applies
+  to the board, drafts/history, hours and requirements, on the web and the phone layout alike.
+
+**Turn it on for one device (testing, Aboud's trial):** open the site once with `?deltaSync=on`
+at the end of the address, e.g. `https://<site>/?deltaSync=on`. The choice is stored on that
+device and browser (an iPhone Home Screen app is a separate "device" from Safari) and the
+parameter is removed from the address bar. **Turn it off:** open `?deltaSync=off` once.
+Whoever opens a link carrying the parameter is switched, so do not paste such a link in a
+channel. To check: hover the sync pill (web) or open the account sheet (phone) — it says
+"Sync mode: changed fields" or "whole store".
+
+- First start after switching on: one last whole-store upload per store, then only small saves.
+- If the server has no `/ops` (older deploy, or the kill switch below) the app goes back to the
+  whole-store save by itself for that session; queued edits are uploaded that way. Nothing is lost.
+- Server kill switch: setting env `DELTA_SYNC_KILL=1` on the site makes `/ops` answer 404, which
+  sends every switched-on device back to the whole-store save. Not set anywhere today.
+- Build-wide default (for a later full rollout only): `VITE_DELTA_SYNC_DEFAULT=on` at build
+  time. Leave unset.
+- Pill states when on: **Saving…**, **Offline · N waiting**, **Not saved · N waiting**,
+  **No offline copy**, **Synced**.
+- Limit while only some devices are on: a device still on the whole-store save can overwrite a
+  row the old way. The guarantee is complete only between switched-on devices.
+- Take a board backup (Admin → Export JSON) before the first switch-on.
+
 ## Known limitations
 
 - Pasted `@Name` text does not become a live Slack mention — re-type `@` after pasting

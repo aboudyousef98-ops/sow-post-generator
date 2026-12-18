@@ -324,6 +324,21 @@ export function loadRecords(): PostRecord[] {
 }
 
 /**
+ * Phase 3 ("save only what changed", switch on): the cache is written as an
+ * exact copy of memory instead of merged over the disk copy. In that mode the
+ * server stamps rows with ITS clock and memory is "server copy + this
+ * device's queued ops" — a newest-`updatedAt` merge would let this device's
+ * own older edit (stamped by the device clock) beat the server's answer, e.g.
+ * keep a row the server refused because it was deleted elsewhere. Unsent work
+ * of another tab is not lost by the overwrite: it lives in the persisted op
+ * queue (lib/opQueue.ts), which every boot re-applies on top of the cache.
+ * Absent / false = the merge-on-write below, unchanged.
+ */
+export interface CacheWriteOptions {
+  replace?: boolean;
+}
+
+/**
  * Merge-on-write, never overwrite.
  *
  * This used to be a plain `setItem` of the in-memory array, which meant any
@@ -333,7 +348,8 @@ export function loadRecords(): PostRecord[] {
  * a write can add and update but never remove. Deletes still work: they are
  * tombstones (`deletedAt`) carrying a newer timestamp, so they win the merge.
  */
-export function saveRecords(records: PostRecord[]): boolean {
+export function saveRecords(records: PostRecord[], opts?: CacheWriteOptions): boolean {
+  if (opts?.replace) return safeWrite(KEY_RECORDS, JSON.stringify(records));
   const onDisk = read<PostRecord[]>(KEY_RECORDS);
   const base = Array.isArray(onDisk) ? onDisk : [];
   const merged = mergeRecords(base, records).records;
@@ -472,7 +488,8 @@ export function loadBoard(): BoardState {
  * Merge-on-write, never overwrite — same rationale as saveRecords().
  * Like every save* here, returns whether the cache write landed (2026-12-18).
  */
-export function saveBoard(board: BoardState): boolean {
+export function saveBoard(board: BoardState, opts?: CacheWriteOptions): boolean {
+  if (opts?.replace) return safeWrite(KEY_BOARD, JSON.stringify(trimCachedActivity(board)));
   const onDisk = read<BoardState>(KEY_BOARD);
   const base = onDisk && Array.isArray(onDisk.projects) ? mergeBoard(emptyBoard(), onDisk) : emptyBoard();
   // Trimmed BEFORE stringify — the full log stays in memory and on the server;
@@ -492,7 +509,8 @@ export function loadExtraWork(): ExtraWorkState {
 }
 
 /** Merge-on-write, never overwrite — same rationale as saveRecords(). */
-export function saveExtraWork(state: ExtraWorkState): boolean {
+export function saveExtraWork(state: ExtraWorkState, opts?: CacheWriteOptions): boolean {
+  if (opts?.replace) return safeWrite(KEY_EXTRAWORK, JSON.stringify(state));
   const onDisk = read<ExtraWorkState>(KEY_EXTRAWORK);
   const base =
     onDisk && Array.isArray(onDisk.entries) ? mergeExtraWork(emptyExtraWork(), onDisk) : emptyExtraWork();

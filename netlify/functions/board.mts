@@ -13,47 +13,13 @@
 
 import { jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
 import { guardSession } from './lib/sessionGuard';
-import { ACTIVITY_CAP, type BoardBlob, PutSchema, mergeBoard } from './lib/boardMerge';
-import { loadBots, requestActivity, syncBotRequests } from './lib/mentions';
-import { notifyMentionWebhook } from './lib/mentionWebhook';
-import { emitNotifications } from './lib/notify';
-import { pushAfterWrite } from './lib/push';
+import { type BoardBlob, PutSchema, mergeBoard } from './lib/boardMerge';
+// The before/after-write side effects (status webhooks, @bot requests,
+// notifications + push, mention webhook) live in lib/boardEffects.ts, shared
+// with the ops endpoint (ops.mts) so the two write lanes cannot drift.
+import { afterBoardWrite, withBotRequestActivity } from './lib/boardEffects';
 import { MAX_WRITE_ATTEMPTS, pauseAfterConflict } from './lib/retry';
 import { getSowpostStoreStrong } from './lib/store';
-import { sendWebhook } from './lib/webhook';
-
-type Store = ReturnType<typeof getSowpostStoreStrong>;
-
-interface IncomingActivity {
-  projectId?: string;
-  action?: string;
-  actor?: string;
-  changes?: Record<string, { old: string; new: string }>;
-}
-
-/**
- * Human status changes made in the browser board (Aboud 2026-11-30) — the
- * bot API's own PATCH path already fires `project.status_changed` when IT
- * changes a status; this is the other half, since a human's edit never
- * touched bot.mts at all and so never fired anything. `newActivity` must
- * already be filtered down to entries NOT on the previously-stored board —
- * the caller does this (the client resends its whole local activity list
- * every save, so an unfiltered scan would re-fire on every subsequent PUT
- * for the same old change, forever).
- */
-async function fireStatusChangeWebhooks(store: Store, newActivity: unknown[], projects: { id: string; name: string }[]): Promise<void> {
-  for (const raw of newActivity) {
-    const entry = raw as IncomingActivity;
-    if (entry.action !== 'update' || !entry.changes?.statusId || !entry.projectId) continue;
-    const project = projects.find((p) => p.id === entry.projectId);
-    await sendWebhook(store, 'project.status_changed', {
-      project: { id: entry.projectId, name: project?.name ?? null, status: entry.changes.statusId.new },
-      from: entry.changes.statusId.old,
-      to: entry.changes.statusId.new,
-      actor: entry.actor ?? null,
-    });
-  }
-}
 
 export default async (req: Request): Promise<Response> => {
   const cfg = readGuardConfig(process.env);
@@ -94,9 +60,7 @@ export default async (req: Request): Promise<Response> => {
       const newActivity = parsed.data.activity.filter((a) => !existingActivityIds.has(a.id));
       const merged = mergeBoard(existing?.data ?? null, parsed.data);
       // A comment that newly says @bot is logged in the same write.
-      const bots = await loadBots(store);
-      const asked = requestActivity(existing?.data ?? null, merged, new Date().toISOString(), bots);
-      if (asked.length) merged.activity = [...asked, ...merged.activity].slice(0, ACTIVITY_CAP);
+      const { bots } = await withBotRequestActivity(store, existing?.data ?? null, merged, new Date().toISOString());
       const cond = existing ? (existing.etag ? { onlyIfMatch: existing.etag } : {}) : { onlyIfNew: true };
       const res = await store.setJSON('board', merged, cond);
       if (res.modified || (existing && !existing.etag)) {
@@ -111,11 +75,9 @@ export default async (req: Request): Promise<Response> => {
             attempt,
           }),
         );
-        await fireStatusChangeWebhooks(store, newActivity, merged.projects as unknown as { id: string; name: string }[]);
-        await syncBotRequests(store, existing?.data ?? null, merged);
-        await pushAfterWrite(await emitNotifications(store, existing?.data ?? null, merged));
-        // A new human @sowbot mention pings SOW Bot (bounded, never throws).
-        await notifyMentionWebhook(store, existing?.data ?? null, merged, bots);
+        // Status webhooks (new entries only), bot requests, notifications +
+        // push, the @sowbot mention ping — exactly once, after this write.
+        await afterBoardWrite(store, existing?.data ?? null, merged, newActivity, bots);
         // `etag` lets the pusher's pollsync skip re-downloading its own write.
         return jsonResponse(200, { board: merged, etag: res.etag }, cors);
       }

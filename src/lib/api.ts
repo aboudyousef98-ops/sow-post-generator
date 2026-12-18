@@ -169,6 +169,12 @@ export function regionLookup(location: string): Promise<RegionResponse> {
 export interface PutOptions {
   /** Ask for `keepalive` — honoured only while the shared budget has room. */
   keepalive?: boolean;
+  /**
+   * Phase 3: told (synchronously, when the request starts — and again if a
+   * rejected keepalive request is retried without it) whether this request
+   * actually carries `keepalive`, i.e. will survive the page closing.
+   */
+  onKeepalive?: (granted: boolean) => void;
 }
 
 /** Shared ceiling for all in-flight keepalive bodies (browser cap: 64 KiB). */
@@ -182,7 +188,12 @@ export function keepaliveBytesInUse(): number {
 }
 
 async function putFetch(path: string, body: string, opts?: PutOptions): Promise<Response> {
-  const init: RequestInit = { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body };
+  return bodyFetch('PUT', path, body, opts);
+}
+
+/** putFetch for any method — the same keepalive budget (Phase 3 `/ops` is a POST). */
+async function bodyFetch(method: 'PUT' | 'POST', path: string, body: string, opts?: PutOptions): Promise<Response> {
+  const init: RequestInit = { method, headers: { 'Content-Type': 'application/json' }, body };
   let reserved = 0;
   // Chars ≤ bytes in UTF-8, so a long string can skip the encode entirely.
   if (opts?.keepalive && body.length <= KEEPALIVE_MAX_BYTES - keepaliveBytesInFlight) {
@@ -193,6 +204,7 @@ async function putFetch(path: string, body: string, opts?: PutOptions): Promise<
       init.keepalive = true;
     }
   }
+  opts?.onKeepalive?.(reserved > 0);
   if (!reserved) return apiFetch(path, init);
   try {
     return await apiFetch(path, init);
@@ -202,6 +214,7 @@ async function putFetch(path: string, body: string, opts?: PutOptions): Promise<
     // which case the plain retry fails the same way and the caller sees it.
     keepaliveBytesInFlight -= reserved;
     reserved = 0;
+    opts?.onKeepalive?.(false);
     return apiFetch(path, { ...init, keepalive: undefined });
   } finally {
     keepaliveBytesInFlight -= reserved;
@@ -462,6 +475,12 @@ export interface PollSyncChanges {
   extrawork?: ExtraWorkEntry[];
   /** Team settings (2026-12-18): absent = no news; null = the team has no copy yet. */
   settings?: TeamSettingsDoc | null;
+  /**
+   * Phase 3, only with `deferEtags`: the etag the answer carried per store
+   * (with or without data). Nothing of it has been remembered — the caller
+   * does that (rememberSyncEtag) once it knows what memory holds.
+   */
+  etags?: Partial<Record<SyncStore, string>>;
 }
 
 interface PollStoreAnswer {
@@ -469,7 +488,24 @@ interface PollStoreAnswer {
   data?: unknown;
 }
 
-export async function pollSync(): Promise<PollSyncChanges> {
+export interface PollSyncOptions {
+  /**
+   * Phase 3 stale-snapshot guard: evaluated per store WHEN THE ANSWER ARRIVES.
+   * A store for which it returns true is dropped from the result and its etag
+   * is NOT remembered, so the next tick asks for it again. Absent = every
+   * store is taken (the pre-Phase-3 behaviour, unchanged).
+   */
+  skip?: (store: SyncStore) => boolean;
+  /**
+   * Phase 3 (second review, finding 2): remember NONE of the four stores'
+   * etags; hand them back in `etags` instead. The caller replays the /ops
+   * answers that landed while this request was out on top of the snapshot
+   * and decides which etag that result stands for.
+   */
+  deferEtags?: boolean;
+}
+
+export async function pollSync(opts?: PollSyncOptions): Promise<PollSyncChanges> {
   const send = (withSettings: boolean) =>
     apiFetch(`/api/${TOKEN}/pollsync`, {
       method: 'POST',
@@ -492,6 +528,9 @@ export async function pollSync(): Promise<PollSyncChanges> {
   };
   const stores = json.stores;
   if (!stores) throw { status: 502, message: 'Bad pollsync response' } satisfies ApiError;
+  if (opts?.skip) {
+    for (const key of SYNC_STORES) if (opts.skip(key)) delete stores[key];
+  }
 
   const out: PollSyncChanges = {};
   if (Array.isArray(stores.records?.data)) out.records = stores.records.data as PostRecord[];
@@ -510,9 +549,120 @@ export async function pollSync(): Promise<PollSyncChanges> {
 
   // Remember etags only after the payload parsed — a half-read answer must
   // not stop the next tick from re-asking.
-  for (const key of SYNC_STORES) rememberEtag(key, stores[key]?.etag);
+  if (opts?.deferEtags) {
+    out.etags = {};
+    for (const key of SYNC_STORES) {
+      const e = stores[key]?.etag;
+      if (typeof e === 'string' && e) out.etags[key] = e;
+    }
+  } else for (const key of SYNC_STORES) rememberEtag(key, stores[key]?.etag);
   if (settingsOk && typeof stores.settings?.etag === 'string' && stores.settings.etag) settingsEtag = stores.settings.etag;
   return out;
+}
+
+/**
+ * Phase 3 stale-snapshot guard, for a whole-store GET whose answer is being
+ * DISCARDED (it may predate an /ops write that has since been acked): the
+ * fetch already remembered its etag, which would make the next poll answer
+ * "unchanged" and the snapshot's other news would never arrive. Forgetting it
+ * makes the next poll download the store.
+ */
+export function forgetEtag(store: SyncStore): void {
+  delete syncEtags[store];
+}
+
+/** Phase 3: remember an etag a `deferEtags` poll handed back (undefined = forget). */
+export function rememberSyncEtag(store: SyncStore, etag: string | undefined): void {
+  if (etag) rememberEtag(store, etag);
+  else delete syncEtags[store];
+}
+
+/** The etag this tab last saw for a store (undefined = none yet). */
+export function currentEtag(store: SyncStore): string | undefined {
+  return syncEtags[store];
+}
+
+/**
+ * After an `/ops` answer: the write went from `prevEtag` to `etag`. Adopt the
+ * new etag only when this tab's copy WAS `prevEtag` (or both are unknown) —
+ * i.e. nothing else changed the store in between. Otherwise keep the old one,
+ * so the next poll downloads the store and this tab sees the other change.
+ */
+export function adoptOpsEtag(store: SyncStore, prevEtag: string | undefined, etag: string | undefined): boolean {
+  if ((syncEtags[store] ?? undefined) !== (prevEtag || undefined)) return false;
+  rememberEtag(store, etag);
+  return true;
+}
+
+// ---- Phase 3: save only what changed — POST /api/<token>/ops ---------------
+// See src/lib/deltaOps.ts for the op model and plan §2.3 for the server.
+
+import type { Op, OpResult, Touched } from './deltaOps';
+
+export type PostOpsResult =
+  | {
+      kind: 'ok';
+      results: OpResult[];
+      touched: Touched;
+      prevEtag?: string;
+      etag?: string;
+      /**
+       * True when this tab's copy of the store was exactly `prevEtag` — the
+       * write sat directly on what this tab holds, so the touched rows can be
+       * patched in and the new etag was adopted. False: this tab holds an
+       * older OR newer copy (a poll may have landed after the write), the
+       * rows cannot be ordered against it, and the store must be re-pulled.
+       */
+      inStep: boolean;
+    }
+  /** This server has no delta endpoint: 404 (or the kill switch), or a 200 that is not an ops answer (SPA fallback). */
+  | { kind: 'unsupported' };
+
+const EMPTY_TOUCHED = (): Touched => ({ rows: [], children: [], singles: [], activity: [] });
+
+/**
+ * Send queued ops of one store. Resolves `ok` / `unsupported`; THROWS an
+ * ApiError (with status) for every other answer and rejects as fetch does on
+ * a network error. `keepalive` follows the same shared budget as the PUTs.
+ */
+export async function postOps(
+  store: SyncStore,
+  clientId: string,
+  ops: readonly Op[],
+  opts?: PutOptions,
+): Promise<PostOpsResult> {
+  const res = await bodyFetch('POST', `/api/${TOKEN}/ops`, JSON.stringify({ store, clientId, ops }), opts);
+  // 404: no endpoint / the kill switch. 405 / 501: an older deploy whose SPA
+  // fallback (or host) refuses a POST to an unknown path.
+  if (res.status === 404 || res.status === 405 || res.status === 501) return { kind: 'unsupported' };
+  if (!res.ok) {
+    const json = (await res.json().catch(() => null)) as { error?: string } | null;
+    throw { status: res.status, message: json?.error || `HTTP ${res.status}` } satisfies ApiError;
+  }
+  const text = await res.text().catch(() => '');
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return { kind: 'unsupported' };
+  }
+  const j = json as { results?: unknown; touched?: unknown; prevEtag?: unknown; etag?: unknown } | null;
+  if (!j || typeof j !== 'object' || !Array.isArray(j.results)) return { kind: 'unsupported' };
+  const results = (j.results as unknown[]).filter(
+    (r): r is OpResult => !!r && typeof r === 'object' && typeof (r as OpResult).id === 'string' && typeof (r as OpResult).status === 'string',
+  );
+  const t = j.touched && typeof j.touched === 'object' ? (j.touched as Partial<Touched>) : {};
+  const touched: Touched = {
+    ...EMPTY_TOUCHED(),
+    rows: Array.isArray(t.rows) ? t.rows : [],
+    children: Array.isArray(t.children) ? t.children : [],
+    singles: Array.isArray(t.singles) ? t.singles : [],
+    activity: Array.isArray(t.activity) ? t.activity : [],
+  };
+  const prevEtag = typeof j.prevEtag === 'string' && j.prevEtag ? j.prevEtag : undefined;
+  const etag = typeof j.etag === 'string' && j.etag ? j.etag : undefined;
+  const inStep = adoptOpsEtag(store, prevEtag, etag);
+  return { kind: 'ok', results, touched, prevEtag, etag, inStep };
 }
 
 // ---- Team settings: /api/settings (Phase 1.1, 2026-12-18) -----------------
