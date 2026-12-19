@@ -4455,3 +4455,130 @@ describe('waitingOn / waitingSince', () => {
     expect(await rowOf('p1')).toMatchObject({ waitingOn: 'the city', waitingSince: SINCE });
   });
 });
+
+describe('structured ahj (2026-12-09)', () => {
+  const HARRIS = { name: 'Harris County', type: 'COUNTY', floodZone: 'pending', source: 'Census' };
+  const HOUSTON = { name: 'City of Houston', type: 'CITY', sourceUrl: 'https://example.test/ahj', checkedAt: '2026-12-09' };
+  const stored = async () => (await readBoard()).projects.find((x) => x.id === 'p1')!;
+
+  it('PATCH stores it, logs one summary change, and GET /board + GET /projects/:id return it', async () => {
+    const res = await patch('/projects/p1', { ahj: HARRIS });
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.project.ahj).toEqual(HARRIS);
+    expect((await stored()).ahj).toEqual(HARRIS);
+    const act = (await readBoard()).activity.at(-1) as { changes: Record<string, unknown> };
+    expect(act.changes).toEqual({ ahj: { old: '—', new: 'Harris County (COUNTY) · flood pending' } });
+
+    const row = (await (await get('/board')).json()).projects.find((r: { id: string }) => r.id === 'p1');
+    expect(row.ahj).toEqual(HARRIS);
+    const one = await (await get('/projects/p1')).json();
+    expect(one.project.ahj).toEqual(HARRIS);
+  });
+
+  it('reads as null on both routes when never set', async () => {
+    const row = (await (await get('/board')).json()).projects.find((r: { id: string }) => r.id === 'p1');
+    expect(row.ahj).toBeNull();
+    expect((await (await get('/projects/p1')).json()).project.ahj).toBeNull();
+  });
+
+  it('dryRun reports wouldChange with the summary and writes nothing', async () => {
+    const snapshot = JSON.stringify(await readBoard());
+    const json = await (await patch('/projects/p1', { ahj: HARRIS, dryRun: true })).json();
+    expect(json.dryRun).toBe(true);
+    expect(json.wouldChange).toEqual({ ahj: { old: '—', new: 'Harris County (COUNTY) · flood pending' } });
+    expect(json.project.ahj).toEqual(HARRIS);
+    expect(JSON.stringify(await readBoard())).toBe(snapshot);
+  });
+
+  it('re-asserting identical data (different key order) is a no-op, and dryRun wouldChange is {}', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      await patch('/projects/p1', { ahj: HARRIS });
+      const activityCount = (await readBoard()).activity.length;
+      tick(2);
+      const same = { source: 'Census', floodZone: ' pending ', type: 'COUNTY', name: 'Harris County' };
+      const dry = await (await patch('/projects/p1', { ahj: same, dryRun: true })).json();
+      expect(dry.wouldChange).toEqual({});
+      const real = await (await patch('/projects/p1', { ahj: same })).json();
+      expect(real.noop).toBe(true);
+      expect((await readBoard()).activity.length).toBe(activityCount);
+    });
+  });
+
+  it('a new object REPLACES the old one (no merge), and null clears it', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      await patch('/projects/p1', { ahj: HARRIS });
+      tick(2);
+      const res = await (await patch('/projects/p1', { ahj: HOUSTON })).json();
+      expect(res.project.ahj).toEqual(HOUSTON);
+      expect((await stored()).ahj).toEqual(HOUSTON); // floodZone/source gone
+      tick(3);
+      const cleared = await (await patch('/projects/p1', { ahj: null })).json();
+      expect(cleared.project.ahj).toBeNull();
+      // Dropped (undefined → absent once JSON-serialized), like sourceUrl.
+      expect((await stored()).ahj).toBeUndefined();
+      const act = (await readBoard()).activity.find((a) => a.batchId === cleared.batchId) as { changes: Record<string, unknown> };
+      expect(act.changes).toEqual({ ahj: { old: 'City of Houston (CITY)', new: '—' } });
+      tick(4);
+      // Clearing an already-empty field is a no-op, not a 400.
+      expect((await (await patch('/projects/p1', { ahj: null })).json()).noop).toBe(true);
+    });
+  });
+
+  it('400s with a clear message and writes nothing on invalid ahj (also under dryRun)', async () => {
+    const snapshot = JSON.stringify(await readBoard());
+    const unknownKey = await patch('/projects/p1', { ahj: { ...HARRIS, zone: 'AE' } });
+    expect(unknownKey.status).toBe(400);
+    expect((await unknownKey.json()).error).toMatch(/unknown ahj key "zone"/);
+    expect((await patch('/projects/p1', { ahj: { name: 'A', type: 'STATE' } })).status).toBe(400);
+    expect((await patch('/projects/p1', { ahj: { name: 'A', type: 'CITY', sourceUrl: 'javascript:x' }, dryRun: true })).status).toBe(400);
+    expect((await patch('/projects/p1', { ahj: 'Harris County' })).status).toBe(400);
+    expect(JSON.stringify(await readBoard())).toBe(snapshot);
+  });
+
+  it('is not column-gated (like sfNotes) — a member token may set it', async () => {
+    const board = await readBoard();
+    (board as Record<string, unknown>).columnPerms = [
+      { id: 'designedDate', columnKey: 'designedDate', editors: ['aboudyousef'], updatedAt: NOW, updatedBy: 'aboudyousef' },
+    ];
+    await store.setJSON('board', board);
+    expect((await patch('/projects/p1', { ahj: HARRIS }, HUMAN_TOKEN)).status).toBe(200);
+  });
+
+  it('revert skips ahj (summary-only log), leaving the object intact', async () => {
+    await onTicks(async (tick) => {
+      tick(1);
+      const { batchId } = await (await patch('/projects/p1', { ahj: HARRIS })).json();
+      tick(2);
+      const json = await (await post(`/changes/${batchId}/revert`, {})).json();
+      expect(json.skipped).toEqual([{ projectId: 'p1', fields: ['ahj'] }]);
+      expect((await stored()).ahj).toEqual(HARRIS);
+    });
+  });
+
+  it('POST /projects stores it and returns it; dryRun returns it on the row and writes nothing', async () => {
+    const snapshot = JSON.stringify(await readBoard());
+    const dry = await (await post('/projects', { name: 'Ahj Dry', ahj: HARRIS, dryRun: true })).json();
+    expect(dry.dryRun).toBe(true);
+    expect(dry.project.ahj).toEqual(HARRIS);
+    expect(JSON.stringify(await readBoard())).toBe(snapshot);
+
+    const res = await post('/projects', { name: 'Ahj Create', ahj: HOUSTON });
+    expect(res.status).toBe(201);
+    const json = await res.json();
+    expect(json.project.ahj).toEqual(HOUSTON);
+    expect((await readBoard()).projects.find((x) => x.name === 'Ahj Create')!.ahj).toEqual(HOUSTON);
+    expect((await (await get(`/projects/${json.project.id}`)).json()).project.ahj).toEqual(HOUSTON);
+  });
+
+  it('POST without ahj stores no key; POST with a bad ahj is a 400', async () => {
+    const json = await (await post('/projects', { name: 'No Ahj' })).json();
+    expect(json.project.ahj).toBeNull();
+    expect('ahj' in (await readBoard()).projects.find((x) => x.name === 'No Ahj')!).toBe(false);
+    const res = await post('/projects', { name: 'Bad Ahj', ahj: { name: 'A', type: 'CITY', checkedAt: 'yesterday' } });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatch(/ahj.checkedAt/);
+  });
+});

@@ -56,6 +56,7 @@ import {
 import { type RosterUser, resolveRosterName, rosterNames, unknownRosterName } from './lib/botRoster';
 import { type AhjLike, type RecordLike as MatchRecord, matchReport } from './lib/botMatch';
 import { flagReasonsSummary, parseFlagReasons, sameFlagReasons } from './lib/botFlagReasons';
+import { type ProjectAhj, ahjEqual, ahjSummary, parseAhj } from './lib/botAhj';
 import { type SfNotes, type SfNotesFill, fillEmptySfNotes, parseSfNotes, sfNotesSummary } from './lib/botSfNotes';
 import {
   type SowBotEvent,
@@ -346,6 +347,8 @@ function displayValue(key: string, value: unknown, labels: Label[]): string {
   // browser's own xlsx-import path logs it (src/lib/board.activityForPatch),
   // because both lanes feed the same activity bell (2026-12-04).
   if (key === 'sfNotes') return sfNotesSummary(value as SfNotes | undefined);
+  // ahj is an OBJECT — one line, "Harris County (COUNTY) · flood pending".
+  if (key === 'ahj') return ahjSummary(value as ProjectAhj | undefined);
   if (value === null || value === undefined || value === '') return '—';
   if (key === 'statusId' || key === 'phaseId' || key === 'preDesignStatusId') return labelName(labels, value as string) ?? '—';
   if (key === 'rating') return `${value} star${value === 1 ? '' : 's'}`;
@@ -362,6 +365,13 @@ function changesFor(before: Project, patch: Record<string, unknown>, labels: Lab
     if (key === 'flagReasons') {
       if (sameFlagReasons(before.flagReasons, patch.flagReasons as string[] | undefined)) continue;
       changes[key] = { old: displayValue(key, before[key], labels), new: displayValue(key, patch[key], labels) };
+      continue;
+    }
+    // ahj is an OBJECT: compare DEEPLY, so re-asserting the identical AHJ (a
+    // fresh object every call) is not a change. Absent and null are the same.
+    if (key === 'ahj') {
+      if (ahjEqual(before.ahj, patch.ahj as ProjectAhj | undefined)) continue;
+      changes[key] = { old: displayValue(key, before.ahj, labels), new: displayValue(key, patch.ahj, labels) };
       continue;
     }
     // sourceUrl: absent and '' are the same "no link" (the browser clears it by
@@ -909,6 +919,15 @@ async function createProject(store: Store, req: Request, who: BotIdentity, roste
     sfNotesFill = fillEmptySfNotes(undefined, parsed.notes);
   }
 
+  // Structured AHJ (2026-12-09) — same strict validation as PATCH. `null` and
+  // absent both mean "none" on a row that does not exist yet.
+  let ahj: ProjectAhj | null = null;
+  if (body.ahj !== undefined) {
+    const parsed = parseAhj(body.ahj);
+    if (!parsed.ok) return err(400, parsed.error);
+    ahj = parsed.ahj;
+  }
+
   const now = new Date().toISOString();
   const batchId = idem ? idemId(idem, 'batch', idemDay) : uuid();
   const project: Project = {
@@ -935,6 +954,7 @@ async function createProject(store: Store, req: Request, who: BotIdentity, roste
     // `sfNotes` must not leave an `sfNotesAt` stamp claiming notes were
     // mirrored, which is what the Compose banner's "as of" line reads.
     ...(sfNotesFill.filled.length ? { sfNotes: sfNotesFill.merged, sfNotesAt: now } : {}),
+    ...(ahj ? { ahj } : {}),
     createdAt: now,
     createdBy: who.displayName,
     updatedAt: now,
@@ -1208,6 +1228,20 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
   // shows a warning icon rather than silently losing one side.
   if (typeof body.redesignConflict === 'string') patch.redesignConflict = body.redesignConflict.trim();
   if (body.redesignConflict === null) patch.redesignConflict = undefined;
+
+  /**
+   * ahj (2026-12-09) — the structured AHJ the Compose banner prefers over the
+   * SOW Bot note's bullet. A new object REPLACES the stored one whole (no
+   * key-by-key merge: a lookup that no longer knows the flood zone must be
+   * able to say so by omitting it); `null` clears it by DROPPING the key,
+   * like sourceUrl. No columnPerms entry, mirroring sfNotes: it is a Compose
+   * banner, not a board column, so no rule could name it.
+   */
+  if (body.ahj !== undefined) {
+    const parsed = parseAhj(body.ahj);
+    if (!parsed.ok) return err(400, parsed.error);
+    patch.ahj = parsed.ahj ?? undefined;
+  }
 
   // Salesforce notes (SOW Bot request, 2026-12-04) — FILL-ONLY-EMPTY, per
   // section. Deliberately NOT routed through `patch`: it is an object, so

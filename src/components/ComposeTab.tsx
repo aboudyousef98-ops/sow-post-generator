@@ -17,8 +17,10 @@ import { autoTags } from '../lib/record';
 import { bulletCountChange, droppedTokens } from '../lib/tokenGuard';
 import { POLISH_KEYS, rawTextFor } from '../lib/installNotes';
 import { labelById, labelTextColor, matchProjectByCustomer } from '../lib/board';
+import { selectSowBotNote } from '../lib/sowBotNotes';
+import AhjBanner from './AhjBanner';
 import RuleList from './RuleList';
-import type { BoardLabel, BoardProject } from '../board/types';
+import type { BoardLabel, BoardProject, ProjectUpdate } from '../board/types';
 import type { Ahj, Level, PolishKey, PostRecord, Region, RewriteMode, Settings, SfFields } from '../types';
 import InstallNotesCard from './InstallNotesCard';
 import NoteBox from './NoteBox';
@@ -55,6 +57,8 @@ interface Props {
   boardLabels: BoardLabel[];
   /** Jump to the board with this row highlighted. */
   onOpenBoard: (projectId: string) => void;
+  /** Board updates — READ ONLY, used for the AHJ banner (SOW Bot note). */
+  boardUpdates?: ProjectUpdate[];
 }
 
 const FEEDBACK_FIELDS: { key: PolishKey; label: string; placeholder: string }[] = [
@@ -78,6 +82,7 @@ export default function ComposeTab({
   boardProjects,
   boardLabels,
   onOpenBoard,
+  boardUpdates = [],
 }: Props) {
   const [composeMode, setComposeMode] = useState<ComposeMode>('sow');
 
@@ -270,6 +275,9 @@ export default function ComposeTab({
   // Display-only, never posted (Aboud 2026-10-21: "for us to read").
   const sfNotesProject = matchProjectByCustomer(boardProjects, record.sf.customerName);
   const sfNoteSections = sfNotesSections(sfNotesProject?.sfNotes);
+  // AHJ banner (2026-12-09): the AHJ line of that same row's newest SOW Bot
+  // note. Display-only — never written into Jurisdiction.
+  const ahjBotNote = sfNotesProject ? selectSowBotNote(boardUpdates, sfNotesProject.id) : null;
   const ahjPosts = ahjMatch ? livePosts(ahjMatch.ahj) : [];
   const ahjApproved = !!ahjMatch && record.ahjApprovedId === ahjMatch.ahj.id;
 
@@ -731,6 +739,7 @@ export default function ComposeTab({
               <option value="OTHER">Other…</option>
             </select>
           </label>
+          <AhjBanner projectAhj={sfNotesProject?.ahj} noteText={ahjBotNote?.update.text} jurisdiction={record.sf.jurisdiction} />
           <label className="field">
             Jurisdiction *{badge('jurisdiction')}
             <input

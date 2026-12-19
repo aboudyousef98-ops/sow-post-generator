@@ -204,6 +204,7 @@ const html = `<!DOCTYPE html>
       <li><a href="#post-projects">POST /projects</a></li>
       <li><a href="#sfnotes">Salesforce notes</a></li>
       <li><a href="#svt">SVT &amp; flag reasons</a></li>
+      <li><a href="#ahj">Structured AHJ</a></li>
       <li><a href="#patch-project">PATCH /projects/:id</a></li>
       <li><a href="#delete-project">DELETE /projects/:id</a></li>
       <li><a href="#post-update">POST /projects/:id/updates</a></li>
@@ -272,7 +273,8 @@ const html = `<!DOCTYPE html>
       "requestedBy": "field-bot",
       "lastUpdatedBy": "jsmith",
       "lastUpdatedAt": "2026-11-20T14:02:00.000Z",
-      "sfNotesAt": "2026-12-04T06:30:00.000Z"
+      "sfNotesAt": "2026-12-04T06:30:00.000Z",
+      "ahj": { "name": "Harris County", "type": "COUNTY", "floodZone": "pending", "source": "Census" }
     }
   ]
 }</code></pre>
@@ -309,6 +311,11 @@ const html = `<!DOCTYPE html>
       here &mdash; five free-text fields on every row would bloat a response the app itself polls every
       few seconds. This one timestamp lets a morning run see which rows still need notes from a single
       call, and the text is on <a href="#get-project">GET /projects/:id</a> when you need it.
+    </p>
+    <p class="muted">
+      <code>ahj</code> is the row's <a href="#ahj">structured AHJ</a> object, or <code>null</code> if
+      none was ever set. It is on every row (it is small) and on <a href="#get-project">GET /projects/:id</a>'s
+      <code>project</code>.
     </p>
     <p class="muted">
       <code>address</code>, <code>installDate</code>, <code>jurisdiction</code> and
@@ -559,6 +566,7 @@ const html = `<!DOCTYPE html>
       <tr><td><code>sfAddress</code></td><td>Optional. The site address as Salesforce has it &mdash; one line, at most 300 characters (line breaks and repeated spaces are collapsed). <code>""</code> / <code>null</code> = none. See <a href="#sf-address">sfAddress &amp; addressMismatch</a></td></tr>
       <tr><td><code>requestedBy</code></td><td>Optional. Who/what asked for the project</td></tr>
       <tr><td><code>sfNotes</code></td><td>Optional. The five Salesforce note fields the team reads on Compose &mdash; see <a href="#sfnotes">Salesforce notes</a> below</td></tr>
+      <tr><td><code>ahj</code></td><td>Optional. Structured AHJ object; <code>null</code> or omitting it = none. Strictly validated &mdash; see <a href="#ahj">Structured AHJ</a>. Echoed on the <code>dryRun</code> row</td></tr>
       <tr><td><code>force</code></td><td>Optional. <code>true</code> to create despite the duplicate check &mdash; a fuzzy name match <em>or</em> a <code>sourceUrl</code> match</td></tr>
       <tr><td><code>dryRun</code></td><td>Optional boolean. <code>true</code> validates the whole body, runs the duplicate check and returns the row it <strong>would</strong> create, writing nothing &mdash; see below</td></tr>
     </table>
@@ -809,6 +817,46 @@ const html = `<!DOCTYPE html>
     </p>
   </div>
 
+  <h2 id="ahj">Structured AHJ</h2>
+  <div class="ep">
+    <p>
+      <code>ahj</code> is the project's Authority Having Jurisdiction as structured data, accepted on
+      <a href="#post-projects">POST /projects</a> and <a href="#patch-project">PATCH /projects/:id</a>
+      and returned on every <a href="#get-board">row</a> (<code>null</code> when unset). The Compose
+      AHJ banner shows it in preference to the <code>• *AHJ*:</code> bullet of your SOW Bot note; it
+      is display-only and never fills the Jurisdiction field.
+    </p>
+    <table>
+      <tr><th>Key</th><th>Rule</th></tr>
+      <tr><td><code>name</code></td><td><strong>Required.</strong> String, 1&ndash;120 characters after trimming</td></tr>
+      <tr><td><code>type</code></td><td><strong>Required.</strong> Exactly <code>"CITY"</code> or <code>"COUNTY"</code></td></tr>
+      <tr><td><code>floodZone</code></td><td>Optional. 1&ndash;40 characters &mdash; <code>"AE"</code>, <code>"X"</code>, <code>"pending"</code>, <code>"not checked"</code></td></tr>
+      <tr><td><code>source</code></td><td>Optional. 1&ndash;60 characters &mdash; <code>"Census"</code>, <code>"AHJ Registry"</code>, <code>"AHJ helper"</code></td></tr>
+      <tr><td><code>sourceUrl</code></td><td>Optional. <code>http://</code> or <code>https://</code> link, at most 500 characters</td></tr>
+      <tr><td><code>checkedAt</code></td><td>Optional. ISO date (<code>2026-12-09</code>) or date-time (<code>2026-12-09T06:30:00Z</code>); must be a real calendar date</td></tr>
+    </table>
+    <p>
+      Any other key inside <code>ahj</code>, a wrong type, a blank string or an over-long one is a
+      <code>400</code> naming the problem &mdash; nothing is silently dropped. Omit an optional key when
+      unknown (do not send <code>null</code> or <code>""</code> for it). Strings are stored trimmed.
+      A PATCH <strong>replaces</strong> the whole object, so omitting <code>floodZone</code> on a later
+      write removes it. <code>"ahj": null</code> clears the field.
+    </p>
+    <p>
+      Logged as one change, e.g. <code>"ahj": {"old": "—", "new": "Harris County (COUNTY) · flood pending"}</code>
+      (the same text appears in a <code>dryRun</code>'s <code>wouldChange</code>). Comparison is deep, so
+      re-sending identical data answers <code>noop: true</code>. Not reversible by
+      <a href="#post-revert">revert</a> (the log keeps the summary only) &mdash; it lands in
+      <code>skipped</code>; re-PATCH instead. No column permission applies (like <code>sfNotes</code>,
+      it is not a board column).
+    </p>
+    <h3>Example</h3>
+    <pre><code>curl -X PATCH "$SITE/api/bot/v1/projects/p_123" \\
+  -H "Authorization: Bearer $SOW_BOT_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{"ahj":{"name":"Harris County","type":"COUNTY","floodZone":"pending","source":"Census","checkedAt":"2026-12-09"}}'</code></pre>
+  </div>
+
   <h2 id="patch-project">Update a project</h2>
   <div class="ep">
     <p><span class="method m-patch">PATCH</span><span class="path">/api/bot/v1/projects/:id</span></p>
@@ -833,6 +881,7 @@ const html = `<!DOCTYPE html>
       <tr><td><code>stars</code></td><td>Optional. <code>1</code>&ndash;<code>5</code> or <code>null</code> to clear</td></tr>
       <tr><td><code>designedDate</code></td><td>Optional. <code>YYYY-MM-DD</code>, or <code>null</code> to clear. Permission-checked against the <code>designedDate</code> column, same as the board checks a human</td></tr>
       <tr><td><code>sfNotes</code></td><td>Optional. <strong>Fills empty sections only</strong>, never overwrites, never clears &mdash; see <a href="#sfnotes">Salesforce notes</a></td></tr>
+      <tr><td><code>ahj</code></td><td>Optional. Structured AHJ object that <strong>replaces</strong> the stored one whole (no key-by-key merge); <code>null</code> clears it. Re-sending identical data is not a change (<code>noop</code>). See <a href="#ahj">Structured AHJ</a></td></tr>
       <tr><td><code>dryRun</code></td><td>Optional boolean. <code>true</code> validates and computes the whole result and <strong>writes nothing</strong> &mdash; see below</td></tr>
     </table>
     <h3>Example</h3>

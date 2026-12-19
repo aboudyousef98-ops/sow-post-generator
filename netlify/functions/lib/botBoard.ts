@@ -7,6 +7,7 @@
 // client tree. They operate on the loose blob shapes.
 
 import { flagReasonsSummary } from './botFlagReasons';
+import { type ProjectAhj, ahjSummary } from './botAhj';
 import { type SfNotes, sfNotesSummary } from './botSfNotes';
 
 export interface Label {
@@ -138,6 +139,12 @@ export interface Project {
   sfNotes?: SfNotes;
   /** When sfNotes was last mirrored — the banner's "as of" line. */
   sfNotesAt?: string;
+  /**
+   * Structured AHJ (2026-12-09) — written only by this API's PATCH/POST
+   * /projects, read by the Compose banner. Optional, no migration; replaced
+   * whole on write, never merged. See lib/botAhj.
+   */
+  ahj?: ProjectAhj;
   createdAt?: string;
   createdBy?: string;
   updatedAt?: string;
@@ -689,6 +696,10 @@ export interface BoardRow {
    * call, instead of 61 full per-project fetches.
    */
   sfNotesAt: string | null;
+  /** Structured AHJ, or null when unset — same null-for-absent rule as every
+   *  other optional field on this row. Small (six short strings), so it rides
+   *  on the light row rather than being per-project-only like sfNotes. */
+  ahj: ProjectAhj | null;
 }
 
 export function serializeRow(
@@ -768,6 +779,7 @@ export function serializeRow(
     redesignUpdatedAt: p.redesignUpdatedAt ?? null,
     redesignStale: isRedesignStale(p, nowIso),
     sfNotesAt: p.sfNotesAt ?? null,
+    ahj: p.ahj ?? null,
   };
 }
 
@@ -1171,6 +1183,8 @@ function displayOf(project: Project, labels: Label[], key: string): string {
   // notes as "[object Object]", which matches no logged value and would turn
   // every sfNotes entry into a phantom conflict (2026-12-04).
   if (key === 'sfNotes') return sfNotesSummary(v as SfNotes | undefined);
+  // ahj is an OBJECT too — rendered exactly as bot.mts's displayValue logged it.
+  if (key === 'ahj') return ahjSummary(v as ProjectAhj | undefined);
   if (v === null || v === undefined || v === '') return DASH;
   if (key === 'statusId' || key === 'phaseId' || key === 'preDesignStatusId') return labelName(labels, v as string) ?? DASH;
   if (key === 'rating') return `${v} star${v === 1 ? '' : 's'}`;
@@ -1230,6 +1244,10 @@ function resolveOld(key: string, display: string, labels: Label[]): { value: unk
   // `undefined` lands the key in `skipped`, which the revert route reports;
   // guessing would write reasons the API never saw onto a human's row.
   if (key === 'flagReasons') return undefined;
+  // ahj is NOT REVERSIBLE (2026-12-09): the log holds the one-line summary,
+  // which drops source/sourceUrl/checkedAt — there is no way back to the
+  // object. Skipped, reported by the revert route; the bot re-PATCHes instead.
+  if (key === 'ahj') return undefined;
   return undefined;
 }
 
