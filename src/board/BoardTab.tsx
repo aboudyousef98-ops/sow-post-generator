@@ -847,6 +847,19 @@ function SectionCard({
   );
 }
 
+/**
+ * A table row IS its project (popup fix, 2026-12-19). Without `getRowId`
+ * TanStack ids a row by its POSITION in the data ("0", "1", …), and that id is
+ * the React key of the <tr> and the prefix of every cell key — so when rows
+ * shifted (a teammate added or deleted a project, a status change re-sorted
+ * the board) React handed row 0's components to whichever project was now at
+ * position 0. That was invisible while every refresh rebuilt all cells anyway;
+ * with cells updated in place it would move an open Status / coordinator popup
+ * onto a DIFFERENT project. Keyed by project id, a row keeps its own state as
+ * it moves, and loses it only when the project itself leaves the table.
+ */
+const projectRowId = (p: BoardProject): string => p.id;
+
 const MemoBody = memo(
   BodyInner,
   (prev, next) =>
@@ -2471,7 +2484,9 @@ export default function BoardTab({
     });
   }, [board.projects]);
 
-  const columns = useMemo<ColumnDef<BoardProject>[]>(
+  // The defs as they should render NOW. Rebuilt whenever the data they show
+  // changes — and NOT what the tables are given: see `columns` below.
+  const liveColumns = useMemo<ColumnDef<BoardProject>[]>(
     () => [
       {
         id: 'select',
@@ -3027,6 +3042,63 @@ export default function BoardTab({
     [board.labels, board.activity, authors, me, isAdmin, postsByProject, installByProject, updateCountById, openReqCountById, today, cancelledIds, selected, allShownSelected, someShownSelected, teamFields, board.columnPerms, meUsername, svt, meSession, mayDeleteProjects, flagsMenu],
   );
 
+  /**
+   * What the tables actually get: the same defs, with every `cell` / `header`
+   * RENDER FUNCTION swapped for one whose identity never changes for the life
+   * of the board (popup fix, 2026-12-19 — Aboud: "whenever the cursor is
+   * outside the popup box, the popup box closes by itself").
+   *
+   * `flexRender` uses that function as the React element TYPE. `liveColumns`
+   * is rebuilt on every background refresh that brings anything (a teammate's
+   * or SOW Bot's edit, a saved Compose draft, the roster re-fetch on window
+   * focus), so each refresh used to hand React a new type for every cell: the
+   * whole table was unmounted and remounted, and anything a cell was holding —
+   * an open Status / coordinator / date popup, the row menu, a half-typed
+   * project name, keyboard focus — died with it.
+   *
+   * The stable function is a thin shell: it looks up the CURRENT renderer for
+   * its column id at render time and calls it. So a cell still shows today's
+   * labels, roster, counts and permissions — it is just updated in place
+   * instead of being rebuilt. Assigned during render, like `boardRef`: the
+   * shell is only ever called while rendering, after this line has run.
+   *
+   * A column whose live def has gone (a removed team field, in the render
+   * before the table drops it) renders nothing rather than a stale cell.
+   */
+  const liveRenderers = useRef(new Map<string, Pick<ColumnDef<BoardProject>, 'cell' | 'header'>>());
+  liveRenderers.current = new Map(liveColumns.map((c) => [c.id as string, { cell: c.cell, header: c.header }]));
+  const stableRenderers = useRef(new Map<string, Pick<ColumnDef<BoardProject>, 'cell' | 'header'>>());
+  const columns = useMemo<ColumnDef<BoardProject>[]>(
+    () =>
+      liveColumns.map((def) => {
+        const id = def.id as string;
+        let stable = stableRenderers.current.get(id);
+        if (!stable) {
+          stable = {
+            cell: (ctx) => {
+              const live = liveRenderers.current.get(id)?.cell;
+              return typeof live === 'function' ? live(ctx) : (live ?? null);
+            },
+            header: (ctx) => {
+              const live = liveRenderers.current.get(id)?.header;
+              return typeof live === 'function' ? live(ctx) : (live ?? null);
+            },
+          };
+          stableRenderers.current.set(id, stable);
+        }
+        return {
+          ...def,
+          ...(typeof def.cell === 'function' ? { cell: stable.cell } : {}),
+          // String headers stay strings — the drag ghost and the Columns menu
+          // read `columnDef.header` as text.
+          ...(typeof def.header === 'function' ? { header: stable.header } : {}),
+          // Only the two render functions differ from `def`; the spread just
+          // loses the ColumnDef union's discrimination.
+        } as ColumnDef<BoardProject>;
+      }),
+    [liveColumns],
+  );
+
   // Reconciled every render: a saved order from an older release must not hide
   // a column added since, and must not resurrect one that was removed.
   const resolvedOrder = useMemo(
@@ -3094,6 +3166,7 @@ export default function BoardTab({
     onColumnSizingChange: setColumnSizing,
     onColumnVisibilityChange: setColumnVisibility,
     onColumnOrderChange: setColumnOrder,
+    getRowId: projectRowId,
     getCoreRowModel: getCoreRowModel(),
     getSortedRowModel: getSortedRowModel(),
     enableColumnResizing: true,
@@ -3109,6 +3182,7 @@ export default function BoardTab({
     state: { sorting, columnSizing, columnVisibility: visibilityBase, columnOrder: resolvedOrder },
     onSortingChange: setSorting,
     onColumnVisibilityChange: setColumnVisibility,
+    getRowId: projectRowId,
     getCoreRowModel: getCoreRowModel(),
     getSortedRowModel: getSortedRowModel(),
     enableColumnResizing: false,
@@ -3124,6 +3198,7 @@ export default function BoardTab({
     state: { sorting, columnSizing, columnVisibility: visibilityBase, columnOrder: resolvedOrder },
     onSortingChange: setSorting,
     onColumnVisibilityChange: setColumnVisibility,
+    getRowId: projectRowId,
     getCoreRowModel: getCoreRowModel(),
     getSortedRowModel: getSortedRowModel(),
     enableColumnResizing: false,
@@ -3143,6 +3218,7 @@ export default function BoardTab({
     onColumnSizingChange: setColumnSizing,
     onColumnVisibilityChange: setColumnVisibility,
     onColumnOrderChange: setColumnOrder,
+    getRowId: projectRowId,
     getCoreRowModel: getCoreRowModel(),
     getSortedRowModel: getSortedRowModel(),
     enableColumnResizing: true,
@@ -3157,6 +3233,7 @@ export default function BoardTab({
     state: { sorting, columnSizing, columnVisibility: visibilityBase, columnOrder: resolvedOrder },
     onSortingChange: setSorting,
     onColumnVisibilityChange: setColumnVisibility,
+    getRowId: projectRowId,
     getCoreRowModel: getCoreRowModel(),
     getSortedRowModel: getSortedRowModel(),
     enableColumnResizing: false,

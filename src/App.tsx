@@ -337,6 +337,9 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
   // last LOGIN — sessions never expire, so that could be weeks stale and a
   // reload did not fix it (found by review, 2026-10-08).
   const [usersStamp, setUsersStamp] = useState(0);
+  /** The cached roster, as text, that the two memos below were last built from. */
+  const rosterSeen = useRef<string | null>(null);
+  if (rosterSeen.current === null) rosterSeen.current = JSON.stringify(loadCachedUsers());
   const accountRoster = useMemo(
     () => extraWorkRoster(session?.displayName, settings.authors),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -364,8 +367,20 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
       fetchSharedUsers()
         .then((users) => {
           if (users.length === 0) return; // never cache an empty roster over a good one
+          // Bumped only when the roster differs from the one the pickers
+          // were last built from (popup fix, 2026-12-19). This runs on EVERY
+          // window focus, and an unconditional bump handed the Board a new
+          // `authors` array each time — a board-wide re-render a moment after
+          // the user came back to the tab, for a list that changes a few times
+          // a year. Compared with `rosterSeen`, NOT with the cache as it was a
+          // line ago: the Users screen and other tabs write that cache too,
+          // and their change must still reach the pickers on the next focus.
           saveCachedUsers(users);
-          setUsersStamp((n) => n + 1);
+          const now = JSON.stringify(loadCachedUsers());
+          if (now !== rosterSeen.current) {
+            rosterSeen.current = now;
+            setUsersStamp((n) => n + 1);
+          }
           // The users blob is authoritative for who someone IS. Nothing used
           // to carry a rename back to a browser that stayed signed in, and
           // nobody signs out — so Yarob kept his pre-rename name for weeks,
@@ -1011,7 +1026,16 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
     (server: PostRecord[]) => {
       if (!mounted.current) return;
       if (isDelta('records')) return applySnapshot('records', server);
-      const { records: merged } = mergeRecords(recordsRef.current, server);
+      const cur = recordsRef.current;
+      const { records: merged } = mergeRecords(cur, server);
+      // Same rule as applyServerBoard below: an answer that brings nothing new
+      // must NOT replace the records array (popup fix, 2026-12-19) — a fresh
+      // array re-runs every memo that hangs off `records` (the Board's post
+      // links). "Nothing new" is tested exactly: the merge keeps memory's own
+      // row objects, in order, wherever the server had nothing newer, so the
+      // same rows in the same places means nothing was added, updated,
+      // de-duplicated or legacy-renamed.
+      if (merged.length === cur.length && merged.every((r, i) => r === cur[i])) return;
       commitRecords(merged);
       reportCache('records', saveRecords(merged));
     },

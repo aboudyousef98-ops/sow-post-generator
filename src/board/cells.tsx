@@ -45,13 +45,16 @@ export function NameCell({
   const [value, setValue] = useState(project.name);
   const inputRef = useRef<HTMLInputElement>(null);
 
+  // Focus only. The text is seeded once, by the click that starts the edit
+  // (below) — NOT whenever `project.name` changes: this cell now lives through
+  // board refreshes (popup fix, 2026-12-19), and a teammate renaming the same
+  // project mid-typing must not replace what is being typed.
   useEffect(() => {
     if (editing) {
-      setValue(project.name);
       inputRef.current?.focus();
       inputRef.current?.select();
     }
-  }, [editing, project.name]);
+  }, [editing]);
 
   const commit = () => {
     setEditing(false);
@@ -83,7 +86,15 @@ export function NameCell({
     );
   }
   return (
-    <button type="button" className="board-name" onClick={() => setEditing(true)} title={project.name}>
+    <button
+      type="button"
+      className="board-name"
+      onClick={() => {
+        setValue(project.name);
+        setEditing(true);
+      }}
+      title={project.name}
+    >
       {project.name}
     </button>
   );
@@ -113,6 +124,10 @@ export function LabelCell({
   canEdit?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  // Cells live through refreshes now (popup fix, 2026-12-19): a popup left
+  // open when edit rights went away must not reappear by itself when they
+  // come back.
+  if (!canEdit && open) setOpen(false);
   const current = valueId ? labels.find((l) => l.id === valueId) : undefined;
   const options = labelsFor(labels, columnKey);
 
@@ -200,6 +215,10 @@ export function PersonCell({
   canEdit?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  // Cells live through refreshes now (popup fix, 2026-12-19): a popup left
+  // open when edit rights went away must not reappear by itself when they
+  // come back.
+  if (!canEdit && open) setOpen(false);
   // A coordinator removed from the roster must stay visible on the row.
   const options = value && !authors.includes(value) ? [value, ...authors] : authors;
   if (!canEdit) {
@@ -272,6 +291,10 @@ export function DateCell({
   canEdit?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  // Cells live through refreshes now (popup fix, 2026-12-19): a popup left
+  // open when edit rights went away must not reappear by itself when they
+  // come back.
+  if (!canEdit && open) setOpen(false);
   if (!canEdit) {
     return <span className={value ? 'board-date' : 'board-date empty'}>{value ? isoToUs(value) : '—'}</span>;
   }
@@ -384,15 +407,13 @@ export function RatingCell({
  * tag chips, since three chips in a 220px column wrap the row and the point of
  * this cell is to be readable down the table at a glance.
  *
- * ⚠ `open` is OWNED BY THE BOARD, not by this component, and that is the one
- * thing here that is not copied from FieldCell. Reasons come in twos and
- * threes ("≥20 kW, Multi-story"), so the popover has to survive a tick — and
- * component state cannot: each write appends to `board.activity`, which
- * invalidates BoardTab's `columns` memo, which gives every `columnDef.cell` a
- * new function identity, and `flexRender` treats that function as the element
- * TYPE — so React unmounts and remounts the cell and any state inside it dies.
- * (FieldCell's multiSelect has the same ceiling, one tick per open.) Hoisting
- * it is exactly what `ColumnFilter`/`filterMenu` already do one level up.
+ * ⚠ `open` is OWNED BY THE BOARD, not by this component (2026-12-07). It was
+ * hoisted because, at the time, every board write rebuilt the column defs and
+ * remounted each cell, so component state could not survive a tick. Since the
+ * popup fix (2026-12-19) cells are updated in place and local state WOULD
+ * survive; the hoisted flag is kept because it works and is tested, with one
+ * addition below: the cell hands the flag back when it leaves the table, so a
+ * row that later returns to Pre-Design does not come back with its popup open.
  *
  * Writes the FLAG_REASONS **ids**; display order is `flagReasonLabels`', so
  * two rows with the same reasons always read identically whatever order they
@@ -413,6 +434,17 @@ export function FlagReasonsCell({
 }) {
   const ids = value ?? [];
   const text = flagReasonLabels(ids).join(', ');
+
+  // The row left the table (moved out of Pre-Design, deleted, filtered away)
+  // with the popup open: close it for the board, which outlives this cell.
+  const live = useRef({ open, onOpenChange });
+  live.current = { open, onOpenChange };
+  useEffect(
+    () => () => {
+      if (live.current.open) live.current.onOpenChange(false);
+    },
+    [],
+  );
 
   if (!canEdit) {
     return (

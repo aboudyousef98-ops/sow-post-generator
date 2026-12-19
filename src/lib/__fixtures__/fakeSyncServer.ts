@@ -11,7 +11,7 @@
 import { vi } from 'vitest';
 import type { BoardState } from '../../board/types';
 import type { ExtraWorkState } from '../../extrawork/types';
-import type { Ahj, PostRecord } from '../../types';
+import type { Ahj, PostRecord, TeamUser } from '../../types';
 import { mergeAhjs } from '../ahj';
 import { emptyBoard, mergeBoard } from '../board';
 import { applyOps, type DeltaStateMap, type DeltaStore, type Op, type OpResult } from '../deltaOps';
@@ -31,6 +31,8 @@ export interface FakeServerOptions {
   records?: PostRecord[];
   ahjs?: Ahj[];
   extrawork?: ExtraWorkState;
+  /** The shared login roster `GET users` answers (default: none, as before). */
+  users?: TeamUser[];
 }
 
 const STORES: DeltaStore[] = ['records', 'ahjs', 'board', 'extrawork'];
@@ -40,6 +42,8 @@ export class FakeSyncServer {
   records: PostRecord[];
   ahjs: Ahj[];
   extrawork: ExtraWorkState;
+  /** What `GET users` answers. Assign a new array to change the roster. */
+  users: TeamUser[];
   private rev: Record<DeltaStore, number> = { records: 1, ahjs: 1, board: 1, extrawork: 1 };
   readonly replay = new Map<string, string[]>();
   readonly requests: LoggedRequest[] = [];
@@ -83,6 +87,15 @@ export class FakeSyncServer {
     this.records = opts.records ?? [];
     this.ahjs = opts.ahjs ?? [];
     this.extrawork = opts.extrawork ?? emptyExtraWork();
+    this.users = opts.users ?? [];
+  }
+
+  /**
+   * A teammate's (or SOW Bot's) write that this tab did not make: the store is
+   * replaced and its etag moves, so the next /pollsync carries the new data.
+   */
+  teammate<S extends DeltaStore>(store: S, change: (cur: DeltaStateMap[S]) => DeltaStateMap[S]): void {
+    this.set(store, change(this.get(store)));
   }
 
   etag(store: DeltaStore): string {
@@ -239,7 +252,7 @@ export class FakeSyncServer {
       }
     }
     if (path === 'settings') return this.json(404, { error: 'not found' });
-    if (path === 'users') return this.json(200, { users: [] });
+    if (path === 'users') return this.json(200, { users: this.users });
     return this.json(200, { ok: true, hasKey: false });
   }
 

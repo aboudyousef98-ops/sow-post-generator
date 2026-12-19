@@ -27,6 +27,10 @@ export default function FieldCell({ field, raw, canEdit, onPatch, authors }: Pro
 
   const text = formatValue(field, value);
 
+  // Cells live through refreshes now (popup fix, 2026-12-19): a popup left
+  // open when edit rights went away must not reappear by itself.
+  if (!canEdit && open) setOpen(false);
+
   if (!canEdit) {
     // Read-only (column permissions): plain text, full value on hover.
     return (
