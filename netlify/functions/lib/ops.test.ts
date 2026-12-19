@@ -920,6 +920,28 @@ describe('SOW Bot compatibility (real bot.mts handler on the same store)', () =>
     void _d;
   });
 
+  it('a bot-written structured ahj survives ops from a device that never saw it, and comes back in touched', async () => {
+    seedBoard();
+    const ahj = { name: 'Harris County', type: 'COUNTY', floodZone: 'AE', source: 'Census', checkedAt: '2026-12-09' };
+    expect((await bot('PATCH', '/projects/p1', { ahj })).status).toBe(200);
+    expect(project('p1').ahj).toEqual(ahj);
+
+    // A stale device (its copy of p1 has no ahj) changes other fields: the
+    // delta carries only those fields, so the server row keeps its ahj.
+    await new Promise((r) => setTimeout(r, 5));
+    clockMs = Date.now();
+    const r = await run('board', [setOp('board', 'projects', 'p1', [[['rating'], 5], [['notes'], 'human note']])]);
+    expect(statuses(r.body)).toEqual(['applied']);
+    expect(project('p1')).toMatchObject({ ahj, rating: 5, notes: 'human note' });
+    // The answer that device merges back carries the ahj, so its banner shows.
+    const touched = r.body.touched.rows.find((t) => (t.row as Row).id === 'p1');
+    expect(touched?.row).toMatchObject({ ahj });
+    // The blob still passes the legacy whole-board schema, and the bot reads it back.
+    expect(PutSchema.safeParse(board()).success).toBe(true);
+    const got = (await (await bot('GET', '/projects/p1')).json()) as { project: { ahj: unknown } };
+    expect(got.project.ahj).toEqual(ahj);
+  });
+
   it('bot activity entries survive an ops activity append (union by id)', async () => {
     seedBoard();
     await bot('PATCH', '/projects/p1', { redesign: 'possible' });

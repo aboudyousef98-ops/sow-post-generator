@@ -288,6 +288,25 @@ describe('diffStore', () => {
     expect(JSON.stringify(ops)).not.toContain('updatedAt');
   });
 
+  it('a bot-written structured ahj is never in the ops of an unrelated edit, and survives the round trip', () => {
+    const ahj = { name: 'Harris County', type: 'COUNTY' as const, floodZone: 'AE', checkedAt: '2026-12-09' };
+    const base = baseBoard();
+    const prev = { ...base, projects: replaceRow(base.projects, { ...proj(base, 'p1'), ahj }) };
+    const next = { ...prev, projects: replaceRow(prev.projects, patchProject(proj(prev, 'p1'), { rating: 4 }, 'Aboud', T1)) };
+    expect(proj(next, 'p1').ahj).toEqual(ahj);
+    const ops = diffStore('board', prev, next, { newId: ids });
+    expect(ops).toHaveLength(1);
+    expect(JSON.stringify(ops)).not.toContain('ahj');
+    // Server applies it to its own copy (which has the ahj); the device merges the answer back.
+    const applied = applyOps('board', prev, ops, server(T2));
+    expect(proj(applied.state, 'p1')).toMatchObject({ ahj, rating: 4 });
+    const merged = applyTouched('board', next, applied.touched);
+    expect(proj(merged, 'p1')).toMatchObject({ ahj, rating: 4 });
+    // A device that never had the ahj gets it from the same answer.
+    const stale = applyTouched('board', base, applied.touched);
+    expect(proj(stale, 'p1').ahj).toEqual(ahj);
+  });
+
   it('emits updatedBy when it changes along with content', () => {
     const prev = baseBoard();
     const next = { ...prev, projects: replaceRow(prev.projects, patchProject(proj(prev, 'p2'), { rating: 2 }, 'Aboud', T1)) };
