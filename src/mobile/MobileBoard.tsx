@@ -76,6 +76,7 @@ import {
 } from '../lib/updates';
 import type { BoardActivity, NoteGate, ProjectRequest, ProjectUpdate, UpdateKind } from '../board/types';
 import BottomSheet from './BottomSheet';
+import MobilePersonList from './MobilePersonList';
 import MobileAccountButton from './MobileAccount';
 import { mentionRoster } from '../lib/mentions';
 
@@ -1218,44 +1219,31 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
 
       {sheet?.kind === 'person' && target && (
         <BottomSheet title="SOW coordinator" sub={target.name} onClose={close}>
-          <div className="m-sheet-list">
-            <button
-              className="m-sheet-item strong"
-              onClick={() => {
-                applyPatch(target, { coordinator: me });
-                close();
-              }}
-            >
-              Assign to me
-            </button>
-            {/* Same as the web PersonCell: a coordinator no longer on the roster
-                stays visible and selectable. */}
-            {(target.coordinator && !authors.includes(target.coordinator)
-              ? [target.coordinator, ...authors]
-              : authors
-            ).map((a) => (
-              <button
-                key={a}
-                className={`m-sheet-item ${target.coordinator === a ? 'current' : ''}`}
-                onClick={() => {
-                  applyPatch(target, { coordinator: a });
-                  close();
-                }}
-              >
-                <span className="m-avatar tiny">{initials(a)}</span>
-                {a}
-              </button>
-            ))}
-            <button
-              className="m-sheet-item muted"
-              onClick={() => {
-                applyPatch(target, { coordinator: '' });
-                close();
-              }}
-            >
-              Unassigned
-            </button>
-          </div>
+          {/* Search on top (2026-12-19), as on the web. Same as the web
+              PersonCell: a coordinator no longer on the roster stays visible
+              and selectable. */}
+          <MobilePersonList
+            label="SOW coordinator"
+            people={
+              target.coordinator && !authors.includes(target.coordinator)
+                ? [target.coordinator, ...authors]
+                : authors
+            }
+            current={target.coordinator}
+            onPick={(a) => {
+              applyPatch(target, { coordinator: a });
+              close();
+            }}
+            onAssignMe={() => {
+              applyPatch(target, { coordinator: me });
+              close();
+            }}
+            clearLabel="Unassigned"
+            onClear={() => {
+              applyPatch(target, { coordinator: '' });
+              close();
+            }}
+          />
         </BottomSheet>
       )}
 

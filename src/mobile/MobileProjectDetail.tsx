@@ -34,6 +34,7 @@ import { isColumnHidden } from '../lib/columnPerms';
 import { isoToUs } from '../lib/dates';
 import { Bone, SkeletonStatus } from '../components/Skeleton';
 import BottomSheet from './BottomSheet';
+import MobilePersonList from './MobilePersonList';
 
 /** The existing single-purpose sheets this one hands off to. */
 export type DetailShortcut = 'status' | 'person' | 'date' | 'phase' | 'rating';
@@ -97,9 +98,6 @@ export function safeHref(raw: string | undefined): string | null {
   }
 }
 
-function initials(name: string): string {
-  return name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
-}
 
 type Editing =
   | { kind: 'reviewer' }
@@ -202,33 +200,22 @@ function DetailBody({
   const personList = (
     current: string,
     onPick: (v: string) => void,
-    opts: { assignMe?: boolean; clearLabel: string; roster?: string[] },
+    opts: { label: string; assignMe?: boolean; clearLabel: string; roster?: string[] },
   ) => {
     const roster = opts.roster ?? authors;
     return (
-    <div className="m-sheet-list">
-      {opts.assignMe && (
-        <button type="button" className="m-sheet-item strong" onClick={() => onPick(me)}>
-          Assign to me
-        </button>
-      )}
-      {/* A person no longer on the roster stays visible and selectable — the
-          coordinator picker's rule (Phase 0 item 0.2). */}
-      {(current && !roster.includes(current) ? [current, ...roster] : roster).map((a) => (
-        <button
-          type="button"
-          key={a}
-          className={`m-sheet-item ${current === a ? 'current' : ''}`}
-          onClick={() => onPick(a)}
-        >
-          <span className="m-avatar tiny">{initials(a)}</span>
-          {a}
-        </button>
-      ))}
-      <button type="button" className="m-sheet-item muted" onClick={() => onPick('')}>
-        {opts.clearLabel}
-      </button>
-    </div>
+      // Search on top (2026-12-19), as on the web. A person no longer on the
+      // roster stays visible and selectable — the coordinator picker's rule
+      // (Phase 0 item 0.2).
+      <MobilePersonList
+        label={opts.label}
+        people={current && !roster.includes(current) ? [current, ...roster] : roster}
+        current={current}
+        onPick={onPick}
+        onAssignMe={opts.assignMe ? () => onPick(me) : undefined}
+        clearLabel={opts.clearLabel}
+        onClear={() => onPick('')}
+      />
     );
   };
 
@@ -242,7 +229,7 @@ function DetailBody({
             onEdit({ reviewer });
             back();
           },
-          { assignMe: true, clearLabel: 'Unassigned' },
+          { label: 'Reviewer', assignMe: true, clearLabel: 'Unassigned' },
         )}
       </BottomSheet>
     );
@@ -267,7 +254,7 @@ function DetailBody({
           },
           // SVT: the roster IS their own name, so no extra "Assign to
           // me" — it would list them twice.
-          { assignMe: !preDesign.svt && current !== me, clearLabel: 'Unassigned', roster: preDesign.svt ? [me] : authors },
+          { label: 'SVT partner', assignMe: !preDesign.svt && current !== me, clearLabel: 'Unassigned', roster: preDesign.svt ? [me] : authors },
         )}
       </BottomSheet>
     );
@@ -419,7 +406,7 @@ function DetailBody({
         </div>
       );
     } else if (f.type === 'people') {
-      body = personList(typeof value === 'string' ? value : '', (v) => done(v || null), { clearLabel: 'Clear' });
+      body = personList(typeof value === 'string' ? value : '', (v) => done(v || null), { label: f.label, clearLabel: 'Clear' });
     } else if (f.type === 'date') {
       const iso = typeof value === 'string' ? value : '';
       body = (

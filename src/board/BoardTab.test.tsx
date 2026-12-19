@@ -953,7 +953,8 @@ describe('BoardTab — Tier 1', () => {
     expect(screen.getByText('3 selected')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: /Set coordinator/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'Mohammad Refai' }));
+    // A person picker with a search box since 2026-12-19: people are options.
+    fireEvent.click(screen.getByRole('option', { name: /Mohammad Refai/ }));
     expect(toasts.at(-1)!.text).toContain('3 projects → Mohammad Refai.');
     expect(screen.queryByText('3 selected')).toBeNull(); // selection cleared after applying
   });

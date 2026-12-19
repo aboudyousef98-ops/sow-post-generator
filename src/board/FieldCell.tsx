@@ -8,6 +8,7 @@
 
 import { useState } from 'react';
 import { formatValue, readValue, type BoardField, type FieldValue } from '../lib/boardFields';
+import PersonPicker, { personPickerFocus } from './PersonPicker';
 import Popover from './Popover';
 
 interface Props {
@@ -105,6 +106,7 @@ export default function FieldCell({ field, raw, canEdit, onPatch, authors }: Pro
       <Popover
         open={open}
         onOpenChange={setOpen}
+        initialFocus={field.type === 'people' ? personPickerFocus() : undefined}
         trigger={
           <button type="button" className={`fieldcell-pick ${current ? '' : 'empty'}`}>
             {current ? (
@@ -121,6 +123,39 @@ export default function FieldCell({ field, raw, canEdit, onPatch, authors }: Pro
           </button>
         }
       >
+        {field.type === 'people' ? (
+          // A team-added Person column is an assignee picker like the built-in
+          // ones: same list, same search on top (Aboud 2026-12-19, "add this
+          // for any assignee column that we add"). Someone no longer on the
+          // roster stays listed while they are the value, as in PersonCell.
+          <PersonPicker
+            label={field.label}
+            people={current && !authors.includes(current) ? [current, ...authors] : authors}
+            current={current}
+            onPick={(a, how) => {
+              // CLICKING the current person clears — this cell's existing
+              // rule. Enter in the search box only ever assigns: "omar",
+              // Enter on a cell that already says Omar is a confirm, and must
+              // not erase him.
+              onPatch(how === 'click' && a === current ? null : a);
+              setOpen(false);
+            }}
+            after={
+              current ? (
+                <button
+                  type="button"
+                  className="board-menu-item muted"
+                  onClick={() => {
+                    onPatch(null);
+                    setOpen(false);
+                  }}
+                >
+                  Clear
+                </button>
+              ) : undefined
+            }
+          />
+        ) : (
         <div className="board-menu" role="listbox" aria-label={field.label}>
           {choices.map((c) => (
             <button
@@ -150,6 +185,7 @@ export default function FieldCell({ field, raw, canEdit, onPatch, authors }: Pro
             </button>
           )}
         </div>
+        )}
       </Popover>
     );
   }

@@ -169,6 +169,7 @@ import {
 import SowBotAvatar from './SowBotAvatar';
 import EditLabelsModal from './EditLabelsModal';
 import ImportModal, { type ImportRequest } from './ImportModal';
+import PersonPicker, { personPickerFocus } from './PersonPicker';
 import Popover from './Popover';
 import {
   DateCell,
@@ -340,18 +341,26 @@ function FilterSelect({
   selected,
   onChange,
   single = false,
+  people = false,
 }: {
   label: string;
   options: { id: string; name: string }[];
   selected: string[];
   onChange: (ids: string[]) => void;
   single?: boolean;
+  /**
+   * A single-pick list of PEOPLE that ASSIGNS (the bulk bar's "Set
+   * coordinator"): rendered as the cells' person picker, search box on top
+   * (Aboud 2026-12-19). Option ids are the names.
+   */
+  people?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   return (
     <Popover
       open={open}
       onOpenChange={setOpen}
+      initialFocus={single && people ? personPickerFocus() : undefined}
       trigger={
         <button type="button" className={`btn small secondary ${selected.length ? 'board-filter-on' : ''}`}>
           {label}
@@ -359,6 +368,17 @@ function FilterSelect({
         </button>
       }
     >
+      {single && people ? (
+        <PersonPicker
+          label={label}
+          people={options.map((o) => o.id)}
+          current=""
+          onPick={(id) => {
+            setOpen(false);
+            onChange([id]);
+          }}
+        />
+      ) : (
       <div className="board-menu">
         {options.length === 0 && <span className="board-menu-item muted">Nothing to pick</span>}
         {options.map((o) =>
@@ -393,6 +413,7 @@ function FilterSelect({
           </button>
         )}
       </div>
+      )}
     </Popover>
   );
 }
@@ -590,6 +611,16 @@ function SortableRow({
       // hand-rolled version it replaces — reaching it needs a visible grip
       // in the select column, which is a look change to agree first.
       {...listeners}
+      // …and it must stay unreachable from INSIDE the row (2026-12-19).
+      // dnd-kit's keyboard sensor starts a drag on Space / Enter from any
+      // descendant, and a popover is a React child of its row even though it
+      // is portalled: a Space typed in the person search box ("sara al")
+      // picked the row up and swallowed the space; the same for a name being
+      // edited in place. Only a key pressed on the row itself gets through —
+      // which, with no tabindex on the row, is the "unreachable" above.
+      onKeyDown={(e) => {
+        if (e.target === e.currentTarget) (listeners?.onKeyDown as ((ev: typeof e) => void) | undefined)?.(e);
+      }}
     >
       {children}
     </tr>
@@ -4053,6 +4084,7 @@ export default function BoardTab({
           <FilterSelect
             label="Set coordinator"
             single
+            people
             options={authors.map((a) => ({ id: a, name: a }))}
             selected={[]}
             onChange={(ids) => {

@@ -7,6 +7,8 @@ import { isoToUs, relativeTime, todayIso } from '../lib/dates';
 import { labelTextColor, labelsFor } from '../lib/board';
 import { FLAG_REASONS, flagReasonLabels } from '../lib/flagReasons';
 import type { BoardLabel, BoardProject, LabelColumnKey } from './types';
+import { initialsOf } from './initials';
+import PersonPicker, { personPickerFocus } from './PersonPicker';
 import Popover from './Popover';
 
 // `canEdit` (2026-12-08, the SVT collab) — every editor below takes it, and
@@ -21,14 +23,9 @@ import Popover from './Popover';
 // client-side scoping for an honest team either way — the same trust model as
 // columnPerms itself, and neither is security.
 
-export function initialsOf(name: string): string {
-  return name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((w) => w[0]!.toUpperCase())
-    .join('');
-}
+// Lives in ./initials so PersonPicker and the phone list can share it without
+// importing this whole file; re-exported for the existing importers.
+export { initialsOf };
 
 // ---- Project name: click → inline input ------------------------------------
 
@@ -240,6 +237,7 @@ export function PersonCell({
       open={open}
       onOpenChange={setOpen}
       matchWidth
+      initialFocus={personPickerFocus()}
       trigger={
         <button type="button" className={value ? 'board-person' : 'board-person empty'}>
           {value ? (
@@ -253,28 +251,26 @@ export function PersonCell({
         </button>
       }
     >
-      <div className="board-menu" role="listbox" aria-label={label}>
-        {me && value !== me && (
-          <button type="button" className="board-menu-item strong" onClick={() => { setOpen(false); onPick(me); }}>
-            Assign to me
+      {/* Search on top (2026-12-19); "Assign to me" and "Unassigned" are
+          outside the filter, so they stay reachable whatever is typed. */}
+      <PersonPicker
+        label={label}
+        people={options}
+        current={value}
+        onPick={(a) => { setOpen(false); onPick(a); }}
+        before={
+          me && value !== me ? (
+            <button type="button" className="board-menu-item strong" onClick={() => { setOpen(false); onPick(me); }}>
+              Assign to me
+            </button>
+          ) : undefined
+        }
+        after={
+          <button type="button" className="board-menu-item muted" onClick={() => { setOpen(false); onPick(''); }}>
+            Unassigned
           </button>
-        )}
-        {options.map((a) => (
-          <button
-            key={a}
-            type="button"
-            role="option"
-            aria-selected={a === value}
-            className={`board-menu-item ${a === value ? 'active' : ''}`}
-            onClick={() => { setOpen(false); onPick(a); }}
-          >
-            <span className="board-avatar">{initialsOf(a)}</span> {a}
-          </button>
-        ))}
-        <button type="button" className="board-menu-item muted" onClick={() => { setOpen(false); onPick(''); }}>
-          Unassigned
-        </button>
-      </div>
+        }
+      />
     </Popover>
   );
 }

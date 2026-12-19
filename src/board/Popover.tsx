@@ -28,9 +28,15 @@ interface Props {
   children: ReactNode;
   /** Match the popover width to the anchor cell (person/date pickers). */
   matchWidth?: boolean;
+  /**
+   * Which tabbable element gets focus on open (default 0, the first). -1 =
+   * none: the person pickers pass it on touch devices, where focusing their
+   * search box would throw the on-screen keyboard over the list.
+   */
+  initialFocus?: number;
 }
 
-export default function Popover({ open, onOpenChange, trigger, children, matchWidth }: Props) {
+export default function Popover({ open, onOpenChange, trigger, children, matchWidth, initialFocus }: Props) {
   const { refs, floatingStyles, context } = useFloating({
     open,
     onOpenChange,
@@ -55,7 +61,7 @@ export default function Popover({ open, onOpenChange, trigger, children, matchWi
       {anchor}
       {open && (
         <FloatingPortal>
-          <FloatingFocusManager context={context} modal={false}>
+          <FloatingFocusManager context={context} modal={false} initialFocus={initialFocus}>
             <div
               ref={refs.setFloating}
               className="board-popover"
