@@ -400,6 +400,23 @@ export function installNoteLines(
 }
 
 /**
+ * Brick veneer (Aboud 2026-12-19: "the proposed wall is brick veneer, as per
+ * Solrite there is no need to mount the batteries using Unistruts, but we need
+ * Unistruts for the inverter mounting"). One constant, printed by BOTH Compose
+ * outputs — the SOW post's Battery Installation Analysis bullet and the SVT
+ * pre-design post's Site Conditions bullet — so the two can never word it
+ * differently. Derived from the `brickVeneer` tick, never typed, not a
+ * PolishKey: no AI path can reword what Solrite said.
+ */
+export const BRICK_VENEER_LINE =
+  'The proposed wall is brick veneer. As per Solrite, there is no need to mount the batteries using Unistruts, but we need Unistruts for the inverter mounting.';
+
+/** The brick veneer sentence when the box is ticked, nothing otherwise. */
+export function brickVeneerLines(n: InstallNotes | undefined): string[] {
+  return n?.brickVeneer === true ? [BRICK_VENEER_LINE] : [];
+}
+
+/**
  * The `Battery Installation Analysis` block (Aboud 2026-11-03) — its own
  * section, sibling to Installation Notes and Conduit Raceway in both the Slack
  * post and the SF "Installation Window and Planning" field.
@@ -454,6 +471,12 @@ export function batteryAnalysisLines(n: InstallNotes | undefined, p: PolishState
   } else if (push) {
     lines.push('Unistruts will be used to push the batteries further from the wall.');
   }
+
+  // 3b. Brick veneer (Aboud 2026-12-19) — right after the supporting-wall
+  //     sentences, because it is the same subject: how the wall carries the
+  //     batteries. It does NOT rewrite the unistrut sentences above; if a
+  //     draft answers both, both print and the author reconciles them.
+  lines.push(...brickVeneerLines(n));
 
   // 4. Anything else — unlabelled, one bullet per line, like the main box.
   lines.push(...noteLines(effectiveText(n.batteryOther ?? '', 'install.batteryOther', p)));

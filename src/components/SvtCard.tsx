@@ -508,6 +508,18 @@ export default function SvtCard({
           </select>
         </label>
         <label className="field">
+          Connected attic?
+          <select
+            value={yesNoValue(s.atticConnected)}
+            onChange={(e) => setSvt({ atticConnected: yesNoParse(e.target.value) })}
+          >
+            <option value="">—</option>
+            <option value="yes">Yes</option>
+            <option value="no">No</option>
+          </select>
+          <span className="field-hint">Yes → “The attic is connected.” No → “The attic is not connected.”</span>
+        </label>
+        <label className="field">
           Detached buildings?
           <select
             value={yesNoValue(s.detachedStructure)}
@@ -587,6 +599,23 @@ export default function SvtCard({
           </div>
           <span className="field-hint">
             Checked → the post flags that the Scanifly model has no module layout yet and tags Sara Al Najjar and Ayman Kutkut
+          </span>
+        </div>
+      </div>
+
+      {/* Brick veneer (Aboud 2026-12-19): the SAME `installNotes.brickVeneer`
+          the SOW card ticks under Battery installation analysis — a shared
+          field, not a copy, so one answer serves both Compose modes. */}
+      <div className="install-row">
+        <div className="field">
+          <div className="service-ticks">
+            {tick('brickVeneer', 'Wall is brick veneer?', n.brickVeneer ?? false, () =>
+              setNotes({ brickVeneer: !n.brickVeneer || undefined }),
+            )}
+          </div>
+          <span className="field-hint">
+            Checked → per Solrite, no Unistruts for the batteries; Unistruts still needed for the inverter. Shared with
+            SOW — Full scope
           </span>
         </div>
       </div>

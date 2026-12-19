@@ -74,6 +74,7 @@ export function hasContent(r: PostRecord): boolean {
     n?.roofMaterial !== undefined ||
     n?.panelFacesFront !== undefined ||
     n?.trench !== undefined ||
+    n?.brickVeneer !== undefined ||
     // Battery installation analysis (Aboud 2026-11-03). The three tri-state
     // answers are listed explicitly because `false` is a real answer here —
     // a truthiness check would treat "No" as "not answered" and lose the draft.
@@ -102,6 +103,7 @@ export function hasContent(r: PostRecord): boolean {
     s?.clearRequired !== undefined ||
     s?.clearanceAllMet !== undefined ||
     s?.atticAccessible !== undefined ||
+    s?.atticConnected !== undefined ||
     s?.detachedStructure !== undefined ||
     s?.atticsContinuous !== undefined ||
     (s?.ruledOut?.length ?? 0) > 0 ||

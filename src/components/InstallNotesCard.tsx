@@ -404,6 +404,28 @@ export default function InstallNotesCard({
           <span className="field-hint">No prints nothing</span>
         </label>
       </div>
+      {/* Brick veneer (Aboud 2026-12-19). Ticked → BRICK_VENEER_LINE joins this
+          block. The SAME `installNotes.brickVeneer` the SVT pre-design card
+          ticks, so one answer serves both Compose modes. Unticked stores
+          undefined, matching trench. */}
+      <div className="install-row">
+        <div className="field">
+          <div className="service-ticks">
+            <label className={`service-tick${n.brickVeneer ? ' on' : ''}`}>
+              <input
+                type="checkbox"
+                checked={n.brickVeneer ?? false}
+                onChange={(e) => setNotes({ brickVeneer: e.target.checked || undefined })}
+              />
+              Wall is brick veneer?
+            </label>
+          </div>
+          <span className="field-hint">
+            Checked → per Solrite, no Unistruts for the batteries; Unistruts still needed for the inverter. Shared with
+            SVT — Pre-Design
+          </span>
+        </div>
+      </div>
       <div className="note-grid">{box('batteryOther', 2)}</div>
       {/* Legacy pad text, read-only (Aboud 2026-11-03). 41 open drafts had
           text in the retired "Concrete pad installation" box when this

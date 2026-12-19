@@ -216,6 +216,16 @@ export interface InstallNotes {
    * code reference.
    */
   trench?: boolean;
+  /**
+   * The proposed battery wall is brick veneer (Aboud 2026-12-19). A ticked box
+   * prints BRICK_VENEER_LINE (installNotes.ts) — per Solrite the batteries need
+   * no Unistruts on brick veneer, the inverter still does. Lives HERE, not in
+   * SvtNotes, because both Compose modes ask it: one answer per draft, printed
+   * by the SOW post, the SF fields and the SVT pre-design post alike.
+   * OPTIONAL — same no-migration contract as trench; unticked stores
+   * undefined. Derived, never typed: not a PolishKey.
+   */
+  brickVeneer?: boolean;
   /** "Anything else" — free-form, rendered with no label. */
   other: string;
 }
@@ -374,6 +384,14 @@ export interface SvtNotes {
   // it", "the property has detached buildings, so the garage would require
   // both an attic run and trenching". All tri-state — unanswered says nothing.
   atticAccessible?: boolean;
+  /**
+   * Is the attic CONNECTED? (Aboud 2026-12-19.) Its own question, separate
+   * from `atticAccessible` (can a person get in and route wires) and from
+   * `atticsContinuous` (two detached structures' attics, asked only then).
+   * Tri-state: Yes prints ATTIC_CONNECTED_LINE, No ATTIC_NOT_CONNECTED_LINE
+   * (svtPost.ts), unanswered prints nothing.
+   */
+  atticConnected?: boolean;
   detachedStructure?: boolean;
   /**
    * Are the attics CONTINUOUS between the structures? Only meaningful when

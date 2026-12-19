@@ -14,7 +14,7 @@
 import type { PostItem } from './template';
 import { escapeHtml, renderItemsHtml, renderItemsText } from './template';
 import { CLEARANCE_LINE, runLines, underline } from './sfSubmission';
-import { clauses, installNoteLines, labelled, leadSentence } from './installNotes';
+import { brickVeneerLines, clauses, installNoteLines, labelled, leadSentence } from './installNotes';
 import { effectiveText, noteLines, punctuate, stripBullet } from './noteText';
 import type { ClearEquipment, CostDirection, PostRecord, PostValue, SvtAsk, SvtNotes } from '../types';
 
@@ -52,6 +52,14 @@ export const TWO_DAY_LINE = 'Two-day job — schedule two consecutive crew days.
  */
 export const SCANIFLY_TAG = '@Sara Al Najjar @Ayman Kutkut';
 export const SCANIFLY_LINE = `This project does not have a module layout on their Scanifly model — ${SCANIFLY_TAG}.`;
+
+/**
+ * "Connected attic?" (Aboud 2026-12-19) — Yes / No, his wording. Separate from
+ * the "attic accessible" and "attics continuous between the structures"
+ * sentences, which are untouched. Derived, never PolishKeys.
+ */
+export const ATTIC_CONNECTED_LINE = 'The attic is connected.';
+export const ATTIC_NOT_CONNECTED_LINE = 'The attic is not connected.';
 
 export const HO_AGREES_LINE = 'The homeowner agrees with the proposed battery location.';
 
@@ -230,6 +238,10 @@ function siteConditionLines(record: PostRecord): string[] {
   const lines: string[] = [];
   if (s.atticAccessible === true) lines.push('The attic is accessible, so wires can be routed through it.');
   else if (s.atticAccessible === false) lines.push('The attic is not accessible.');
+  // Connected attic (Aboud 2026-12-19): its own tri-state answer, printed
+  // beside the other attic fact.
+  if (s.atticConnected === true) lines.push(ATTIC_CONNECTED_LINE);
+  else if (s.atticConnected === false) lines.push(ATTIC_NOT_CONNECTED_LINE);
   if (s.detachedStructure === true) {
     lines.push('The property has detached buildings.');
     // Continuity only means anything once there is more than one structure,
@@ -243,6 +255,10 @@ function siteConditionLines(record: PostRecord): string[] {
     lines.push('No detached buildings on the property.');
   }
   if (s.batteryStacks !== undefined) lines.push(stackLine(s.batteryStacks));
+  // Brick veneer (Aboud 2026-12-19): the SAME shared tick and sentence the SOW
+  // post prints under Battery Installation Analysis. The SVT post has no such
+  // bullet, so the wall fact closes the site conditions here.
+  lines.push(...brickVeneerLines(record.installNotes));
   return lines;
 }
 
