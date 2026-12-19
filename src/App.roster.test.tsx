@@ -11,18 +11,20 @@
 // there with extraWorkRoster(); the desktop Board never got that fix.
 // Reported by Anas via Aboud, 2026-10-18.
 //
-// ⚠ BOTH tests below are KNOWN-FAILING, and were before 2026-12-08: toolbar
-// phase 2 (2026-12-01) moved the people filter behind the "Filter" popover, so
-// its trigger is not in the DOM until that popover is opened, and these never
-// open it. The roster rule they pin is still right and still live — what is
-// stale is how they reach the control. Left failing rather than quietly
-// "fixed", so the next person sees the same two names Aboud has been told
-// about. The control was renamed "Coordinator" → "Person" on 2026-12-07 (it
-// now matches the SVT partner too), and the queries below follow that rename
-// so the tests still describe the real control when someone does fix the
-// popover step.
+// How these reach the control: toolbar phase 2 (2026-12-01) moved the people
+// filter behind the toolbar's "Filter" popover, so its trigger is not in the
+// DOM until that popover is opened. The tests did not open it and so failed —
+// on the lookup, never on the roster rule — from then until 2026-12-20, when
+// openPersonFilter() below was added: Filter first, then the people control.
+// That control was renamed "Coordinator" → "Person" on 2026-12-07 (it now
+// matches the SVT partner too). The assertions are unchanged; the product was
+// right all along (BoardTab's `authors` is App's accountRoster).
+//
+// Checked 2026-12-20 that these do fail on a real regression: feeding BoardTab
+// `settings.authors` (plus the signed-in user) instead of accountRoster turns
+// both red on "Yarob Alnabelsi".
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import type { Session } from './types';
@@ -36,6 +38,17 @@ const TEAM = [
   { username: 'yalnabelsi', displayName: 'Yarob Alnabelsi', role: 'member', updatedAt: '2026-10-01T00:00:00Z' },
   { username: 'ayaghmour', displayName: 'Anas Yaghmour', role: 'member', updatedAt: '2026-10-01T00:00:00Z' },
 ];
+
+/**
+ * Toolbar → "Filter" popover → the "Person" filter inside it.
+ * The name is exactly "Filter": the column headers carry their own
+ * "Filter <column>" buttons, and with a clean localStorage no filter is set,
+ * so the toolbar button has no count badge.
+ */
+async function openPersonFilter() {
+  fireEvent.click(await screen.findByRole('button', { name: 'Filter' }));
+  fireEvent.click(await screen.findByRole('button', { name: /^Person/ }));
+}
 
 describe('board people lists come from the account roster', () => {
   beforeEach(() => {
@@ -66,20 +79,39 @@ describe('board people lists come from the account roster', () => {
     vi.unstubAllGlobals();
   });
 
-  it('offers Yarob in the Coordinator filter when Anas is signed in', async () => {
+  it('offers Yarob in the Person filter when Anas is signed in', async () => {
     render(<App session={ANAS} />);
-    fireEvent.click(await screen.findByRole('button', { name: /^Person/ }));
+    await openPersonFilter();
 
     expect(await screen.findByLabelText('Yarob Alnabelsi')).toBeTruthy();
   });
 
   it('offers every teammate, not just the three shipped defaults', async () => {
     render(<App session={ANAS} />);
-    fireEvent.click(await screen.findByRole('button', { name: /^Person/ }));
+    await openPersonFilter();
 
     await screen.findByLabelText('Aboud Yousef');
     for (const u of TEAM) {
       expect(screen.getByLabelText(u.displayName)).toBeTruthy();
+    }
+  });
+
+  // Phone parity (CLAUDE.md): the phone board is fed the same accountRoster,
+  // through MobileApp's `roster`. MobileApp.test.tsx pins that MobileBoard
+  // lists whatever roster it is handed; this pins that App hands it the
+  // account list, not settings.authors — the same end-to-end path as above.
+  it('offers every teammate in the phone board\'s Coordinator filter too', async () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn(() => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} })),
+    );
+    render(<App session={ANAS} />);
+    fireEvent.click(await screen.findByRole('button', { name: /^Coordinator/ }));
+
+    const sheet = await screen.findByRole('dialog', { name: 'Coordinator' });
+    expect(within(sheet).getByText('Yarob Alnabelsi')).toBeTruthy();
+    for (const u of TEAM) {
+      expect(within(sheet).getByText(u.displayName)).toBeTruthy();
     }
   });
 });
