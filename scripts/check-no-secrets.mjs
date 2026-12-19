@@ -1,5 +1,5 @@
 // Acceptance check (spec/09 + 10-project-board §0.6): the built bundle must
-// contain no OpenAI key and no Supabase service-role key. Scans every file in
+// contain no OpenAI or Anthropic key and no Supabase service-role key. Scans every file in
 // dist/ for key-like strings. The Supabase ANON key is allowed (public by
 // design; RLS protects the data) — the patterns below match only the secret
 // forms: `sb_secret_…` and the legacy JWT whose role claim is `service_role`.
@@ -19,6 +19,11 @@ function* walk(dir) {
 
 const PATTERNS = [
   /sk-[A-Za-z0-9_-]{8,}/, // OpenAI key
+  // Anthropic key (sk-ant-api03-…, sk-ant-admin…). The broad sk- pattern above
+  // already matches these (checked: its class includes '-' and '_'), so this
+  // line changes no outcome; it is here so the intent is explicit and survives
+  // anyone narrowing the OpenAI pattern later.
+  /sk-ant-[A-Za-z0-9_-]{8,}/,
   /sb_secret_[A-Za-z0-9_-]{8,}/, // Supabase secret API key (current format)
   // Catches plaintext references (env var name aside, nothing in the client
   // may mention the service role). A legacy service-role JWT is base64 and
@@ -42,4 +47,4 @@ if (bad) {
   console.error(`check:nosecrets FAILED (${bad} file(s))`);
   process.exit(1);
 }
-console.log('check:nosecrets OK — no sk- / sb_secret_ / service-role strings in dist/');
+console.log('check:nosecrets OK — no sk- / sk-ant- / sb_secret_ / service-role strings in dist/');

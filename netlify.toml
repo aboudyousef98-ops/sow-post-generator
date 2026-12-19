@@ -5,6 +5,11 @@
 #   OPENAI_API_KEY, ALLOWED_ORIGINS, API_PATH_TOKEN, VITE_API_PATH_TOKEN,
 #   SESSION_SECRET (>= 32 chars; a DIFFERENT value for Production than for previews)
 # Optional (have defaults): OPENAI_MODEL_VISION, OPENAI_MODEL_TEXT
+# Optional (Detail Library, admin-only photo -> CAD; "AI not configured" without the key):
+# ANTHROPIC_API_KEY, ANTHROPIC_MODEL_DETAIL, DETAIL_DAILY_CAP (default 40),
+# DETAIL_AI_MOCK (=1 forces canned results, never in production),
+# DETAIL_GENERATE_INLINE (=1 local dev: run generation inside the request),
+# DETAIL_MOCK_DELAY_MS
 # Optional (Web Push is off without all three): VAPID_PUBLIC_KEY,
 # VAPID_PRIVATE_KEY, VAPID_SUBJECT
 #
@@ -188,6 +193,24 @@
 [[redirects]]
   from = "/api/docs"
   to = "/.netlify/functions/botdocs"
+  status = 200
+
+# Detail Library (photo -> CAD detail), ADMIN ONLY — every route, reads too,
+# is guarded by guardSession({ admin: true }) inside details.mts. Two blocks:
+# the base path and its sub-routes (config, <id>, <id>/photo, <id>/thumb,
+# <id>/regenerate). The generator, details-generate-background, deliberately
+# has NO redirect: it is called server-to-server by details.mts with an HMAC
+# header and refuses anything else (see lib/detailGenerate.ts), so it must not
+# have a public /api path. redirects.test.ts enforces that for every
+# "-background" function.
+[[redirects]]
+  from = "/api/:token/details"
+  to = "/.netlify/functions/details"
+  status = 200
+
+[[redirects]]
+  from = "/api/:token/details/*"
+  to = "/.netlify/functions/details"
   status = 200
 
 # SPA fallback — must stay last.

@@ -20,6 +20,17 @@ const functions = readdirSync(join(ROOT, 'netlify', 'functions'))
 const isScheduled = (file: string): boolean =>
   /export\s+const\s+config\s*=\s*\{[^}]*\bschedule\b/.test(readFileSync(join(ROOT, 'netlify', 'functions', file), 'utf8'));
 
+// A Netlify BACKGROUND function (name ends in "-background": 202 at once, up to
+// 15 min of run time) is reachable at /.netlify/functions/<name> whatever we do,
+// so a browser redirect would only add a second public door. The ones here are
+// called server-to-server and must carry their own unforgeable check instead:
+// no redirect, AND the source must call verifyTrigger(...) (an HMAC the
+// admin-guarded details.mts mints). A new background function without that
+// call fails this test, so it cannot ship as an open, credit-burning endpoint.
+const isBackground = (name: string): boolean => name.endsWith('-background');
+const verifiesTrigger = (file: string): boolean =>
+  /\bverifyTrigger\s*\(/.test(readFileSync(join(ROOT, 'netlify', 'functions', file), 'utf8'));
+
 // Reached by a different route than /api/:token/<name>, on purpose:
 //   bot     -> /api/bot/*   (splat, bearer lane)
 //   botdocs -> /api/docs    (public docs page)
@@ -43,6 +54,13 @@ describe('netlify.toml redirects', () => {
     if (isScheduled(file)) {
       it(`"${name}" is scheduled, so it has no redirect`, () => {
         expect(blockFor(name), `scheduled function ${name} must not be reachable over HTTP`).toBeNull();
+      });
+      continue;
+    }
+    if (isBackground(name)) {
+      it(`"${name}" is a background function: no public redirect, and it verifies a signed trigger`, () => {
+        expect(blockFor(name), `background function ${name} must not be reachable through /api`).toBeNull();
+        expect(verifiesTrigger(file), `${file} must call verifyTrigger() before doing any work`).toBe(true);
       });
       continue;
     }
