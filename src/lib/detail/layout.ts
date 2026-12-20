@@ -21,7 +21,7 @@
 //   5. leader texts stacked in a left column, a right column or a row above
 //      everything else (whichever crosses the least equipment), so labels
 //      never overlap;
-//   6. title, summary, notes, photo frame and VERIFY marks added.
+//   6. title, summary, notes, photo frame, numbered review tags and their legend added.
 //
 // Pure TypeScript and deterministic: no Date, no randomness; the date and the
 // photo file name come in through LayoutOptions.
@@ -175,8 +175,20 @@ export interface DetailDrawing {
    * fixed text heights (subject long side = NTS_LONG_SIDE) instead.
    */
   scale: { pxPerInch: number; source: ScaleSource; basis: string; nts: boolean };
+  /** The numbered review tags on the REVIEW layer, in number order (also listed in the title block legend). */
+  review: ReviewMark[];
   /** Things the layout could not do cleanly (plain words). */
   warnings: string[];
+}
+
+/** One numbered review tag: what to check and why. */
+export interface ReviewMark {
+  n: number;
+  what: string;
+  reason: 'low confidence' | 'estimated';
+  itemId?: string;
+  /** Centre of the tag circle. */
+  at: Vec;
 }
 
 export interface LayoutOptions {
@@ -218,6 +230,9 @@ export const LAYOUT_STYLE = {
   titleHeight: 3.67,
   bodyHeight: 2.42,
   reviewHeight: 1.5,
+  /** Numbered review tag: circle radius and number height. */
+  reviewTagRadius: 1.2,
+  reviewTagHeight: 1.4,
   /**
    * Collision margin for text. Layout measures Arial; a viewer that falls
    * back to a wider font (DejaVu Sans in the ezdxf/PNG check, ~12% wider)
@@ -702,11 +717,14 @@ export function layoutDetail(input: DetailSpec, opts: LayoutOptions = {}): Detai
     }
   });
 
-  // 5. review marks. Each VERIFY text tries a list of positions and takes the
-  // first that overlaps no other text (leader labels, dimension text, other
-  // VERIFY marks) and crosses no dimension or leader line; geometry lines are
-  // avoided too when possible.
+  // 5. review marks: a small numbered tag (circle + number, REVIEW layer)
+  // BESIDE each low-confidence item and each estimated dimension, never a box
+  // around it. What each number means goes in one compact legend in the title
+  // block (and DetailDrawing.review). Each tag tries a list of positions and
+  // takes the first that overlaps no other text and crosses no dimension or
+  // leader line; geometry lines are avoided too when possible.
   const review: DrawEntity[] = [];
+  const reviewMarks: ReviewMark[] = [];
   const takenText: Box[] = [...leaders.map((l) => l.textBox), ...dims.map((d) => d.textBox)];
   const hardSegs: [Vec, Vec][] = [
     ...dims.flatMap((d) => [...d.dimLines, ...d.extLines]),
@@ -716,27 +734,38 @@ export function layoutDetail(input: DetailSpec, opts: LayoutOptions = {}): Detai
     ]),
   ];
   const softSegs: [Vec, Vec][] = [...segments];
-  const verify = (cands: [Vec, Attach][], lines: string[]): DrawText => {
-    const texts = cands.map(([at, attach]) => makeText('SOW-DETAIL-REVIEW', 'verify', [clean(at[0]), clean(at[1])], attach, S.reviewHeight, lines, 'Arial'));
-    const free = (t: DrawText, segs: [Vec, Vec][]) =>
-      !takenText.some((b) => textsOverlap(t.box, b)) && !segs.some(([p, q]) => segmentHitsBox(p, q, grow(t.box, 0.3)));
-    const pickT = texts.find((t) => free(t, [...hardSegs, ...softSegs])) ?? texts.find((t) => free(t, hardSegs));
-    if (!pickT) warnings.push(`A "${lines[0]}" mark could not be placed clear of other text; check it.`);
-    const t = pickT ?? texts[0];
-    takenText.push(t.box);
-    return t;
+  const R = S.reviewTagRadius;
+  const tag = (cands: Vec[], mark: Omit<ReviewMark, 'n' | 'at'>): void => {
+    const n = reviewMarks.length + 1;
+    const boxAt = (c: Vec): Box => ({ x0: c[0] - R, y0: c[1] - R, x1: c[0] + R, y1: c[1] + R });
+    const free = (c: Vec, segs: [Vec, Vec][]) => {
+      const b = boxAt(c);
+      return !takenText.some((t) => textsOverlap(b, t)) && !segs.some(([p, q]) => segmentHitsBox(p, q, grow(b, 0.2)));
+    };
+    const pick = cands.find((c) => free(c, [...hardSegs, ...softSegs])) ?? cands.find((c) => free(c, hardSegs));
+    if (!pick) warnings.push(`Review tag ${n} could not be placed clear of other text; check it.`);
+    const c: Vec = pick ? [clean(pick[0]), clean(pick[1])] : [clean(cands[0][0]), clean(cands[0][1])];
+    takenText.push(boxAt(c));
+    review.push({ kind: 'circle', layer: 'SOW-DETAIL-REVIEW', center: c, r: R });
+    review.push(makeText('SOW-DETAIL-REVIEW', 'verify', c, 'MC', S.reviewTagHeight, [String(n)], 'Arial'));
+    reviewMarks.push({ n, ...mark, at: c });
   };
-  const around = (g: Box, d: number): [Vec, Attach][] => {
-    const out: [Vec, Attach][] = [];
-    for (let k = 0; k < 4; k++) {
-      const up = k * (S.reviewHeight * 2);
+  /** Tag centres just outside a box: corners first, then side middles, then further out. */
+  const beside = (g: Box): Vec[] => {
+    const out: Vec[] = [];
+    for (const k of [0, 1, 2, 3]) {
+      const d = R + 0.4 + k * (2 * R + 0.4);
+      const cx = (g.x0 + g.x1) / 2;
+      const cy = (g.y0 + g.y1) / 2;
       out.push(
-        [[g.x0, g.y1 + d + up], 'BL'],
-        [[g.x1, g.y1 + d + up], 'BR'],
-        [[g.x0, g.y0 - d - up], 'TL'],
-        [[g.x1, g.y0 - d - up], 'TR'],
-        [[g.x1 + d, g.y1 - up], 'TL'],
-        [[g.x0 - d, g.y1 - up], 'TR'],
+        [g.x1 + d, g.y1 + d],
+        [g.x0 - d, g.y1 + d],
+        [g.x1 + d, g.y0 - d],
+        [g.x0 - d, g.y0 - d],
+        [g.x1 + d, cy],
+        [g.x0 - d, cy],
+        [cx, g.y1 + d],
+        [cx, g.y0 - d],
       );
     }
     return out;
@@ -745,46 +774,33 @@ export function layoutDetail(input: DetailSpec, opts: LayoutOptions = {}): Detai
     if (item.confidence >= LOW_CONFIDENCE) continue;
     const e = geom.find((g) => (g.kind === 'polyline' || g.kind === 'circle') && g.itemId === item.id);
     if (!e) continue;
-    const what = [`VERIFY ${item.label || item.type.replace(/_/g, ' ')}`];
+    const what = item.label || item.type.replace(/_/g, ' ');
     if (e.kind === 'polyline' && !e.closed) {
-      // A run: ring the middle of its longest segment (a box would double the line).
+      // A run: beside the middle of its longest segment, off to either side.
       let best: [Vec, Vec] = [e.points[0], e.points[1]];
       for (let k = 0; k + 1 < e.points.length; k++) {
-        const s: [Vec, Vec] = [e.points[k], e.points[k + 1]];
-        if (Math.hypot(s[1][0] - s[0][0], s[1][1] - s[0][1]) > Math.hypot(best[1][0] - best[0][0], best[1][1] - best[0][1])) best = s;
+        const sg: [Vec, Vec] = [e.points[k], e.points[k + 1]];
+        if (Math.hypot(sg[1][0] - sg[0][0], sg[1][1] - sg[0][1]) > Math.hypot(best[1][0] - best[0][0], best[1][1] - best[0][1])) best = sg;
       }
-      const c: Vec = [clean((best[0][0] + best[1][0]) / 2), clean((best[0][1] + best[1][1]) / 2)];
-      review.push({ kind: 'circle', layer: 'SOW-DETAIL-REVIEW', center: c, r: 2.5 });
-      const ring: Box = { x0: c[0] - 2.5, y0: c[1] - 2.5, x1: c[0] + 2.5, y1: c[1] + 2.5 };
-      review.push(verify([[[c[0] + 3, c[1] + 2], 'BL'], ...around(ring, 0.5)], what));
-      continue;
-    }
-    const b = entityBox(e);
-    const g = grow(b, 1);
-    review.push({ kind: 'polyline', layer: 'SOW-DETAIL-REVIEW', points: boxPoints(g), closed: true });
-    review.push(verify(around(g, 0.3), what));
-  }
-  dims.forEach((d, k) => {
-    if (d.source !== 'estimated') return;
-    const g = grow(d.textBox, 0.4);
-    review.push({ kind: 'polyline', layer: 'SOW-DETAIL-REVIEW', points: boxPoints(g), closed: true });
-    // Beyond the dimension text on the free side of the dimension line
-    // (away from the object), then the other side, then slid along.
-    const side = dimArgs[k].side > 0 ? 1 : -1;
-    const off = 0.8;
-    const cx = (g.x0 + g.x1) / 2;
-    const cy = (g.y0 + g.y1) / 2;
-    const cands: [Vec, Attach][] = [];
-    const slides = [0, ...Array.from({ length: 10 }, (_, i) => (i + 1) * 3).flatMap((v) => [v, -v])];
-    for (const s2 of [side, -side]) {
-      for (const lift of [0, 3]) {
-        for (const slide of slides) {
-          if (d.orientation === 'horizontal') cands.push(s2 > 0 ? [[cx + slide, g.y1 + off + lift], 'BC'] : [[cx + slide, g.y0 - off - lift], 'TC']);
-          else cands.push(s2 > 0 ? [[g.x1 + off + lift, cy + slide], 'ML'] : [[g.x0 - off - lift, cy + slide], 'MR']);
+      const len = Math.hypot(best[1][0] - best[0][0], best[1][1] - best[0][1]) || 1;
+      const nx = -(best[1][1] - best[0][1]) / len;
+      const ny = (best[1][0] - best[0][0]) / len;
+      const cands: Vec[] = [];
+      for (const t of [0.5, 0.35, 0.65, 0.2, 0.8]) {
+        const m: Vec = [best[0][0] + t * (best[1][0] - best[0][0]), best[0][1] + t * (best[1][1] - best[0][1])];
+        for (const k of [1, 2, 3]) {
+          const d = k * (R + 0.6);
+          cands.push([m[0] + nx * d, m[1] + ny * d], [m[0] - nx * d, m[1] - ny * d]);
         }
       }
+      tag(cands, { what, reason: 'low confidence', itemId: item.id });
+      continue;
     }
-    review.push(verify(cands, ['VERIFY (estimated)']));
+    tag(beside(entityBox(e)), { what, reason: 'low confidence', itemId: item.id });
+  }
+  dims.forEach((d) => {
+    if (d.source !== 'estimated') return;
+    tag(beside(d.textBox), { what: `dimension ${d.label}`, reason: 'estimated' });
   });
 
   // 6. title block below everything that plots, and below the photo frame.
@@ -830,11 +846,11 @@ export function layoutDetail(input: DetailSpec, opts: LayoutOptions = {}): Detai
     'Calibri',
     1.5,
   );
-  const reviewLines: string[] = [];
-  if (spec.questions.length) {
-    reviewLines.push(...body('OPEN QUESTIONS (not plotted):'), ...spec.questions.flatMap((q, i) => body(`${i + 1}. ${q}`)));
-  }
-  put('SOW-DETAIL-REVIEW', 'questions', reviewLines, S.bodyHeight, 'Calibri', 0);
+  // One compact review legend (not plotted). The open questions themselves
+  // live in the app; the drawing only says how many there are.
+  const legend: string[] = reviewMarks.map((m) => `${m.n} ${m.what} (${m.reason})`);
+  if (spec.questions.length) legend.push(`${spec.questions.length} open question${spec.questions.length === 1 ? '' : 's'}: see the app`);
+  if (legend.length) put('SOW-DETAIL-REVIEW', 'questions', body(`REVIEW (not plotted): ${legend.join('; ')}.`), S.reviewHeight * 1.2, 'Calibri', 0);
 
   const photo: DrawEntity[] = [{ kind: 'polyline', layer: 'SOW-DETAIL-PHOTO', points: boxPoints(photoFrame), closed: true }];
 
@@ -849,6 +865,7 @@ export function layoutDetail(input: DetailSpec, opts: LayoutOptions = {}): Detai
     bounds: { x0: clean(bounds.x0), y0: clean(bounds.y0), x1: clean(bounds.x1), y1: clean(bounds.y1) },
     photoFrame,
     scale: { ...spec.scale, pxPerInch: clean(ppi), nts },
+    review: reviewMarks,
     warnings,
   };
 }

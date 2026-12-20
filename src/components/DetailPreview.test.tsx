@@ -45,11 +45,12 @@ describe('DetailPreview', () => {
     expect(container.querySelector('g[data-kind="dim"] text')!.textContent).toMatch(/"$/);
   });
 
-  it('dashes hidden-layer geometry and draws VERIFY marks in the review colour', () => {
+  it('dashes hidden-layer geometry and draws the review tags and legend in the review colour', () => {
     const { container } = render(<DetailPreview spec={FIXTURE_BOS_WALL} />);
     expect(container.querySelector('[stroke-dasharray]')).toBeTruthy();
-    const verify = Array.from(container.querySelectorAll('text')).filter((t) => (t.textContent ?? '').includes('VERIFY'));
+    const verify = Array.from(container.querySelectorAll('text')).filter((t) => (t.textContent ?? '').includes('REVIEW (not plotted)'));
     expect(verify.length).toBeGreaterThan(0);
+    expect(container.querySelectorAll('circle[stroke="#d00000"]').length).toBeGreaterThan(0);
     expect(verify[0].getAttribute('fill')).toBe('#d00000');
   });
 

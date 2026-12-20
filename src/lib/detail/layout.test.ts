@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CATALOGUE, catalogueSize, UNSIZED_TYPES } from './catalogue';
 import { FIXTURE_BOS_WALL, FIXTURE_EXTERNAL_RUN } from './fixtures';
-import { boxesOverlap, dimLabel, LAYOUT_STYLE, layoutDetail, NTS_LONG_SIDE, sectionsValue, segmentHitsBox, stackColumn, textsOverlap, type Box, type Vec as Vec2, type DetailDrawing, type DrawDim, type DrawLeader, type DrawPolyline } from './layout';
+import { boxesOverlap, dimLabel, LAYOUT_STYLE, layoutDetail, NTS_LONG_SIDE, sectionsValue, segmentHitsBox, stackColumn, textsOverlap, type Box, type Vec as Vec2, type DetailDrawing, type DrawDim, type DrawLeader, type DrawPolyline, type DrawText } from './layout';
 import { LAYER_PREFIX } from './layers';
 import type { DetailItem, DetailSpec } from './spec';
 
@@ -161,9 +161,9 @@ describe('layoutDetail — dimensions', () => {
 
   it('marks estimated dimensions for review', () => {
     const d = layoutDetail(FIXTURE_BOS_WALL);
-    const verify = d.entities.filter((e) => e.kind === 'text' && e.role === 'verify' && e.lines[0].includes('estimated'));
-    expect(verify).toHaveLength(FIXTURE_BOS_WALL.dims.filter((x) => x.source === 'estimated').length);
-    for (const v of verify) expect(v.layer).toBe('SOW-DETAIL-REVIEW');
+    const est = d.review.filter((m) => m.reason === 'estimated');
+    expect(est).toHaveLength(FIXTURE_BOS_WALL.dims.filter((x) => x.source === 'estimated').length);
+    for (const m of est) expect(m.what).toMatch(/^dimension \d+"$/);
   });
 });
 
@@ -230,8 +230,37 @@ describe('layoutDetail — review, title, layers, determinism', () => {
   it('marks low-confidence items on the review layer', () => {
     const d = layoutDetail(FIXTURE_BOS_WALL);
     const low = FIXTURE_BOS_WALL.items.filter((i) => i.confidence < 0.6);
-    const marks = d.entities.filter((e) => e.kind === 'text' && e.role === 'verify' && !e.lines[0].includes('estimated'));
-    expect(marks).toHaveLength(low.length);
+    expect(d.review.filter((m) => m.reason === 'low confidence').map((m) => m.itemId)).toEqual(low.map((i) => i.id));
+  });
+
+  it('review marks are small numbered tags beside the item, never a box around it, with one compact legend', () => {
+    for (const spec of [FIXTURE_BOS_WALL, FIXTURE_EXTERNAL_RUN]) {
+      const d = layoutDetail(spec);
+      const onReview = d.entities.filter((e) => e.layer === 'SOW-DETAIL-REVIEW');
+      // Only tag circles, their numbers and the legend: no outline boxes.
+      expect(onReview.filter((e) => e.kind === 'polyline')).toHaveLength(0);
+      const circles = onReview.filter((e) => e.kind === 'circle');
+      const nums = onReview.filter((e): e is DrawText => e.kind === 'text' && e.role === 'verify');
+      expect(circles).toHaveLength(d.review.length);
+      expect(nums.map((t) => t.lines[0])).toEqual(d.review.map((m) => String(m.n)));
+      for (const c of circles) if (c.kind === 'circle') expect(c.r).toBe(LAYOUT_STYLE.reviewTagRadius);
+      // The tag sits outside its item's outline.
+      for (const m of d.review) {
+        if (!m.itemId) continue;
+        const e = d.entities.find((x) => (x.kind === 'polyline' || x.kind === 'circle') && x.itemId === m.itemId)!;
+        if (e.kind === 'polyline' && e.closed) {
+          const b = boxOf(e);
+          expect(m.at[0] < b.x0 || m.at[0] > b.x1 || m.at[1] < b.y0 || m.at[1] > b.y1).toBe(true);
+        }
+      }
+      const legend = onReview.filter((e): e is DrawText => e.kind === 'text' && e.role === 'questions');
+      expect(legend).toHaveLength(1);
+      const all = legend[0].lines.join(' ');
+      expect(all).toContain('REVIEW (not plotted): 1 ');
+      expect(all).not.toContain('VERIFY');
+      if (spec.questions.length) expect(all).toContain(`${spec.questions.length} open question`);
+      for (const q of spec.questions) expect(all).not.toContain(q);
+    }
   });
 
   it('draws hidden items on the HIDDEN layer and everything on SOW-DETAIL- layers', () => {
@@ -336,11 +365,14 @@ describe('layoutDetail — no text on text (leader labels, dimension text, VERIF
     });
   }
 
-  it('the estimated-dimension VERIFY mark sits beyond its dimension text, clear of the line', () => {
+  it('each estimated dimension gets a review tag beside its text, clear of the line', () => {
     for (const spec of [FIXTURE_BOS_WALL, FIXTURE_EXTERNAL_RUN]) {
       const d = layoutDetail(spec);
-      const marks = d.entities.filter((e) => e.kind === 'text' && e.role === 'verify' && e.lines[0] === 'VERIFY (estimated)');
+      const marks = d.review.filter((m) => m.reason === 'estimated');
       expect(marks).toHaveLength(dims(d).filter((x) => x.source === 'estimated').length);
+      const segs = dims(d).flatMap((x) => [...x.dimLines, ...x.extLines]);
+      const R = LAYOUT_STYLE.reviewTagRadius;
+      for (const m of marks) expect(segs.some(([a, b]) => segmentHitsBox(a, b, { x0: m.at[0] - R, y0: m.at[1] - R, x1: m.at[0] + R, y1: m.at[1] + R }))).toBe(false);
     }
   });
 
