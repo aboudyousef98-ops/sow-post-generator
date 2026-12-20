@@ -68,6 +68,7 @@ import { BATCH_MAX_BYTES, BATCH_MAX_OPS, getClientId, OP_QUEUE_KEY, OpQueue } fr
 import { isoToUs, todayIso } from './lib/dates';
 import { permission as popPermission, showPop } from './lib/desktopNotify';
 import { dutyNotice } from './lib/rotation';
+import { adoptBotAddress } from './lib/botAddress';
 import { designStamp } from './lib/designStamp';
 import { mergeExtraWork } from './lib/extraWork';
 import type { ExtraWorkEntry, ExtraWorkState } from './extrawork/types';
@@ -2291,6 +2292,29 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
     });
   }, []);
 
+  // Bot-written card address → the open linked draft's Site address
+  // (2026-12-20). The rule is lib/botAddress.adoptBotAddress: fill when empty,
+  // follow a later bot correction while the field still holds the bot's own
+  // value, never replace a typed address unless the bot explicitly asked
+  // (`addressOverwriteAt`, taken once). Applied HERE, to the copy on screen,
+  // because Compose never takes in remote record changes — a server-side
+  // write to the record would be invisible and then overwritten. Re-runs when
+  // another draft opens or the row's address/stamp changes (a poll brings the
+  // bot's write), never on a keystroke, so clearing the field by hand does
+  // not refill it while typing.
+  const linkedRow = current.projectId
+    ? boardState.projects.find((p) => p.id === current.projectId && !p.deletedAt)
+    : undefined;
+  const linkedAddress = linkedRow?.address;
+  const linkedOverwriteAt = linkedRow?.addressOverwriteAt;
+  useEffect(() => {
+    const open = currentRef.current;
+    if (!open.projectId || open.status !== 'draft' || open.deletedAt) return;
+    const row = boardRef.current.projects.find((p) => p.id === open.projectId && !p.deletedAt);
+    if (!row || !adoptBotAddress(open, row)) return;
+    updateCurrent((r) => adoptBotAddress(r, row) ?? r);
+  }, [current.id, current.projectId, linkedAddress, linkedOverwriteAt, updateCurrent]);
+
   const newPost = useCallback(() => {
     // Force-save before clearing: the 500 ms autosave may not have fired yet,
     // so "New post" must never be able to discard typed work.
@@ -2484,11 +2508,14 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
       clearLiveDraft();
       const author = session?.displayName ?? settings.lastAuthor ?? settings.authors[0] ?? '';
       const blank = blankRecord(author, settings);
-      const rec: PostRecord = {
+      const prefilled: PostRecord = {
         ...blank,
         projectId: project.id,
         sf: { ...blank.sf, customerName: titleCaseName(project.name) },
       };
+      // The bot-written card address (2026-12-20, lib/botAddress) is part of
+      // the prefill, so the new draft opens with its Site address filled.
+      const rec = adoptBotAddress(prefilled, project) ?? prefilled;
       setComposeBase(rec, null);
       setCurrent(rec);
       // stamp: false — a prefilled record is not design work; stamping here
