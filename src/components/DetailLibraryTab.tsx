@@ -9,13 +9,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DETAIL_CATEGORIES, type DetailCategory } from '../lib/detail/spec';
 import { canGenerateWith, filterEntries, useDetailList, useOpenDetailId } from '../lib/useDetailLibrary';
-import { AccessNote, ConfigBanner, DetailView, EntryRow, ListSkeleton, useRestoreFocus } from './DetailParts';
+import { AccessNote, ConfigBanner, DescriptionField, DetailView, EntryRow, ListSkeleton, useRestoreFocus } from './DetailParts';
 
 export default function DetailLibraryTab() {
   const [openId, setOpenId] = useOpenDetailId();
   const lib = useDetailList({ pausePolling: !!openId });
   useRestoreFocus(openId);
   const [known, setKnown] = useState('');
+  const [desc, setDesc] = useState('');
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<DetailCategory | ''>('');
   const [dragging, setDragging] = useState(false);
@@ -33,13 +34,14 @@ export default function DetailLibraryTab() {
         return;
       }
       setLocalError(null);
-      const entry = await lib.upload(file, known);
+      const entry = await lib.upload(file, known, desc);
       if (entry) {
         setKnown('');
+        setDesc('');
         setOpenId(entry.id);
       }
     },
-    [lib, known, setOpenId],
+    [lib, known, desc, setOpenId],
   );
 
   // Paste an image (screenshot, copied photo) while the library list is showing.
@@ -129,6 +131,7 @@ export default function DetailLibraryTab() {
           <span>Known dimension (optional)</span>
           <input id="dlib-known" type="text" placeholder="gutter box = 48 in" value={known} onChange={(e) => setKnown(e.target.value)} />
         </label>
+        <DescriptionField id="dlib-desc" value={desc} onChange={setDesc} />
         <p className="dlib-hint">Take the photo straight on, with the whole detail in the frame. A known dimension makes the scale reliable.</p>
         {(localError || lib.uploadError) && (
           <p className="dlib-note dlib-note-warn" role="alert">

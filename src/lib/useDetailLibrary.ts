@@ -220,7 +220,7 @@ export interface DetailList {
   reload: () => Promise<void>;
   reloadConfig: () => Promise<void>;
   /** Downscale + upload. Resolves with the new entry, or null when it failed (see uploadError). */
-  upload: (file: File | Blob, knownDimension: string) => Promise<DetailEntry | null>;
+  upload: (file: File | Blob, knownDimension: string, description?: string) => Promise<DetailEntry | null>;
   /** Replace one row (after a save / poll in the detail view). */
   patchEntry: (e: DetailEntry) => void;
   dropEntry: (id: string) => void;
@@ -288,13 +288,14 @@ export function useDetailList(opts: { pausePolling?: boolean } = {}): DetailList
   usePolling((access === 'ok' && anyGenerating && !opts.pausePolling) || access === 'signin', loadList, access === 'signin' ? SIGNIN_RECHECK_MS : POLL_MS);
 
   const upload = useCallback(
-    async (file: File | Blob, knownDimension: string): Promise<DetailEntry | null> => {
+    async (file: File | Blob, knownDimension: string, description = ''): Promise<DetailEntry | null> => {
       setUploading(true);
       setUploadError(null);
       try {
         const { photoDataUrl, thumbDataUrl } = await prepareDetailPhoto(file);
         const kd = knownDimension.trim();
-        const entry = await createDetail({ photoDataUrl, thumbDataUrl, ...(kd ? { knownDimension: kd } : {}) });
+        const desc = description.trim();
+        const entry = await createDetail({ photoDataUrl, thumbDataUrl, ...(kd ? { knownDimension: kd } : {}), ...(desc ? { description: desc } : {}) });
         if (!alive.current) return entry;
         setEntries((prev) => [entry, ...(prev ?? []).filter((e) => e.id !== entry.id)]);
         void loadConfig();
@@ -349,6 +350,7 @@ export interface Draft {
   /** One text per spec leader, same order. */
   labels: string[];
   knownDimension: string;
+  description: string;
 }
 
 function draftFrom(entry: DetailEntry, spec: DetailSpec | null): Draft {
@@ -359,6 +361,7 @@ function draftFrom(entry: DetailEntry, spec: DetailSpec | null): Draft {
     referenceProject: entry.referenceProject,
     labels: (spec?.leaders ?? []).map((l) => l.text),
     knownDimension: entry.knownDimension ?? '',
+    description: entry.description ?? '',
   };
 }
 
@@ -372,6 +375,7 @@ function rebase(old: Draft, mine: Draft, fresh: Draft): Draft {
     referenceProject: pick('referenceProject'),
     labels: fresh.labels.map((l, i) => (mine.labels.length === fresh.labels.length && mine.labels[i] !== old.labels[i] ? mine.labels[i] : l)),
     knownDimension: mine.knownDimension,
+    description: mine.description,
   };
 }
 
@@ -612,7 +616,7 @@ export function useDetailEditor(
         const { entry: e, draft: d } = cur.current;
         if (!e || !d) return false;
         try {
-          const next = await regenerateDetail(e.id, d.knownDimension.trim());
+          const next = await regenerateDetail(e.id, d.knownDimension.trim(), d.description.trim());
           if (!alive.current) return true;
           drafts.delete(draftKey(e.id));
           apply(next, null, true); // the server's copy: approval is already cleared in it

@@ -118,6 +118,8 @@ export interface DetailEntry {
   error?: string;
   /** What the admin typed, e.g. "gutter box = 48 in". */
   knownDimension?: string;
+  /** What the admin said the detail is (max 500 chars). */
+  description?: string;
   /** True when the spec came from mock mode (no AI call was made). */
   mock?: boolean;
   /** Display name of the admin who created it. */

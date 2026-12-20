@@ -143,6 +143,7 @@ describe('upload', () => {
     render(<DetailLibraryTab />);
     await act(async () => {});
     fireEvent.change(screen.getByLabelText(/Known dimension/), { target: { value: ' gutter box = 48 in ' } });
+    fireEvent.change(screen.getByLabelText('What is this detail?'), { target: { value: ' Panel lugs\nand neutral bar ' } });
     const file = new File(['x'], 'p.jpg', { type: 'image/jpeg' });
     await act(async () => {
       fireEvent.change(screen.getByLabelText('Choose a photo'), { target: { files: [file] } });
@@ -151,6 +152,7 @@ describe('upload', () => {
       photoDataUrl: 'data:image/jpeg;base64,AAAA',
       thumbDataUrl: 'data:image/jpeg;base64,BBBB',
       knownDimension: 'gutter box = 48 in',
+      description: 'Panel lugs\nand neutral bar',
     });
     expect(screen.getByTestId('detail-generating')).toBeTruthy();
     expect(screen.getByRole('status').textContent).toContain('Generating the drawing');
@@ -285,9 +287,10 @@ describe('detail view', () => {
     render(<DetailLibraryTab />);
     await openFirst();
     fireEvent.change(screen.getByLabelText('Known dimension'), { target: { value: 'gutter box = 48 in' } });
+    fireEvent.change(screen.getByLabelText('What is this detail?'), { target: { value: ' Panel lugs ' } });
     fireEvent.click(screen.getByRole('button', { name: 'Regenerate' }));
     await screen.findByTestId('detail-generating');
-    expect(m.regenerateDetail).toHaveBeenCalledWith(E_BOS.id, 'gutter box = 48 in');
+    expect(m.regenerateDetail).toHaveBeenCalledWith(E_BOS.id, 'gutter box = 48 in', 'Panel lugs');
   });
 
   it('Delete asks first (no browser confirm), then removes and returns to the list', async () => {
@@ -357,7 +360,7 @@ describe('detail view', () => {
     expect(screen.getByText('The model could not read the photo.')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await screen.findByTestId('detail-generating');
-    expect(m.regenerateDetail).toHaveBeenCalledWith(failed.id, '');
+    expect(m.regenerateDetail).toHaveBeenCalledWith(failed.id, '', '');
   });
 
   it('a 403 while loading one entry shows the admins-only message', async () => {
@@ -778,7 +781,7 @@ describe('regenerate and the failed state', () => {
     fireEvent.change(screen.getByLabelText('Known dimension'), { target: { value: 'door = 80 in' } });
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await screen.findByTestId('detail-generating');
-    expect(m.regenerateDetail).toHaveBeenCalledWith(failed.id, 'door = 80 in');
+    expect(m.regenerateDetail).toHaveBeenCalledWith(failed.id, 'door = 80 in', '');
   });
 });
 

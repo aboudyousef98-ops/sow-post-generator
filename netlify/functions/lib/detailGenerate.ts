@@ -244,6 +244,7 @@ export async function generateDetail(d: GenerateDeps): Promise<GenerateOutcome> 
         model,
         image: { bytes: photo, type, width: size.width, height: size.height },
         knownDimension: entry.knownDimension ?? '',
+        description: entry.description ?? '',
       });
       // Counts only: never the prompt, the photo, the answer or the key.
       log({ at: now().toISOString(), endpoint: 'details-generate', id, mode: 'live', model: res.model, ...res.usage, ms: Date.now() - started });

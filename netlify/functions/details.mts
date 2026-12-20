@@ -7,7 +7,7 @@
 //
 //   GET    …/details                 list: non-deleted entries, newest first -> { entries }
 //   GET    …/details/config          { ai: 'live'|'mock'|'off', dailyCap, usedToday }  (never the key)
-//   POST   …/details                 create. Body { photoDataUrl, thumbDataUrl?, knownDimension?, title? }
+//   POST   …/details                 create. Body { photoDataUrl, thumbDataUrl?, knownDimension?, description?, title? }
 //                                    -> 201 { entry } with status 'generating', generation started.
 //                                    503 { error: 'AI not configured' } (nothing stored) when mode is off;
 //                                    429 over the daily cap (nothing stored); 400 bad photo; 413 body > 6 MB.
@@ -19,7 +19,7 @@
 //                                    loaded; a stale one is 409 { code: 'rev-conflict', entry } so two admins
 //                                    never overwrite each other. `spec` is validated (validateSpec) -> 400.
 //                                    409 { code: 'busy' } while generating.
-//   POST   …/details/<id>/regenerate Body { knownDimension? } (omitted = keep; '' = clear)
+//   POST   …/details/<id>/regenerate Body { knownDimension?, description? } (omitted = keep; '' = clear)
 //                                    -> 200 { entry } generating again, approved reset to false (a new
 //                                    drawing is unreviewed). Takes a daily-cap slot FIRST, so losing the
 //                                    cap race leaves the entry exactly as it was.
@@ -39,7 +39,7 @@ import { DETAIL_CATEGORIES, SPEC_LIMITS, SpecError, validateSpec } from '../../s
 import type { DetailEntry, DetailSpec } from '../../src/lib/detail/spec';
 import { MAX_PHOTO_BYTES, MAX_PHOTO_EDGE, MAX_THUMB_BYTES, MAX_THUMB_EDGE, parseImageDataUrl, sniffImageType } from './lib/detailImage';
 import { fitsModelImage } from '../../src/lib/detail/imageSize';
-import { NOT_CONFIGURED, aiMode, cleanKnownDimension } from './lib/detailAi';
+import { NOT_CONFIGURED, aiMode, cleanDescription, cleanKnownDimension } from './lib/detailAi';
 import { startRun, triggerGeneration } from './lib/detailGenerate';
 import {
   type BlobStoreLike,
@@ -72,6 +72,7 @@ const CreateSchema = z
     photoDataUrl: z.string().max(6 * 1024 * 1024),
     thumbDataUrl: z.string().max(6 * 1024 * 1024).optional(),
     knownDimension: z.string().max(2000).optional(),
+    description: z.string().max(5000).optional(),
     title: z.string().max(SPEC_LIMITS.title * 2).optional(),
   })
   .strict();
@@ -88,7 +89,7 @@ const UpdateSchema = z
   })
   .strict();
 
-const RegenSchema = z.object({ knownDimension: z.string().max(2000).optional() }).strict();
+const RegenSchema = z.object({ knownDimension: z.string().max(2000).optional(), description: z.string().max(5000).optional() }).strict();
 
 type UpdateOutcome = { kind: 'gone' } | { kind: 'busy' | 'conflict' | 'ok'; entry: DetailEntry };
 
@@ -239,6 +240,7 @@ export default async (req: Request): Promise<Response> => {
       updatedAt: stamp,
       rev: 1,
       ...(cleanKnownDimension(parsed.data.knownDimension) ? { knownDimension: cleanKnownDimension(parsed.data.knownDimension) } : {}),
+      ...(cleanDescription(parsed.data.description) ? { description: cleanDescription(parsed.data.description) } : {}),
     };
     const saved = await updateIndex(store, (list) => ({ list: [...list, entry], result: true }));
     if (!saved) {
@@ -275,18 +277,20 @@ export default async (req: Request): Promise<Response> => {
     if (!slot.ok) return capResponse(cap, slot.used);
 
     const known = parsed.data.knownDimension === undefined ? undefined : cleanKnownDimension(parsed.data.knownDimension);
+    const desc = parsed.data.description === undefined ? undefined : cleanDescription(parsed.data.description);
     const moved = await updateIndex(store, (list) => {
       const i = list.findIndex((e) => e.id === entryId && !e.deletedAt);
       if (i < 0) return { list: null, result: 'gone' as const };
       const cur = effectiveEntry(list[i], Date.now());
       if (cur.status === 'generating') return { list: null, result: 'busy' as const };
-      const { error: _e, mock: _m, knownDimension: oldKnown, ...keep } = list[i];
+      const { error: _e, mock: _m, knownDimension: oldKnown, description: oldDesc, ...keep } = list[i];
       void _e;
       void _m;
       const kd = known === undefined ? oldKnown : known;
+      const dd = desc === undefined ? oldDesc : desc;
       const next = list.slice();
       // A new drawing is unreviewed: approval does not carry over.
-      next[i] = { ...keep, ...(kd ? { knownDimension: kd } : {}), status: 'generating', approved: false, rev: list[i].rev + 1, updatedAt: now().toISOString() };
+      next[i] = { ...keep, ...(kd ? { knownDimension: kd } : {}), ...(dd ? { description: dd } : {}), status: 'generating', approved: false, rev: list[i].rev + 1, updatedAt: now().toISOString() };
       return { list: next, result: 'ok' as const };
     });
     if (!moved || moved.result !== 'ok') await releaseGeneration(store, now());

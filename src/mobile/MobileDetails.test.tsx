@@ -125,9 +125,12 @@ describe('MobileDetails', () => {
     render(<MobileDetails />);
     await screen.findByText('Exterior conduit run');
     fireEvent.change(screen.getByLabelText(/Known dimension/), { target: { value: 'door = 36 in' } });
+    const box = screen.getByLabelText('What is this detail?') as HTMLTextAreaElement;
+    expect(box.maxLength).toBe(500);
+    fireEvent.change(box, { target: { value: 'Main panel lugs' } });
     fireEvent.change(screen.getByLabelText('Take photo input'), { target: { files: [new File(['x'], 'c.jpg', { type: 'image/jpeg' })] } });
     await screen.findByTestId('detail-generating');
-    expect(m.createDetail).toHaveBeenCalledWith(expect.objectContaining({ knownDimension: 'door = 36 in', photoDataUrl: 'data:image/jpeg;base64,AAAA' }));
+    expect(m.createDetail).toHaveBeenCalledWith(expect.objectContaining({ knownDimension: 'door = 36 in', description: 'Main panel lugs', photoDataUrl: 'data:image/jpeg;base64,AAAA' }));
     expect(screen.getByRole('status').textContent).toContain('Generating the drawing');
   });
 
@@ -158,7 +161,7 @@ describe('MobileDetails', () => {
     fireEvent.change(screen.getByLabelText('Known dimension'), { target: { value: 'x = 1 in' } });
     fireEvent.click(screen.getByRole('button', { name: 'Regenerate' }));
     await screen.findByTestId('detail-generating');
-    expect(m.regenerateDetail).toHaveBeenCalledWith(E_BOS.id, 'x = 1 in');
+    expect(m.regenerateDetail).toHaveBeenCalledWith(E_BOS.id, 'x = 1 in', '');
   });
 
   it('delete asks first, then removes', async () => {

@@ -417,6 +417,19 @@ describe('regenerate, delete, stale', () => {
     expect(store.data.has(`details/${e.id}/photo`)).toBe(true);
   });
 
+  it('description is stored cleaned and clamped to 500, kept on regenerate, replaced or cleared by an explicit value', async () => {
+    const { json } = await createOne({ description: `  Panel lugs\u0000\r\n${'x'.repeat(700)}` });
+    expect(json.entry.description.length).toBeLessThanOrEqual(500);
+    expect(json.entry.description).toMatch(/^Panel lugs \nxxx/);
+    // eslint-disable-next-line no-control-regex
+    expect(json.entry.description).not.toMatch(/[\u0000\r]/);
+    const id = json.entry.id;
+    expect((await (await call('POST', `/${id}/regenerate`)).json()).entry.description).toMatch(/^Panel lugs/);
+    expect((await (await call('POST', `/${id}/regenerate`, { description: 'Neutral bar' })).json()).entry.description).toBe('Neutral bar');
+    expect((await (await call('POST', `/${id}/regenerate`, { description: '' })).json()).entry.description).toBeUndefined();
+    expect((await call('POST', `/${id}/regenerate`, { description: 5 })).status).toBe(400);
+  });
+
   it('a generating entry stuck for more than 12 minutes reads as failed, and can be regenerated', async () => {
     const e = (await createOne()).json.entry as DetailEntry;
     const old = new Date(Date.now() - 13 * 60 * 1000).toISOString();

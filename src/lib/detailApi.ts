@@ -29,6 +29,8 @@ export interface DetailCreate {
   thumbDataUrl?: string;
   /** e.g. "gutter box = 48 in" (max 200 chars kept). Passed to the AI as data. */
   knownDimension?: string;
+  /** What the detail is (max 500 chars kept, multi-line). Passed to the AI as data. */
+  description?: string;
   title?: string;
 }
 
@@ -86,9 +88,9 @@ export function updateDetail(id: string, patch: DetailPatch): Promise<{ entry: D
   return call(`/${encodeURIComponent(id)}`, jsonInit('PUT', patch));
 }
 
-/** `knownDimension` omitted keeps the old one; '' clears it. */
-export async function regenerateDetail(id: string, knownDimension?: string): Promise<DetailEntry> {
-  const body = knownDimension === undefined ? {} : { knownDimension };
+/** `knownDimension` / `description` omitted keep the old one; '' clears it. */
+export async function regenerateDetail(id: string, knownDimension?: string, description?: string): Promise<DetailEntry> {
+  const body = { ...(knownDimension === undefined ? {} : { knownDimension }), ...(description === undefined ? {} : { description }) };
   return (await call<{ entry: DetailEntry }>(`/${encodeURIComponent(id)}/regenerate`, jsonInit('POST', body))).entry;
 }
 

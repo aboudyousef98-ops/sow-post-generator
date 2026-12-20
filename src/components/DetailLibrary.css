@@ -358,6 +358,12 @@
   font-size: 16px;
   font-weight: 400;
 }
+.dlib .dlib-field textarea {
+  min-block-size: 72px;
+  padding-block: 8px;
+  font-family: inherit;
+  resize: block;
+}
 .dlib .dlib-labels {
   display: flex;
   flex-direction: column;
@@ -514,6 +520,9 @@
 .m-app .dlib .dlib-field textarea,
 .m-app .dlib .dlib-labels input {
   min-block-size: 44px;
+}
+.m-app .dlib .dlib-field textarea {
+  min-block-size: 88px;
 }
 .m-app .dlib .dlib-enlarge {
   min-block-size: 44px;

@@ -58,6 +58,8 @@ describe('detailApi', () => {
     expect(JSON.parse(lastInit()?.body as string)).toEqual({});
     await regenerateDetail('d_1', '');
     expect(JSON.parse(lastInit()?.body as string)).toEqual({ knownDimension: '' });
+    await regenerateDetail('d_1', 'a', 'Panel lugs');
+    expect(JSON.parse(lastInit()?.body as string)).toEqual({ knownDimension: 'a', description: 'Panel lugs' });
     f.mockResolvedValue(res({ ok: true }));
     await removeDetail('d_1');
     expect(lastInit()?.method).toBe('DELETE');

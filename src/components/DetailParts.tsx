@@ -137,6 +137,25 @@ export function EntryRow({ entry, onOpen }: { entry: DetailEntry; onOpen: (id: s
 // ---- skeletons (same geometry as what is coming) ---------------------------------------
 
 /** The photo + preview pair, then the field rows. Used while loading and while generating. */
+export const DESCRIPTION_MAX = 500;
+
+/** "What is this detail?" box shared by the upload forms (web + phone) and the entry editor. */
+export function DescriptionField({ id, value, onChange }: { id: string; value: string; onChange: (v: string) => void }) {
+  return (
+    <label className="dlib-field dlib-field-desc" htmlFor={id}>
+      <span>What is this detail?</span>
+      <textarea
+        id={id}
+        rows={3}
+        maxLength={DESCRIPTION_MAX}
+        placeholder="e.g. Close-up of the main panel lugs and neutral bar"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      />
+    </label>
+  );
+}
+
 export function PairSkeleton({ message }: { message: string }) {
   return (
     <SkeletonStatus message={message}>
@@ -435,6 +454,8 @@ export function DetailView({ id, onBack, onEntry, onRemoved, onRegenerated, canG
     </label>
   );
 
+  const descField = <DescriptionField id={`dlib-${id}-desc`} value={draft.description} onChange={(v) => ed.setField('description', v)} />;
+
   if (entry.status === 'failed') {
     return (
       <div className="dlib-detail" data-testid="detail-failed">
@@ -452,6 +473,7 @@ export function DetailView({ id, onBack, onEntry, onRemoved, onRegenerated, canG
         </div>
         <div className="dlib-regen">
           {knownField}
+          {descField}
           <button type="button" className="dlib-btn dlib-btn-primary" disabled={ed.busy || !canGenerate} onClick={() => void doRegenerate()}>
             Try again
           </button>
@@ -579,6 +601,7 @@ export function DetailView({ id, onBack, onEntry, onRemoved, onRegenerated, canG
 
       <div className="dlib-regen">
         {knownField}
+        {descField}
         {regenerateBlock}
         <p className="dlib-hint">Regenerating redraws the whole detail from the photo, removes the approval, drops unsaved edits, and counts toward today’s limit.</p>
       </div>
