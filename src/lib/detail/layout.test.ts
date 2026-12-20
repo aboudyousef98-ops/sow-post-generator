@@ -485,3 +485,36 @@ describe('layoutDetail — title block width follows the drawing', () => {
     expect(widest(big)).toBeLessThanOrEqual(LAYOUT_STYLE.titleMaxWidth + 1);
   });
 });
+
+describe('layoutDetail — short, straight leaders', () => {
+  const cable = (id: string, x: number): DetailItem => ({ id, kind: 'conduit', type: 'conduit', shape: { kind: 'cable', points: [[x, 50], [x + 40, 500], [x, 900]], width: 60, smooth: true, fill: 'solid' }, label: '', confidence: 0.9, hidden: false });
+  const crowded = base([cable('c1', 300), cable('c2', 500), cable('c3', 700), rect('lug', 'other', 560, 700, 60, 60), rect('lug2', 'other', 360, 760, 60, 60)], {
+    leaders: [
+      { text: 'Lug A', at: [590, 730] },
+      { text: 'Lug B', at: [390, 790] },
+      { text: 'Cable 2', at: [540, 500] },
+    ],
+  });
+
+  it('top-row labels only take near-vertical drops (fixtures and a cable-heavy close-up)', () => {
+    for (const spec of [FIXTURE_BOS_WALL, FIXTURE_EXTERNAL_RUN, crowded]) {
+      for (const l of leaders(layoutDetail(spec))) {
+        if (l.slot !== 'top') continue;
+        expect(Math.abs(l.elbow[0] - l.arrow[0]), l.lines.join(' ')).toBeLessThanOrEqual(Math.abs(l.elbow[1] - l.arrow[1]) * LAYOUT_STYLE.leaderTopSlope + 1e-6);
+      }
+    }
+  });
+
+  it('an estimated dimension’s review tag sits right next to its own text', () => {
+    for (const spec of [FIXTURE_BOS_WALL, FIXTURE_EXTERNAL_RUN]) {
+      const d = layoutDetail(spec);
+      const est = dims(d).filter((x) => x.source === 'estimated');
+      const tags = d.review.filter((m) => m.reason === 'estimated');
+      est.forEach((x, i) => {
+        const t = x.textBox;
+        const gap = Math.max(t.x0 - tags[i].at[0], tags[i].at[0] - t.x1, t.y0 - tags[i].at[1], tags[i].at[1] - t.y1);
+        expect(gap, x.label).toBeLessThanOrEqual(LAYOUT_STYLE.reviewTagRadius + 1.3);
+      });
+    }
+  });
+});

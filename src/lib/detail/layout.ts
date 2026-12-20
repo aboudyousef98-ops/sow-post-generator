@@ -272,6 +272,17 @@ export const LAYOUT_STYLE = {
    * crowded drawing can still overlap and gets a warning.
    */
   leaderCap: 40,
+  /** Leader cost per inch of sloped line. */
+  leaderLengthCost: 0.5,
+  /** A top-row label is fine only while the line falls within this run/rise (≈ 17° off vertical). */
+  leaderTopSlope: 0.3,
+  /** Cost of a slanted top-row leader (plus 10 per inch of sideways run). */
+  leaderTopSlantCost: 800,
+  /** Top-row targets deeper than this below the top of the drawing cost leaderTopDepthCost per inch. */
+  leaderTopReach: 20,
+  leaderTopDepthCost: 0,
+  /** Cost per filled-shape / cable edge a leader line crosses. */
+  leaderFillCrossCost: 250,
   /** Linetype scale for the HIDDEN layer (pattern is 0.375 long). */
   hiddenLtScale: 8,
   /** Item `weight` → entity lineweight (1/100 mm). */
@@ -849,6 +860,7 @@ export function layoutDetail(input: DetailSpec, opts: LayoutOptions = {}): Detai
     placedDimBoxes.push(dimBox(chosen));
   });
 
+  const cableIds = new Set(spec.items.filter((i) => i.shape.kind === 'cable').map((i) => i.id));
   // 4. leaders: left column, right column or a row above the drawing.
   const inner = emptyBox();
   addBox(inner, geomBox);
@@ -862,6 +874,11 @@ export function layoutDetail(input: DetailSpec, opts: LayoutOptions = {}): Detai
     runs,
     dimSegs,
     dims.map((d) => d.textBox),
+    // Filled shapes and cable outlines: a leader across one is hard to read.
+    [
+      ...fills.flatMap((f) => ringSegs(f.boundary)),
+      ...geom.flatMap((g) => (g.kind === 'polyline' && g.closed && cableIds.has(g.itemId ?? '') && !fills.some((f) => f.itemId === g.itemId) ? ringSegs(g.points) : [])),
+    ],
   );
   if (leaders.length > S.leaderCap) {
     warnings.push(`${leaders.length} labels is more than ${S.leaderCap}; some may crowd each other. Check the labels.`);
@@ -973,7 +990,18 @@ export function layoutDetail(input: DetailSpec, opts: LayoutOptions = {}): Detai
   }
   dims.forEach((d) => {
     if (d.source !== 'estimated') return;
-    tag(beside(d.textBox), { what: `dimension ${d.label}`, reason: 'estimated' });
+    // Next to its own text first (across the dimension line from the middle
+    // of the text), so the tag is never read as belonging to another dimension.
+    const t = d.textBox;
+    const cx = (t.x0 + t.x1) / 2;
+    const cy = (t.y0 + t.y1) / 2;
+    // Clear of the text's collision margin (textInk on both boxes).
+    const g = R + 1.2;
+    const near: Vec[] =
+      d.orientation === 'vertical'
+        ? [[t.x0 - g, cy], [t.x1 + g, cy], [cx, t.y1 + g], [cx, t.y0 - g]]
+        : [[t.x1 + g, cy], [t.x0 - g, cy], [cx, t.y1 + g], [cx, t.y0 - g]];
+    tag([...near, ...beside(t)], { what: `dimension ${d.label}`, reason: 'estimated' });
   });
 
   // 6. title block below everything that plots, and below the photo frame.
@@ -1280,7 +1308,21 @@ function distToSegment(p: Vec, a: Vec, b: Vec): number {
   return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
 }
 
-function placeLeaders(input: LeaderIn[], inner: Box, boxes: Box[], runs: Vec[][], dimSegs: [Vec, Vec][] = [], dimTexts: Box[] = []): DrawLeader[] {
+function ringSegs(pts: Vec[]): [Vec, Vec][] {
+  return pts.map((p, i): [Vec, Vec] => [p, pts[(i + 1) % pts.length]]);
+}
+
+function placeLeaders(
+  input: LeaderIn[],
+  inner: Box,
+  boxes: Box[],
+  runs: Vec[][],
+  dimSegs: [Vec, Vec][] = [],
+  dimTexts: Box[] = [],
+  /** Edges of filled shapes and cables: crossing one costs (each edge crossed counts). */
+  fillSegs: [Vec, Vec][] = [],
+): DrawLeader[] {
+  const fillBoxes = fillSegs.map(([a, b]) => polyBox([a, b]));
   const h = S.leaderTextHeight;
   const elbowX = { left: clean(Math.floor(inner.x0) - S.leaderColumnGap), right: clean(Math.ceil(inner.x1) + S.leaderColumnGap) };
   const rowY = clean(Math.ceil(inner.y1) + S.leaderColumnGap);
@@ -1361,7 +1403,26 @@ function placeLeaders(input: LeaderIn[], inner: Box, boxes: Box[], runs: Vec[][]
     let c = 0;
     ls.forEach((l, i) => {
       c += crossings(l.arrow, l.elbow) * 1000;
-      c += Math.hypot(l.elbow[0] - l.arrow[0], l.elbow[1] - l.arrow[1]) * 0.01;
+      const dx = Math.abs(l.elbow[0] - l.arrow[0]);
+      const dy = Math.abs(l.elbow[1] - l.arrow[1]);
+      // Short leaders read best (was 0.01: long diagonals were almost free).
+      c += Math.hypot(dx, dy) * S.leaderLengthCost;
+      // Top row: only for a near-vertical drop. A long slanted line from the
+      // top row down into the drawing is the worst-looking leader there is.
+      if (l.slot === 'top' && dx > dy * S.leaderTopSlope) c += S.leaderTopSlantCost + dx * 10;
+      // ... and only for targets near the top: a deep drop runs over the whole drawing.
+      if (l.slot === 'top') c += Math.max(0, inner.y1 - l.arrow[1] - S.leaderTopReach) * S.leaderTopDepthCost;
+      // Side columns: a steep sloped line costs a little too (prefer flat).
+      if (l.slot !== 'top' && dy > dx * 0.5) c += dy * 2;
+      // Crossing filled shapes / cables.
+      if (fillSegs.length) {
+        const lb = polyBox([l.arrow, l.elbow]);
+        let n = 0;
+        fillSegs.forEach(([p, q], k) => {
+          if (boxesOverlap(grow(lb, 0.01), grow(fillBoxes[k], 0.01)) && segmentsCross(l.arrow, l.elbow, p, q)) n++;
+        });
+        c += n * S.leaderFillCrossCost;
+      }
       // Moving an arrow along its run is allowed, but costs a little.
       c += Math.hypot(l.arrow[0] - labels[i].arrow[0], l.arrow[1] - labels[i].arrow[1]) * 0.05;
       for (let j = i + 1; j < ls.length; j++) {
