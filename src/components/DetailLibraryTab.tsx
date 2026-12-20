@@ -5,10 +5,13 @@
 // the phone screen); pieces are in DetailParts. The search box carries
 // type="search" so the layout latch never holds a layout switch for it; the
 // edit fields are NOT marked autosaved, so typed text still holds the latch.
+// Under the config banner sits the admin-only Anthropic API key section
+// (DetailAiKey, shared with the phone); its password box holds the latch too.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DETAIL_CATEGORIES, type DetailCategory } from '../lib/detail/spec';
 import { canGenerateWith, filterEntries, useDetailList, useOpenDetailId } from '../lib/useDetailLibrary';
+import AiKeySection from './DetailAiKey';
 import { AccessNote, ConfigBanner, DescriptionField, DetailView, EntryRow, ListSkeleton, useRestoreFocus } from './DetailParts';
 
 export default function DetailLibraryTab() {
@@ -94,6 +97,7 @@ export default function DetailLibraryTab() {
     <div className="dlib" tabIndex={-1}>
       <h1 className="dlib-h1">Detail Library</h1>
       <ConfigBanner config={lib.config} error={lib.configError} onRetry={() => void lib.reloadConfig()} />
+      <AiKeySection className="card" idPrefix="dlib" onChanged={() => void lib.reloadConfig()} />
 
       <section
         className={`card dlib-capture ${dragging ? 'dlib-dragging' : ''}`}

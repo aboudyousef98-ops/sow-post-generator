@@ -71,12 +71,12 @@ export function ConfigBanner({ config, error, onRetry }: { config: DetailConfig 
     <div className="dlib-config">
       {config.ai === 'mock' && (
         <p className="dlib-note dlib-note-warn" data-testid="detail-mock-banner">
-          Mock mode: no AI key is set, so every photo returns the same sample drawing.
+          Mock mode: every photo returns the same sample drawing.
         </p>
       )}
       {config.ai === 'off' && (
         <p className="dlib-note dlib-note-warn" data-testid="detail-off-banner">
-          AI not configured. Uploads are disabled.
+          AI not configured. Uploads are disabled. An admin can add the Anthropic API key below.
         </p>
       )}
       <p className="dlib-usage">
@@ -200,7 +200,7 @@ export function useRestoreFocus(openId: string | null): void {
 }
 
 /** An inline "are you sure": Cancel gets focus when it opens, the trigger gets it back when it is cancelled. */
-function useConfirm() {
+export function useConfirm() {
   const [armed, setArmed] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);

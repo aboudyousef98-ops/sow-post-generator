@@ -3,8 +3,11 @@
 // /api/<VITE_API_PATH_TOKEN>/details…, the HttpOnly session cookie goes along
 // by default (same origin), a 401 fires UNAUTHORIZED_EVENT. The server refuses
 // every route (reads included) for non-admins, so callers only ever see 401/403
-// if the role changed under them. NO UI here, and no AI key anywhere near the
-// browser: generation happens on the server.
+// if the role changed under them. NO UI here. Generation happens on the server;
+// the Anthropic key passes through the browser exactly once, when an admin
+// pastes it (saveAiKey): it goes straight to the server and is never read
+// back (the status only carries the last 4 characters). Never store it, log
+// it or put it in a URL.
 
 import type { DetailCategory, DetailEntry, DetailSpec } from './detail/spec';
 import { UNAUTHORIZED_EVENT, type ApiError } from './api';
@@ -20,6 +23,22 @@ export interface DetailConfig {
   ai: 'live' | 'mock' | 'off';
   dailyCap: number;
   usedToday: number;
+  /** Which key generation would use (a saved key wins over the server environment key). */
+  keySource?: 'saved' | 'env' | 'none';
+}
+
+/** What the server says about the Anthropic key. It NEVER contains the key. */
+export interface DetailAiKeyStatus {
+  saved: boolean;
+  last4?: string;
+  source: 'saved' | 'env' | 'none';
+  ai: 'live' | 'mock' | 'off';
+  updatedAt?: string;
+  updatedBy?: string;
+  /** A saved key exists but the server can no longer decrypt it: paste it again. */
+  unreadable?: true;
+  /** The server could not read the saved-key record just now (transient): `saved` is unknown, not "none". */
+  readFailed?: true;
 }
 
 export interface DetailCreate {
@@ -101,6 +120,24 @@ export async function removeDetail(id: string): Promise<void> {
 
 export function getDetailConfig(): Promise<DetailConfig> {
   return call('/config');
+}
+
+export function getAiKeyStatus(): Promise<DetailAiKeyStatus> {
+  return call('/ai-key');
+}
+
+/** The one place the key travels (request body, never the URL). 400 = wrong shape, 503 = the server cannot store it. */
+export function saveAiKey(apiKey: string): Promise<DetailAiKeyStatus> {
+  return call('/ai-key', jsonInit('PUT', { apiKey }));
+}
+
+export function removeAiKey(): Promise<DetailAiKeyStatus> {
+  return call('/ai-key', { method: 'DELETE' });
+}
+
+/** Always HTTP 200 for a completed test: `ok:false` carries the reason. */
+export function testAiKey(): Promise<{ ok: boolean; error?: string }> {
+  return call('/ai-key/test', { method: 'POST' });
 }
 
 /** For <img src>. Same-origin, so the session cookie authorises it; the server sends it no-store. */

@@ -38,6 +38,7 @@ beforeEach(() => {
   resetDetailMemory();
   Object.values(m).forEach((f) => typeof f === 'function' && 'mockReset' in f && (f as ReturnType<typeof vi.fn>).mockReset());
   buildDetailDxf.mockClear();
+  m.getAiKeyStatus.mockResolvedValue({ saved: false, source: 'none', ai: 'live' });
 });
 afterEach(() => {
   cleanup();
@@ -52,7 +53,7 @@ describe('list', () => {
     m.listDetails.mockReturnValue(new Promise((r) => (release = r)));
     m.getDetailConfig.mockResolvedValue(LIVE);
     render(<DetailLibraryTab />);
-    expect(screen.getByRole('status').textContent).toBe('Loading the detail library…');
+    expect(screen.getByText('Loading the detail library…').getAttribute('role')).toBe('status');
     expect(document.querySelectorAll('.skel-bone').length).toBeGreaterThan(0);
     await act(async () => release([E_BOS, E_EXT]));
     expect(screen.queryByRole('status')).toBeNull();
@@ -115,14 +116,14 @@ describe('banners', () => {
     setup([], { ai: 'mock', dailyCap: 30, usedToday: 4 });
     render(<DetailLibraryTab />);
     const b = await screen.findByTestId('detail-mock-banner');
-    expect(b.textContent).toBe('Mock mode: no AI key is set, so every photo returns the same sample drawing.');
+    expect(b.textContent).toBe('Mock mode: every photo returns the same sample drawing.');
     expect(screen.getByText('4 of 30 generations used today, 26 left.')).toBeTruthy();
   });
 
   it('off: "AI not configured" and uploads disabled', async () => {
     setup([], { ai: 'off', dailyCap: 30, usedToday: 0 });
     render(<DetailLibraryTab />);
-    expect((await screen.findByTestId('detail-off-banner')).textContent).toContain('AI not configured');
+    expect((await screen.findByTestId('detail-off-banner')).textContent).toBe('AI not configured. Uploads are disabled. An admin can add the Anthropic API key below.');
     expect((screen.getByRole('button', { name: 'Choose a photo' }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

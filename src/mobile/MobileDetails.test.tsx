@@ -51,6 +51,7 @@ beforeEach(() => {
   Object.values(m).forEach((f) => typeof f === 'function' && 'mockReset' in f && (f as ReturnType<typeof vi.fn>).mockReset());
   buildDetailDxf.mockClear();
   m.listDetails.mockResolvedValue([E_BOS, E_EXT]);
+  m.getAiKeyStatus.mockResolvedValue({ saved: false, source: 'none', ai: 'live' });
   m.getDetailConfig.mockResolvedValue({ ai: 'live', dailyCap: 30, usedToday: 2 });
   m.getDetail.mockImplementation(async (id: string) => ({ entry: [E_BOS, E_EXT].find((e) => e.id === id) ?? E_BOS, spec: SPEC }));
 });
@@ -95,7 +96,7 @@ describe('MobileDetails', () => {
     let release!: (v: (typeof E_BOS)[]) => void;
     m.listDetails.mockReturnValue(new Promise((r) => (release = r)));
     render(<MobileDetails />);
-    expect(screen.getByRole('status').textContent).toBe('Loading the detail library…');
+    expect(screen.getByText('Loading the detail library…').getAttribute('role')).toBe('status');
     await act(async () => release([E_BOS, E_EXT]));
     expect(screen.queryByRole('status')).toBeNull();
     const search = screen.getByLabelText('Search the library') as HTMLInputElement;

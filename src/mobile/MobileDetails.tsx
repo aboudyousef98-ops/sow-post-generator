@@ -4,8 +4,11 @@
 // photo picker. Phones cannot open a DXF, so the preview is the main view; the
 // DXF download is still there for sharing it on. The search box is
 // type="search" so the layout latch never holds a layout switch for it.
+// Under the config banner sits the same admin-only Anthropic API key section
+// as the web (components/DetailAiKey); its password box holds the latch.
 
 import { useMemo, useRef, useState } from 'react';
+import AiKeySection from '../components/DetailAiKey';
 import { AccessNote, ConfigBanner, DescriptionField, DetailView, EntryRow, ListSkeleton, useRestoreFocus } from '../components/DetailParts';
 import { DETAIL_CATEGORIES, type DetailCategory } from '../lib/detail/spec';
 import { canGenerateWith, filterEntries, useDetailList, useOpenDetailId } from '../lib/useDetailLibrary';
@@ -73,6 +76,7 @@ export default function MobileDetails() {
   return (
     <div className="dlib" tabIndex={-1}>
       <ConfigBanner config={lib.config} error={lib.configError} onRetry={() => void lib.reloadConfig()} />
+      <AiKeySection className="m-card m-pad" idPrefix="mdlib" onChanged={() => void lib.reloadConfig()} />
 
       <section className="m-card m-pad dlib-capture" aria-label="Add a photo">
         <div className="dlib-capture-btns">

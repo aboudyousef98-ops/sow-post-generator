@@ -533,3 +533,48 @@
 html[data-phone-short] .m-app .dlib .dlib-pair {
   grid-template-columns: 1fr 1fr;
 }
+
+/* ---- Anthropic API key section (web section.card, phone section.m-card.m-pad) ---- */
+.dlib .dlib-aikey {
+  margin-block-end: 12px;
+}
+.dlib .dlib-aikey-h {
+  margin: 0;
+  margin-block-end: 8px;
+  font-size: 15px;
+  color: var(--dyn-ink);
+}
+.dlib .dlib-aikey-status {
+  margin: 0;
+  margin-block-end: 4px;
+  font-weight: 600;
+  color: var(--dyn-ink);
+  overflow-wrap: anywhere;
+}
+.dlib .dlib-aikey-by {
+  margin-block-start: 0;
+}
+.dlib .dlib-aikey-skel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-block-end: 10px;
+}
+.dlib .dlib-aikey-form {
+  margin-block: 8px;
+}
+.dlib .dlib-aikey-btns {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-block: 8px;
+}
+.m-app .dlib .dlib-aikey-btns {
+  flex-direction: column;
+  align-items: stretch;
+}
+.m-app .dlib .dlib-aikey-btns > .dlib-btn {
+  inline-size: 100%;
+  box-sizing: border-box;
+}

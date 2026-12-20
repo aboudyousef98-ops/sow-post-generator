@@ -44,6 +44,13 @@ export const detailApiMock = () => ({
   regenerateDetail: vi.fn(),
   removeDetail: vi.fn(),
   getDetailConfig: vi.fn(),
+  getAiKeyStatus: vi.fn(),
+  saveAiKey: vi.fn(),
+  removeAiKey: vi.fn(),
+  testAiKey: vi.fn(),
   detailPhotoUrl: (id: string) => `/photo/${id}`,
   detailThumbUrl: (id: string) => `/thumb/${id}`,
 });
+
+/** A clearly fake key, assembled at runtime so no key-like literal sits in the repo. */
+export const FAKE_KEY = ['sk', 'ant', 'api03', 'FAKE-not-a-real-key-0000000000000000wxyz'].join('-');
