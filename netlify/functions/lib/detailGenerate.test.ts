@@ -435,6 +435,13 @@ describe('prompt content', () => {
       'never invent a dimension',
       'questions',
       'DATA',
+      'You are a drafter',
+      '20 to 60 items',
+      'bare rectangle is a failure',
+      'SHAPES',
+      'never describe the photo file',
+      'N.T.S.',
+      '{"description": "..."}',
     ])
       expect(SYSTEM_PROMPT).toContain(s);
   });
