@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CATALOGUE, catalogueSize, UNSIZED_TYPES } from './catalogue';
 import { FIXTURE_BOS_WALL, FIXTURE_EXTERNAL_RUN } from './fixtures';
-import { boxesOverlap, dimLabel, LAYOUT_STYLE, layoutDetail, sectionsValue, segmentHitsBox, stackColumn, textsOverlap, type Box, type Vec as Vec2, type DetailDrawing, type DrawDim, type DrawLeader, type DrawPolyline } from './layout';
+import { boxesOverlap, dimLabel, LAYOUT_STYLE, layoutDetail, NTS_LONG_SIDE, sectionsValue, segmentHitsBox, stackColumn, textsOverlap, type Box, type Vec as Vec2, type DetailDrawing, type DrawDim, type DrawLeader, type DrawPolyline } from './layout';
 import { LAYER_PREFIX } from './layers';
 import type { DetailItem, DetailSpec } from './spec';
 
@@ -390,5 +390,54 @@ describe('layoutDetail — no text on text (leader labels, dimension text, VERIF
   it('more leaders than the cap: a warning says labels may crowd', () => {
     const d = layoutDetail(randomSpec(LAYOUT_STYLE.leaderCap + 5, 99));
     expect(d.warnings.join(' ')).toMatch(/more than 40/);
+  });
+});
+
+describe('layoutDetail — N.T.S. when the scale is only assumed', () => {
+  const assumed = (items: DetailItem[], extra: Partial<DetailSpec> = {}) =>
+    base(items, { scale: { pxPerInch: 60, source: 'assumed', basis: 'guess' }, ...extra });
+
+  it('sizes the subject to NTS_LONG_SIDE, ignoring the guessed pxPerInch', () => {
+    const d = layoutDetail(assumed([rect('a', 'other', 100, 100, 400, 200), rect('b', 'other', 100, 500, 100, 100)]));
+    // Subject: x 100..500, y 100..600 → long side 500 px → 180".
+    expect(d.scale.nts).toBe(true);
+    expect(d.scale.pxPerInch).toBeCloseTo(500 / NTS_LONG_SIDE, 6);
+    const a = boxOf(poly(d, 'a'));
+    expect(a.x1 - a.x0).toBeCloseTo(144, 0);
+  });
+
+  it('falls back to the image when there are no items', () => {
+    const d = layoutDetail(assumed([]));
+    expect(d.scale.pxPerInch).toBeCloseTo(1000 / NTS_LONG_SIDE, 6);
+  });
+
+  it('prints SCALE: N.T.S., drops the loud SCALE ASSUMED line, and leaves dimensions out with a warning', () => {
+    const d = layoutDetail(
+      assumed([rect('g', 'gutter_box', 100, 100, 600, 150)], {
+        dims: [{ from: [100, 250], to: [700, 250], orientation: 'horizontal', source: 'estimated' }],
+      }),
+    );
+    const text = d.entities.flatMap((e) => (e.kind === 'text' ? e.lines : [])).join('\n');
+    expect(text).toContain('SCALE: N.T.S.');
+    expect(text).not.toContain('SCALE ASSUMED');
+    expect(text).not.toContain('1:1 model space');
+    expect(dims(d)).toHaveLength(0);
+    expect(d.warnings.join(' ')).toMatch(/not to scale.*1 dimension left out/);
+  });
+
+  it('does not snap equipment to catalogue sizes', () => {
+    // A gutter box would be snapped to its catalogue size at a real scale.
+    const d = layoutDetail(assumed([rect('g', 'gutter_box', 0, 0, 900, 300)]));
+    const g = boxOf(poly(d, 'g'));
+    expect(g.x1 - g.x0).toBeCloseTo(180, 0);
+    expect(g.y1 - g.y0).toBeCloseTo(60, 0);
+  });
+
+  it('keeps the real scale and behaviour for user and catalogue sources', () => {
+    for (const source of ['user', 'catalogue'] as const) {
+      const d = layoutDetail(base([rect('m', 'meter', 100, 100, 140, 220)], { scale: { pxPerInch: 10, source, basis: '' } }));
+      expect(d.scale).toMatchObject({ pxPerInch: 10, nts: false });
+      expect(d.entities.flatMap((e) => (e.kind === 'text' ? e.lines : [])).join('\n')).toContain('1:1 model space');
+    }
   });
 });

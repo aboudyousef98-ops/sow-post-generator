@@ -6,7 +6,10 @@
 // layer. A renderer only has to draw what it is given — no layout decisions.
 //
 // What happens to the spec:
-//   1. pixels → inches: x / pxPerInch, (imageHeight − y) / pxPerInch (y flipped);
+//   1. pixels → inches: x / pxPerInch, (imageHeight − y) / pxPerInch (y flipped).
+//      With an ASSUMED scale the drawing is N.T.S.: pxPerInch is replaced so the
+//      subject's long side is NTS_LONG_SIDE, with no catalogue sizes and no
+//      dimensions (their values would be fake);
 //   2. rectangles squared up and snapped to a 0.5" grid; near-horizontal /
 //      near-vertical conduit segments made exact; points snapped to 0.5";
 //   3. recognised equipment snapped to catalogue sizes (catalogue.ts), keeping
@@ -166,7 +169,12 @@ export interface DetailDrawing {
   bounds: Box;
   /** The photo's extents at drawing scale ((0,0) = its bottom-left corner). */
   photoFrame: Box;
-  scale: { pxPerInch: number; source: ScaleSource; basis: string };
+  /**
+   * pxPerInch is the EFFECTIVE scale used for drawing. `nts` = not to scale:
+   * the spec's scale was only assumed, so the drawing was sized to fit the
+   * fixed text heights (subject long side = NTS_LONG_SIDE) instead.
+   */
+  scale: { pxPerInch: number; source: ScaleSource; basis: string; nts: boolean };
   /** Things the layout could not do cleanly (plain words). */
   warnings: string[];
 }
@@ -229,6 +237,42 @@ export const LAYOUT_STYLE = {
 } as const;
 
 const S = LAYOUT_STYLE;
+
+/**
+ * Not-to-scale sizing: with an ASSUMED scale the model's pxPerInch is a guess
+ * (a close-up at 60 px/in came out 20" tall under 2" labels). The subject is
+ * drawn with its long side this many inches instead, so the fixed text
+ * heights read right (the BOS sample that looks right is ~200 wide), and the
+ * drawing is marked N.T.S.
+ */
+export const NTS_LONG_SIDE = 180;
+
+/** Pixel extents of the items (the subject); the whole image when there are none. */
+export function subjectPxBox(spec: DetailSpec): Box {
+  const b = emptyBox();
+  for (const it of spec.items) {
+    const s = it.shape;
+    if (s.kind === 'rect') {
+      addPt(b, [s.x, s.y]);
+      addPt(b, [s.x + s.w, s.y + s.h]);
+    } else if (s.kind === 'circle') {
+      addPt(b, [s.cx - s.r, s.cy - s.r]);
+      addPt(b, [s.cx + s.r, s.cy + s.r]);
+    } else {
+      for (const p of s.points) addPt(b, p);
+    }
+  }
+  if (!Number.isFinite(b.x0) || Math.max(b.x1 - b.x0, b.y1 - b.y0) < 1) return { x0: 0, y0: 0, x1: spec.image.width, y1: spec.image.height };
+  return b;
+}
+
+/** The px-per-inch a drawing is laid out at: the spec's, or the N.T.S. fit when assumed. */
+export function effectiveScale(spec: DetailSpec): { pxPerInch: number; nts: boolean } {
+  if (spec.scale.source !== 'assumed') return { pxPerInch: spec.scale.pxPerInch, nts: false };
+  const b = subjectPxBox(spec);
+  const long = Math.max(b.x1 - b.x0, b.y1 - b.y0);
+  return { pxPerInch: long / NTS_LONG_SIDE, nts: true };
+}
 
 // ---- small geometry helpers ----------------------------------------------------
 
@@ -406,7 +450,7 @@ export function defaultPhotoFileName(title: string): string {
  */
 export function layoutDetail(input: DetailSpec, opts: LayoutOptions = {}): DetailDrawing {
   const spec = validateSpec(input);
-  const ppi = spec.scale.pxPerInch;
+  const { pxPerInch: ppi, nts } = effectiveScale(spec);
   const H = spec.image.height;
   const toIn = (p: readonly [number, number]): Vec => [p[0] / ppi, (H - p[1]) / ppi];
   const tol = Math.max(1, 12 / ppi);
@@ -423,7 +467,8 @@ export function layoutDetail(input: DetailSpec, opts: LayoutOptions = {}): Detai
     let neu: Box = { x0: snap(old.x0), x1: snap(old.x1), y0: snap(old.y0), y1: snap(old.y1) };
     if (neu.x1 - neu.x0 < S.snap) neu.x1 = neu.x0 + S.snap;
     if (neu.y1 - neu.y0 < S.snap) neu.y1 = neu.y0 + S.snap;
-    const cat = item.kind === 'equipment' || item.kind === 'fitting' ? catalogueSize(item) : null;
+    // N.T.S.: inches are not real, so catalogue sizes would distort the drawing.
+    const cat = !nts && (item.kind === 'equipment' || item.kind === 'fitting' ) ? catalogueSize(item) : null;
     if (cat) {
       let { w, h } = cat;
       const photoWide = old.x1 - old.x0 >= old.y1 - old.y0;
@@ -573,7 +618,11 @@ export function layoutDetail(input: DetailSpec, opts: LayoutOptions = {}): Detai
     const u2 = Math.max(p1[0], p2[0]);
     return leaderTargets.filter((t) => t[0] > u1 && t[0] < u2 && t[1] < L).length;
   };
-  spec.dims.forEach((d, i) => {
+  // N.T.S.: every measured value would be fake, so no dimensions are printed.
+  if (nts && spec.dims.length) {
+    warnings.push(`Drawing is not to scale (no known size): ${spec.dims.length} dimension${spec.dims.length === 1 ? '' : 's'} left out. Give a known dimension to get real sizes.`);
+  }
+  (nts ? [] : spec.dims).forEach((d, i) => {
     const p1 = remap(toIn(d.from), true).p;
     const p2 = remap(toIn(d.to), true).p;
     const horizontal = d.orientation === 'horizontal';
@@ -763,7 +812,9 @@ export function layoutDetail(input: DetailSpec, opts: LayoutOptions = {}): Detai
   put('SOW-DETAIL-TITLE', 'title', wrapText(spec.title, S.titleHeight, width, 'Arial'), S.titleHeight, 'Arial', 1.5);
   const meta = [
     `CATEGORY: ${spec.category}${spec.referenceProject ? `     REFERENCE PROJECT: ${spec.referenceProject}` : ''}`,
-    `SCALE: 1:1 model space, inches. Basis (${spec.scale.source}): ${spec.scale.basis || 'not stated'}`,
+    nts
+      ? `SCALE: N.T.S. (no known size; drawn to fit, not to scale). Basis: ${spec.scale.basis || 'not stated'}`
+      : `SCALE: 1:1 model space, inches. Basis (${spec.scale.source}): ${spec.scale.basis || 'not stated'}`,
     `SOURCE: SOW Bot draft from photo ${photoName}${opts.date ? `     DATE: ${plainLine(opts.date)}` : ''}`,
   ].flatMap(body);
   put('SOW-DETAIL-TITLE', 'meta', meta, S.bodyHeight, 'Calibri', 1.5);
@@ -780,7 +831,6 @@ export function layoutDetail(input: DetailSpec, opts: LayoutOptions = {}): Detai
     1.5,
   );
   const reviewLines: string[] = [];
-  if (spec.scale.source === 'assumed') reviewLines.push(...body('SCALE ASSUMED: VERIFY EVERY SIZE.'));
   if (spec.questions.length) {
     reviewLines.push(...body('OPEN QUESTIONS (not plotted):'), ...spec.questions.flatMap((q, i) => body(`${i + 1}. ${q}`)));
   }
@@ -798,7 +848,7 @@ export function layoutDetail(input: DetailSpec, opts: LayoutOptions = {}): Detai
     entities,
     bounds: { x0: clean(bounds.x0), y0: clean(bounds.y0), x1: clean(bounds.x1), y1: clean(bounds.y1) },
     photoFrame,
-    scale: { ...spec.scale },
+    scale: { ...spec.scale, pxPerInch: clean(ppi), nts },
     warnings,
   };
 }
