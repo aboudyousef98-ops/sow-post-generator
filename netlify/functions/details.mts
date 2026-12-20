@@ -20,7 +20,9 @@
 //                                    never overwrite each other. `spec` is validated (validateSpec) -> 400.
 //                                    409 { code: 'busy' } while generating.
 //   POST   …/details/<id>/regenerate Body { knownDimension? } (omitted = keep; '' = clear)
-//                                    -> 200 { entry } generating again. Counts toward the daily cap.
+//                                    -> 200 { entry } generating again, approved reset to false (a new
+//                                    drawing is unreviewed). Takes a daily-cap slot FIRST, so losing the
+//                                    cap race leaves the entry exactly as it was.
 //   DELETE …/details/<id>            soft delete -> { ok: true }
 //
 // Ids are minted here (d_ + 16 hex) and matched against DETAIL_ID on every
@@ -28,12 +30,15 @@
 // Generation runs in details-generate-background.mts; see lib/detailGenerate.ts
 // for how it is triggered and why that cannot be forged.
 // A `generating` entry older than 12 minutes is reported as failed
-// ("Generation timed out. Try again.").
+// ("Generation timed out. Try again."), and PUT / DELETE persist that
+// (persistEffective) so a run that still finishes late cannot overwrite them.
+// A photo the AI would resize (src/lib/detail/imageSize.ts) is refused with 400.
 
 import { z } from 'zod';
 import { DETAIL_CATEGORIES, SPEC_LIMITS, SpecError, validateSpec } from '../../src/lib/detail/spec';
 import type { DetailEntry, DetailSpec } from '../../src/lib/detail/spec';
 import { MAX_PHOTO_BYTES, MAX_PHOTO_EDGE, MAX_THUMB_BYTES, MAX_THUMB_EDGE, parseImageDataUrl, sniffImageType } from './lib/detailImage';
+import { fitsModelImage } from '../../src/lib/detail/imageSize';
 import { NOT_CONFIGURED, aiMode, cleanKnownDimension } from './lib/detailAi';
 import { startRun, triggerGeneration } from './lib/detailGenerate';
 import {
@@ -42,15 +47,18 @@ import {
   getBytes,
   isDetailId,
   keyPhoto,
-  keySpec,
   keyThumb,
   newDetailId,
+  persistEffective,
   readIndex,
+  readSpec,
   readUsage,
+  releaseGeneration,
   reserveGeneration,
   dailyCap,
   setBytes,
   updateIndex,
+  writeSpec,
 } from './lib/detailStore';
 import { jsonResponse, readGuardConfig, readJsonBody } from './lib/guard';
 import { guardSession } from './lib/sessionGuard';
@@ -85,6 +93,7 @@ const RegenSchema = z.object({ knownDimension: z.string().max(2000).optional() }
 type UpdateOutcome = { kind: 'gone' } | { kind: 'busy' | 'conflict' | 'ok'; entry: DetailEntry };
 
 const NOT_FOUND = { error: 'not found' };
+export const PHOTO_TOO_LARGE_FOR_AI = 'Photo is too large for the AI; resize it and try again.';
 
 function binaryResponse(bytes: Buffer, cors: string): Response {
   const type = sniffImageType(bytes);
@@ -156,7 +165,7 @@ export default async (req: Request): Promise<Response> => {
     if (method === 'GET') {
       const entry = await findLive(id);
       if (!entry) return jsonResponse(404, NOT_FOUND, cors);
-      const spec = (await store.get(keySpec(id), { type: 'json' })) as DetailSpec | null;
+      const spec = await readSpec(store, id);
       return jsonResponse(200, { entry, spec: entry.status === 'ready' || spec ? spec : null }, cors);
     }
     if (method === 'PUT') return update(id);
@@ -199,6 +208,7 @@ export default async (req: Request): Promise<Response> => {
     if (!parsed.success) return jsonResponse(400, { error: 'bad payload' }, cors);
     const photo = parseImageDataUrl(parsed.data.photoDataUrl, { maxBytes: MAX_PHOTO_BYTES, maxEdge: MAX_PHOTO_EDGE, what: 'Photo' });
     if (!photo.ok) return jsonResponse(400, { error: photo.error }, cors);
+    if (!fitsModelImage(photo.image.width, photo.image.height)) return jsonResponse(400, { error: PHOTO_TOO_LARGE_FOR_AI }, cors);
     let thumb = null;
     if (parsed.data.thumbDataUrl !== undefined) {
       const t = parseImageDataUrl(parsed.data.thumbDataUrl, { maxBytes: MAX_THUMB_BYTES, maxEdge: MAX_THUMB_EDGE, what: 'Thumbnail' });
@@ -256,9 +266,13 @@ export default async (req: Request): Promise<Response> => {
     if (!entry) return jsonResponse(404, NOT_FOUND, cors);
     if (entry.status === 'generating') return jsonResponse(409, { error: 'Already generating.', code: 'busy', entry }, cors);
     if (aiMode(env) === 'off') return jsonResponse(503, { error: NOT_CONFIGURED }, cors);
-    const cap = dailyCap(env);
-    if ((await readUsage(store, now())) >= cap) return capResponse(cap, await readUsage(store, now()));
     if (!(await getBytes(store, keyPhoto(entryId)))) return jsonResponse(404, NOT_FOUND, cors);
+    // The slot first (as create does): losing the cap race must leave the
+    // entry exactly as it was, never turn a good drawing into `failed`.
+    const cap = dailyCap(env);
+    const slot = await reserveGeneration(store, cap, now());
+    if (slot.ok === 'busy') return jsonResponse(503, { error: 'conflict, retry' }, cors);
+    if (!slot.ok) return capResponse(cap, slot.used);
 
     const known = parsed.data.knownDimension === undefined ? undefined : cleanKnownDimension(parsed.data.knownDimension);
     const moved = await updateIndex(store, (list) => {
@@ -271,24 +285,15 @@ export default async (req: Request): Promise<Response> => {
       void _m;
       const kd = known === undefined ? oldKnown : known;
       const next = list.slice();
-      next[i] = { ...keep, ...(kd ? { knownDimension: kd } : {}), status: 'generating', rev: list[i].rev + 1, updatedAt: now().toISOString() };
+      // A new drawing is unreviewed: approval does not carry over.
+      next[i] = { ...keep, ...(kd ? { knownDimension: kd } : {}), status: 'generating', approved: false, rev: list[i].rev + 1, updatedAt: now().toISOString() };
       return { list: next, result: 'ok' as const };
     });
+    if (!moved || moved.result !== 'ok') await releaseGeneration(store, now());
     if (!moved) return jsonResponse(503, { error: 'conflict, retry' }, cors);
     if (moved.result === 'gone') return jsonResponse(404, NOT_FOUND, cors);
     if (moved.result === 'busy') return jsonResponse(409, { error: 'Already generating.', code: 'busy' }, cors);
 
-    const slot = await reserveGeneration(store, cap, now());
-    if (slot.ok !== true) {
-      await updateIndex(store, (list) => {
-        const i = list.findIndex((e) => e.id === entryId);
-        if (i < 0 || list[i].status !== 'generating') return { list: null, result: false };
-        const next = list.slice();
-        next[i] = { ...list[i], status: 'failed', error: 'The daily limit of generations was reached. Try again tomorrow.', rev: list[i].rev + 1, updatedAt: now().toISOString() };
-        return { list: next, result: true };
-      });
-      return slot.ok === 'busy' ? jsonResponse(503, { error: 'conflict, retry' }, cors) : capResponse(cap, slot.used);
-    }
     await start(entryId);
     return answerEntry(entryId);
   }
@@ -303,7 +308,7 @@ export default async (req: Request): Promise<Response> => {
     if (!current) return jsonResponse(404, NOT_FOUND, cors);
     if (current.status === 'generating') return jsonResponse(409, { error: 'Still generating.', code: 'busy', entry: current }, cors);
 
-    const stored = (await store.get(keySpec(entryId), { type: 'json' })) as DetailSpec | null;
+    const stored = await readSpec(store, entryId);
     let incoming: DetailSpec | null = null;
     if (p.spec !== undefined) {
       if (!stored) return jsonResponse(400, { error: 'There is no drawing to edit yet.' }, cors);
@@ -325,18 +330,20 @@ export default async (req: Request): Promise<Response> => {
     const result = await updateIndex<UpdateOutcome>(store, (list) => {
       const i = list.findIndex((e) => e.id === entryId && !e.deletedAt);
       if (i < 0) return { list: null, result: { kind: 'gone' } };
-      const cur = effectiveEntry(list[i], Date.now());
+      // Store what the admin was shown: a timed-out run becomes `failed` for
+      // good, so its late finish() is refused and cannot overwrite this edit.
+      const cur = persistEffective(list[i], Date.now());
       if (cur.status === 'generating') return { list: null, result: { kind: 'busy', entry: cur } };
-      if (list[i].rev !== p.rev) return { list: null, result: { kind: 'conflict', entry: cur } };
+      if (list[i].rev !== p.rev) return { list: null, result: { kind: 'conflict', entry: effectiveEntry(list[i], Date.now()) } };
       const next = list.slice();
       const updated: DetailEntry = {
-        ...list[i],
-        title: pick(title, incoming?.title, list[i].title),
-        summary: pick(summary, incoming?.summary, list[i].summary),
-        category: pick(p.category, incoming?.category, list[i].category),
-        referenceProject: pick(reference, incoming?.referenceProject, list[i].referenceProject),
-        approved: p.approved ?? list[i].approved,
-        rev: list[i].rev + 1,
+        ...cur,
+        title: pick(title, incoming?.title, cur.title),
+        summary: pick(summary, incoming?.summary, cur.summary),
+        category: pick(p.category, incoming?.category, cur.category),
+        referenceProject: pick(reference, incoming?.referenceProject, cur.referenceProject),
+        approved: p.approved ?? cur.approved,
+        rev: cur.rev + 1,
         updatedAt: now().toISOString(),
       };
       next[i] = updated;
@@ -354,7 +361,8 @@ export default async (req: Request): Promise<Response> => {
     let spec = base;
     if (base) {
       spec = { ...base, title: r.entry.title, summary: r.entry.summary, category: r.entry.category, referenceProject: r.entry.referenceProject };
-      await store.setJSON(keySpec(entryId), spec);
+      // Skipped when a newer write (higher rev) already landed; answer with that one.
+      if (!(await writeSpec(store, entryId, spec, r.entry.rev))) spec = await readSpec(store, entryId);
     }
     return jsonResponse(200, { entry: r.entry, spec: spec ?? null }, cors);
   }
@@ -364,7 +372,8 @@ export default async (req: Request): Promise<Response> => {
       const i = list.findIndex((e) => e.id === entryId && !e.deletedAt);
       if (i < 0) return { list: null, result: false };
       const next = list.slice();
-      next[i] = { ...list[i], deletedAt: now().toISOString(), rev: list[i].rev + 1, updatedAt: now().toISOString() };
+      const cur = persistEffective(list[i], Date.now());
+      next[i] = { ...cur, deletedAt: now().toISOString(), rev: cur.rev + 1, updatedAt: now().toISOString() };
       return { list: next, result: true };
     });
     if (!out) return jsonResponse(503, { error: 'conflict, retry' }, cors);

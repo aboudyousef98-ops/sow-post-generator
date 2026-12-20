@@ -5,7 +5,23 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import background from '../details-generate-background.mts';
 import { MOCK_SPEC } from '../../../src/lib/detail/fixtures';
 import type { DetailEntry, DetailSpec } from '../../../src/lib/detail/spec';
-import { DEFAULT_MODEL, SYSTEM_PROMPT, DETAIL_OUTPUT_SCHEMA, aiMode, cleanKnownDimension, detailModel, type AnthropicLike } from './detailAi';
+import {
+  AI_ATTEMPT_TIMEOUT_MS,
+  AI_CALL_DEADLINE_MS,
+  AI_MAX_RETRIES,
+  AI_MAX_TOKENS,
+  AI_TOO_SLOW,
+  BACKGROUND_LIMIT_MS,
+  DEFAULT_MODEL,
+  SYSTEM_PROMPT,
+  DETAIL_OUTPUT_SCHEMA,
+  aiMode,
+  callDetailModel,
+  cleanKnownDimension,
+  detailModel,
+  type AnthropicLike,
+} from './detailAi';
+import { STALE_GENERATING_MS } from './detailStore';
 import { TRIGGER_HEADER, generateDetail, signTrigger, startRun, verifyTrigger } from './detailGenerate';
 import { FakeBlobStore, makeJpeg, makePng } from './detailTestKit';
 import { TEST_SESSION_SECRET, useTestSessionEnv } from './testSession';
@@ -51,9 +67,14 @@ const GOOD = {
   questions: ['Meter size not legible.'],
 };
 
-function fakeClient(reply: (params: Record<string, unknown>) => unknown): { client: AnthropicLike; create: ReturnType<typeof vi.fn> } {
-  const create = vi.fn(async (params: Record<string, unknown>) => reply(params));
-  return { client: { messages: { create } } as unknown as AnthropicLike, create };
+/** A fake of the streaming helper; `create` records each request's params (and options). */
+function fakeClient(reply: (params: Record<string, unknown>, options?: { signal?: AbortSignal }) => unknown): {
+  client: AnthropicLike;
+  create: ReturnType<typeof vi.fn>;
+} {
+  const create = vi.fn(async (params: Record<string, unknown>, options?: { signal?: AbortSignal }) => reply(params, options));
+  const stream = (params: Record<string, unknown>, options?: { signal?: AbortSignal }) => ({ finalMessage: () => create(params, options) });
+  return { client: { messages: { stream } } as unknown as AnthropicLike, create };
 }
 const okMessage = (body: unknown) => ({
   content: [{ type: 'text', text: typeof body === 'string' ? body : JSON.stringify(body) }],
@@ -86,21 +107,30 @@ beforeEach(() => {
 });
 
 describe('aiMode: live / mock / off', () => {
+  const T = { BLOBS_STORE_NAME: 'sowpost-test' };
   const cases: Array<[string, Record<string, string>, string]> = [
     ['nothing set (production-like): OFF, never mock', {}, 'off'],
     ['key set: live', { ANTHROPIC_API_KEY: KEY }, 'live'],
     ['key set, production context: live', { ANTHROPIC_API_KEY: KEY, CONTEXT: 'production' }, 'live'],
     ['no key + production context: off', { CONTEXT: 'production' }, 'off'],
     ['no key + CONTEXT unreliable/unset but store name is the production default: off', { BLOBS_STORE_NAME: 'sowpost' }, 'off'],
-    ['no key + test store (preview/local): mock', { BLOBS_STORE_NAME: 'sowpost-test' }, 'mock'],
-    ['no key + netlify dev: mock', { NETLIFY_DEV: 'true' }, 'mock'],
-    ['no key + deploy-preview: mock', { CONTEXT: 'deploy-preview' }, 'mock'],
-    ['no key + branch-deploy: mock', { CONTEXT: 'branch-deploy' }, 'mock'],
-    ['no key + dev: mock', { CONTEXT: 'dev' }, 'mock'],
-    ['production context beats a test store name: off', { CONTEXT: 'production', BLOBS_STORE_NAME: 'sowpost-test' }, 'off'],
-    ['DETAIL_AI_MOCK=1 explicit: mock, even with a key', { DETAIL_AI_MOCK: '1', ANTHROPIC_API_KEY: KEY }, 'mock'],
+    ['no key + test store but no positive local/preview signal: off', { ...T }, 'off'],
+    ['no key + netlify dev on the production store: off', { NETLIFY_DEV: 'true' }, 'off'],
+    ['no key + deploy-preview on the production store: off', { CONTEXT: 'deploy-preview' }, 'off'],
+    ['no key + deploy-preview, store "sowpost" written with spaces: off', { CONTEXT: 'deploy-preview', BLOBS_STORE_NAME: ' sowpost ' }, 'off'],
+    ['no key + test store + netlify dev: mock', { ...T, NETLIFY_DEV: 'true' }, 'mock'],
+    ['no key + test store + deploy-preview: mock', { ...T, CONTEXT: 'deploy-preview' }, 'mock'],
+    ['no key + test store + branch-deploy: mock', { ...T, CONTEXT: 'branch-deploy' }, 'mock'],
+    ['no key + test store + dev: mock', { ...T, CONTEXT: 'dev' }, 'mock'],
+    ['production context beats a test store name: off', { CONTEXT: 'production', BLOBS_STORE_NAME: 'sowpost-test', NETLIFY_DEV: 'true' }, 'off'],
+    ['key + test store + netlify dev, no flag: live (a real key beats keyless mock)', { ...T, NETLIFY_DEV: 'true', ANTHROPIC_API_KEY: KEY }, 'live'],
+    ['DETAIL_AI_MOCK=1 in local/preview: mock, even with a key (local dev need not spend)', { ...T, NETLIFY_DEV: 'true', DETAIL_AI_MOCK: '1', ANTHROPIC_API_KEY: KEY }, 'mock'],
+    // The auditor's reproductions (mode.ts): the flag on the production store.
+    ['DETAIL_AI_MOCK=1 + store sowpost: off', { DETAIL_AI_MOCK: '1', BLOBS_STORE_NAME: 'sowpost' }, 'off'],
+    ['DETAIL_AI_MOCK=1 + key, no store name: live (flag ignored, key wins)', { DETAIL_AI_MOCK: '1', ANTHROPIC_API_KEY: KEY }, 'live'],
+    ['DETAIL_AI_MOCK=1 + key + deploy-preview on the production store: live', { DETAIL_AI_MOCK: '1', ANTHROPIC_API_KEY: KEY, CONTEXT: 'deploy-preview' }, 'live'],
     ['DETAIL_AI_MOCK=1 in production context: refused -> off', { DETAIL_AI_MOCK: '1', CONTEXT: 'production' }, 'off'],
-    ['DETAIL_AI_MOCK=true is not the explicit value: off', { DETAIL_AI_MOCK: 'true' }, 'off'],
+    ['DETAIL_AI_MOCK=true is not the explicit value: key still live', { ...T, NETLIFY_DEV: 'true', DETAIL_AI_MOCK: 'true', ANTHROPIC_API_KEY: KEY }, 'live'],
     ['blank key counts as absent', { ANTHROPIC_API_KEY: '  ' }, 'off'],
   ];
   for (const [name, env, want] of cases) it(name, () => expect(aiMode(env)).toBe(want));
@@ -140,8 +170,13 @@ describe('background function guard', () => {
     background(new Request('https://x.example/.netlify/functions/details-generate-background', { method: 'POST', headers, body: JSON.stringify(body) }));
 
   beforeEach(() => {
+    process.env.BLOBS_STORE_NAME = 'sowpost-test';
+    process.env.NETLIFY_DEV = 'true';
     process.env.DETAIL_AI_MOCK = '1';
     process.env.DETAIL_MOCK_DELAY_MS = '0';
+    return () => {
+      for (const k of ['BLOBS_STORE_NAME', 'NETLIFY_DEV', 'DETAIL_AI_MOCK', 'DETAIL_MOCK_DELAY_MS']) delete process.env[k];
+    };
   });
 
   it('refuses a request with no / wrong signature, and does no work', async () => {
@@ -267,7 +302,16 @@ describe('live mode with an injected fake client', () => {
     expect(params.output_config.format).toEqual({ type: 'json_schema', schema: DETAIL_OUTPUT_SCHEMA });
     expect(params.thinking).toEqual({ type: 'adaptive' });
     const [img, text] = params.messages[0].content;
-    expect(img).toEqual({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: makeJpeg(1000, 600).toString('base64') } });
+    expect(img).toEqual({
+      type: 'image',
+      source: { type: 'base64', media_type: 'image/jpeg', data: makeJpeg(1000, 600).toString('base64') },
+      // An image the API would resize must be an error, not a silent shrink.
+      transformations: { oversized_image: 'error' },
+    });
+    // Streamed, with room for thinking + answer, and a whole-call abort signal.
+    expect((params as unknown as { max_tokens: number }).max_tokens).toBe(AI_MAX_TOKENS);
+    expect(AI_MAX_TOKENS).toBeGreaterThanOrEqual(64000);
+    expect((create.mock.calls[0][1] as { signal?: AbortSignal }).signal).toBeInstanceOf(AbortSignal);
     expect(text.text).toContain('1000 pixels wide and 600 pixels tall');
     expect(text.text).toContain('No known dimension');
   });
@@ -341,6 +385,33 @@ describe('live mode with an injected fake client', () => {
     ({ client } = fakeClient(() => ({ content: [{ type: 'text', text: '{"title":' }], stop_reason: 'max_tokens', usage: {} })));
     expect(await run({ mode: 'live', client, env })).toBe('failed');
     expect(entry().error).toMatch(/ran out of room/);
+  });
+
+  it('a stored photo the AI would resize (2576 x 1932) fails without calling the AI', async () => {
+    seed({}, makeJpeg(2576, 1932));
+    const { client, create } = fakeClient(() => okMessage(GOOD));
+    expect(await run({ mode: 'live', client, env })).toBe('failed');
+    expect(entry().error).toBe('Photo is too large for the AI; resize it and try again.');
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('the whole call is bounded: a stream that never ends is aborted at the deadline, in plain words', async () => {
+    const { client } = fakeClient(
+      (_p, o) =>
+        new Promise((_res, rej) => {
+          o?.signal?.addEventListener('abort', () => rej(Object.assign(new Error('Request was aborted.'), { name: 'APIUserAbortError' })));
+        }),
+    );
+    await expect(
+      callDetailModel({ client, model: DEFAULT_MODEL, image: { bytes: makeJpeg(10, 10), type: 'image/jpeg', width: 10, height: 10 }, knownDimension: '', deadlineMs: 20 }),
+    ).rejects.toThrow(AI_TOO_SLOW);
+  });
+
+  it('timing is consistent: attempts x retries <= deadline < stale window < background limit', () => {
+    expect(AI_ATTEMPT_TIMEOUT_MS * (AI_MAX_RETRIES + 1)).toBeLessThanOrEqual(AI_CALL_DEADLINE_MS);
+    expect(AI_CALL_DEADLINE_MS + 60_000).toBeLessThanOrEqual(STALE_GENERATING_MS);
+    expect(STALE_GENERATING_MS).toBeLessThan(BACKGROUND_LIMIT_MS);
+    expect(BACKGROUND_LIMIT_MS).toBe(15 * 60 * 1000);
   });
 
   it('an unreadable stored photo fails the entry without calling the AI', async () => {

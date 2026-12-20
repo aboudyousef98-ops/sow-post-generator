@@ -56,6 +56,7 @@ const ML_OVERRIDE =
   (1 << 9) | // arrow head size
   (1 << 10) | // content type
   (1 << 14) | // text alignment
+  (1 << 15) | // text colour (ByLayer, as the team's own leaders do: text follows its layer)
   (1 << 16) | // text height
   (1 << 18); // use this entity's MTEXT content
 
@@ -186,12 +187,14 @@ function textContent(t: Pick<DrawText, 'lines' | 'font'>): string {
 }
 
 /** Leader text content, capped so it fits one 250-character group-304 value. */
-export function leaderContent(lines: readonly string[]): string {
+export function leaderContent(lines: readonly string[], text?: string): string {
   const content = mtextContent(lines);
   if (content.length <= MTEXT_CHUNK) return content;
   // Only reachable with escape-heavy text (labels are ≤ 200 characters).
   // Cut the PLAIN text and escape again, so no escape sequence is split.
-  const flat = Array.from(lines.join(' '));
+  // The original label, not the wrapped lines joined with spaces: wrapping
+  // breaks an over-long word without a space, and joining would insert one.
+  const flat = Array.from(text ?? lines.join(' '));
   for (let n = flat.length - 1; n > 0; n--) {
     const cut = `${escapeMTextLine(flat.slice(0, n).join(''))}…`;
     if (cut.length <= MTEXT_CHUNK) return cut;
@@ -218,7 +221,7 @@ function multileader(c: Ctx, l: DrawLeader): void {
   w.tag(176, right ? 0 : 2);
   w.tag(177, 0);
   w.tag(290, 1);
-  w.tag(304, leaderContent(l.lines));
+  w.tag(304, leaderContent(l.lines, l.text));
   w.pt(11, [0, 0], 1);
   w.tag(340, SEED_HANDLES.textStyleStandard);
   w.pt(12, l.textAt);
@@ -279,7 +282,7 @@ function multileader(c: Ctx, l: DrawLeader): void {
   w.tag(95, 1);
   w.tag(174, 1);
   w.tag(175, 0);
-  w.tag(92, COLOR_BYBLOCK_RAW);
+  w.tag(92, COLOR_BYLAYER_RAW); // text colour (override bit 15)
   w.tag(292, 0);
   w.tag(93, COLOR_BYBLOCK_RAW);
   w.tag(10, 1);
@@ -324,7 +327,7 @@ function plainLeader(c: Ctx, l: DrawLeader): void {
   w.tag(1070, 176); // DIMCLRD ByLayer: the leader takes the layer colour (SECTIONS has 7)
   w.tag(1070, 256);
   w.tag(1002, '}');
-  mtext(c, l.layer, l.textAt, l.side === 'right' ? 'TL' : 'TR', l.textHeight, leaderContent(l.lines), 0);
+  mtext(c, l.layer, l.textAt, l.side === 'right' ? 'TL' : 'TR', l.textHeight, leaderContent(l.lines, l.text), 0);
 }
 
 function dimension(c: Ctx, d: DrawDim, blockName: string): void {
@@ -342,8 +345,10 @@ function dimension(c: Ctx, d: DrawDim, blockName: string): void {
   w.tag(42, d.measured);
   w.tag(3, 'SECTIONS');
   w.tag(100, 'AcDbAlignedDimension');
-  w.pt(13, d.p1);
-  w.pt(14, d.p2);
+  // Definition points sit off the object by the layout's extension gap.
+  const [q1, q2] = d.defPoints ?? [d.p1, d.p2];
+  w.pt(13, q1);
+  w.pt(14, q2);
   w.tag(50, horizontal ? 0 : 90);
   w.tag(100, 'AcDbRotatedDimension');
   // Same per-entity override the team's dimensions carry: DIMSCALE 1.0.
@@ -452,14 +457,28 @@ export function drawingToDxf(drawing: DetailDrawing, opts: { leaders?: LeaderMod
     '@@BLOCK_RECORD_COUNT@@': String(SEED_BLOCK_RECORD_COUNT + dimCount),
     '@@MLEADER_COUNT@@': String(mleaderCount),
   };
-  const blockValues: Record<string, string> = {
-    '@@BLOCK_RECORDS@@\n': blockRecords.text(),
-    '@@BLOCKS@@\n': blocks.text(),
-    '@@ENTITIES@@\n': ents.text(),
-  };
-  let out = DXF_SEED;
-  for (const [k, v] of Object.entries(blockValues)) out = replaceOnce(out, k, v);
-  for (const [k, v] of Object.entries(values)) out = replaceOnce(out, k, v);
+  // Placeholders are filled in the SEED only, before any generated text is
+  // added: user / AI text can contain "@@HANDSEED@@" or "@@ENTITIES@@" and
+  // must never be searched or replaced. Scalars first (the seed holds no user
+  // text), then the seed is split at its three block markers, in order, and
+  // the generated sections are concatenated between the pieces.
+  let seed = DXF_SEED;
+  for (const [k, v] of Object.entries(values)) seed = replaceOnce(seed, k, v);
+  const pieces = splitAtMarkers(seed, ['@@BLOCK_RECORDS@@\n', '@@BLOCKS@@\n', '@@ENTITIES@@\n']);
+  return pieces[0] + blockRecords.text() + pieces[1] + blocks.text() + pieces[2] + ents.text() + pieces[3];
+}
+
+/** Splits `s` at each marker (each exactly once, in this order). */
+function splitAtMarkers(s: string, markers: readonly string[]): string[] {
+  const out: string[] = [];
+  let rest = s;
+  for (const m of markers) {
+    const i = rest.indexOf(m);
+    if (i < 0 || rest.indexOf(m, i + m.length) >= 0) throw new Error(`DXF seed placeholder ${m.trim()} missing or repeated`);
+    out.push(rest.slice(0, i));
+    rest = rest.slice(i + m.length);
+  }
+  out.push(rest);
   return out;
 }
 

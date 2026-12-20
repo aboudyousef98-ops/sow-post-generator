@@ -4,7 +4,8 @@
 // separate exactly as for the board):
 //
 //   details/index            DetailEntry[]   the library list; etag compare-and-swap
-//   details/<id>/spec        DetailSpec      the drawing spec
+//   details/<id>/spec        DetailSpec + { rev }  the drawing spec; `rev` = the entry
+//                                           rev it belongs to (readSpec/writeSpec)
 //   details/<id>/photo       bytes           JPEG or PNG as uploaded
 //   details/<id>/thumb       bytes           small JPEG/PNG for the list (optional)
 //   details/<id>/gen         GenClaim        the current generation run (see detailGenerate.ts)
@@ -14,7 +15,7 @@
 // route — a client-supplied id never reaches a blob key unchecked.
 
 import { randomBytes } from 'node:crypto';
-import type { DetailEntry } from '../../../src/lib/detail/spec';
+import type { DetailEntry, DetailSpec } from '../../../src/lib/detail/spec';
 import { MAX_WRITE_ATTEMPTS, pauseAfterConflict } from './retry';
 
 /** The slice of a Netlify Blobs store this feature uses (so tests can fake it). */
@@ -42,9 +43,12 @@ export const keyGen = (id: string) => `details/${id}/gen`;
 export const keyUsage = (day: string) => `details/usage/${day}`;
 
 /**
- * A `generating` entry older than this has lost its background run. The AI
- * call itself times out at 9 minutes (detailAi.ts), well inside Netlify's
- * 15-minute background limit, so a healthy run is always done before this.
+ * A `generating` entry older than this has lost its background run. The
+ * whole AI call is aborted at AI_CALL_DEADLINE_MS (10 min, detailAi.ts), so a
+ * healthy run is done before this, and this is inside Netlify's 15-minute
+ * background limit. Once an entry is past it, any write that touches the
+ * entry (PUT, DELETE, regenerate) persists it as failed (persistEffective),
+ * so a run that still finishes late is refused by finish().
  */
 export const STALE_GENERATING_MS = 12 * 60 * 1000;
 export const TIMED_OUT_MESSAGE = 'Generation timed out. Try again.';
@@ -69,6 +73,16 @@ export function effectiveEntry(e: DetailEntry, now: number): DetailEntry {
     }
   }
   return e;
+}
+
+/**
+ * effectiveEntry, persisted: what callers were shown becomes what is stored.
+ * A timed-out entry becomes `failed` with its own rev bump (so it outranks
+ * anything the lost run writes for the old rev). Use inside updateIndex.
+ */
+export function persistEffective(e: DetailEntry, now: number): DetailEntry {
+  const eff = effectiveEntry(e, now);
+  return eff === e ? e : { ...eff, rev: e.rev + 1 };
 }
 
 export async function readIndex(store: BlobStoreLike): Promise<DetailEntry[]> {
@@ -139,4 +153,49 @@ export async function getBytes(store: BlobStoreLike, key: string): Promise<Buffe
   const v = await store.get(key, { type: 'arrayBuffer' });
   if (v === null || v === undefined) return null;
   return Buffer.from(v as ArrayBuffer);
+}
+
+/** Gives back a slot reserveGeneration took (best effort; never below 0). */
+export async function releaseGeneration(store: BlobStoreLike, now: Date): Promise<void> {
+  const key = keyUsage(utcDay(now));
+  for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt++) {
+    const got = await store.getWithMetadata(key, { type: 'json' });
+    const used = typeof (got?.data as { count?: number } | null)?.count === 'number' ? (got!.data as { count: number }).count : 0;
+    if (!got?.data || used <= 0) return;
+    const res = (await store.setJSON(key, { count: used - 1 }, got.etag ? { onlyIfMatch: got.etag } : {})) as { modified?: boolean } | undefined;
+    if (res?.modified || !got.etag) return;
+    await pauseAfterConflict(attempt, MAX_WRITE_ATTEMPTS);
+  }
+}
+
+// ---- spec blob, guarded by rev ----------------------------------------------
+// The spec is written after the index (it is a separate blob), so two writers
+// can land out of order: a late PUT after a regenerate's result, or two PUTs.
+// Each write carries the entry rev it belongs to; a write OLDER than what is
+// stored is skipped (compare-and-swap on the blob's etag, retried).
+
+type StoredSpec = DetailSpec & { rev?: number };
+
+/** The stored spec without its bookkeeping rev (the API shape stays DetailSpec). */
+export async function readSpec(store: BlobStoreLike, id: string): Promise<DetailSpec | null> {
+  const v = (await store.get(keySpec(id), { type: 'json' })) as StoredSpec | null;
+  if (!v || typeof v !== 'object') return null;
+  const { rev: _rev, ...spec } = v;
+  void _rev;
+  return spec as DetailSpec;
+}
+
+/** Stores `spec` for entry rev `rev` unless a newer one is already there. True = written. */
+export async function writeSpec(store: BlobStoreLike, id: string, spec: DetailSpec, rev: number): Promise<boolean> {
+  for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt++) {
+    const got = await store.getWithMetadata(keySpec(id), { type: 'json' });
+    const cur = got?.data as StoredSpec | null | undefined;
+    const curRev = cur && typeof cur.rev === 'number' ? cur.rev : -1;
+    if (curRev > rev) return false;
+    const cond = cur ? (got?.etag ? { onlyIfMatch: got.etag } : {}) : { onlyIfNew: true };
+    const res = (await store.setJSON(keySpec(id), { ...spec, rev }, cond)) as { modified?: boolean } | undefined;
+    if (res?.modified || (cur && !got?.etag)) return true;
+    await pauseAfterConflict(attempt, MAX_WRITE_ATTEMPTS);
+  }
+  return false;
 }

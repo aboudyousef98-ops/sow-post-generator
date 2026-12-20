@@ -199,6 +199,14 @@ describe('buildDetailDxf — locked styles', () => {
       expect(getAll(m, 290)).toEqual(['1', '1', '1']); // has mtext, has last point, landing
       expect(getAll(m, 341)).toEqual([SEED_HANDLES.linetypeByBlock]);
       expect(m.tags.some(([c]) => c === 342)).toBe(false); // no arrow block
+      // Text colour: override bit 15 set and group 92 ByLayer (after the
+      // context data), like the team's MULTILEADERs that set it - so the label
+      // follows the SOW-DETAIL-LEADER layer colour instead of ByBlock.
+      const end = m.tags.findIndex(([c, v]) => c === 301 && v === '}');
+      const after = m.tags.slice(end + 1);
+      const flags = Number(after.find(([c]) => c === 90)![1]);
+      expect(flags & (1 << 15)).toBe(1 << 15);
+      expect(after.find(([c]) => c === 92)![1]).toBe('-1073741824');
     }
   });
 
@@ -278,11 +286,48 @@ describe('buildDetailDxf — hostile text', () => {
     });
   }
 
+  it('text that spells a seed placeholder is kept verbatim and never filled', () => {
+    const marks = ['@@HANDSEED@@', '@@EXTMIN_X@@', '@@ENTITIES@@', '@@BLOCKS@@', '@@BLOCK_RECORDS@@', '@@MLEADER_COUNT@@', '@@VIEW_H@@'];
+    const s: DetailSpec = {
+      ...FIXTURE_BOS_WALL,
+      title: marks[0],
+      notes: marks,
+      questions: ['@@ENTITIES@@'],
+      leaders: [{ text: '@@HANDSEED@@', at: [300, 780] }, { text: '@@BLOCKS@@', at: [215, 400] }],
+    };
+    for (const mode of MODES) {
+      const dxf = buildDetailDxf(s, { leaders: mode, date: '2026-12-20' });
+      const t = tags(dxf);
+      // The real header values are filled ...
+      expect(header(t, '$HANDSEED')).toMatch(/^[0-9A-F]+$/);
+      expect(Number.isFinite(Number(header(t, '$EXTMIN')))).toBe(true);
+      // ... and the user's text survives as text.
+      const recs = records(t);
+      const texts = recs.filter((r) => r.type === 'MTEXT' || r.type === 'MULTILEADER' || r.type === 'TEXT');
+      const all = texts.flatMap((r) => [...getAll(r, 3), ...getAll(r, 1), ...getAll(r, 304)]).join(' ');
+      for (const m of marks) expect(all).toContain(m);
+      expect(recs.filter((r) => r.type === 'SECTION')).toHaveLength(6);
+    }
+  });
+
   it('chunks long MTEXT into group 3 pieces of at most 250 characters', () => {
     const recs = records(tags(buildDetailDxf(spec)));
     const summary = recs.find((r) => r.type === 'MTEXT' && getAll(r, 3).length > 0)!;
     expect(summary).toBeDefined();
     for (const v of [...getAll(summary, 3), get(summary, 1)!]) expect(v.length).toBeLessThanOrEqual(MTEXT_CHUNK);
+  });
+
+  it('a shortened label keeps its words whole: no space where wrapping broke a long word', () => {
+    // 200 characters of escapes in one word: wraps across several lines and
+    // must be cut. Before, the cut text was lines.join(' ') -> "\\{\\} \\{..." with spaces.
+    const text = '{}\\'.repeat(66).slice(0, 200);
+    const s: DetailSpec = { ...FIXTURE_BOS_WALL, leaders: [{ text, at: [215, 400] }] };
+    const recs = records(tags(buildDetailDxf(s, { leaders: 'mleader' })));
+    const ml = recs.find((r) => r.type === 'MULTILEADER')!;
+    const content = get(ml, 304)!;
+    expect(content.length).toBeLessThanOrEqual(250);
+    expect(content).not.toContain(' ');
+    expect(leaderContent(['ab', 'cd'], 'abcd'.repeat(80))).not.toContain(' ');
   });
 
   it('caps multileader text at one 250-character value without splitting an escape', () => {

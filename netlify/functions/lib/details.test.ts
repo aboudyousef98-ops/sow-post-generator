@@ -37,7 +37,10 @@ beforeEach(() => {
   for (const k of ENV_KEYS) delete process.env[k];
   process.env.ALLOWED_ORIGINS = SITE;
   process.env.API_PATH_TOKEN = 'tok';
-  // Default for most tests: mock AI, run inline, no delay.
+  // Default for most tests: a positively identified local run on the test
+  // store (mock and inline are only honoured there), mock AI, inline, no delay.
+  process.env.BLOBS_STORE_NAME = 'sowpost-test';
+  process.env.NETLIFY_DEV = 'true';
   process.env.DETAIL_AI_MOCK = '1';
   process.env.DETAIL_GENERATE_INLINE = '1';
   process.env.DETAIL_MOCK_DELAY_MS = '0';
@@ -147,6 +150,16 @@ describe('POST /details: photo validation', () => {
       expect([...store.data.keys()].filter((k) => k.startsWith('details/'))).toEqual([]);
     });
   }
+  it('rejects a photo the AI would silently resize (2576 x 1932: 6348 visual tokens), in plain words', async () => {
+    for (const url of [jpegUrl(2576, 1932), pngUrl(1932, 2576)]) {
+      const res = await call('POST', '', { photoDataUrl: url });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: 'Photo is too large for the AI; resize it and try again.' });
+    }
+    expect([...store.data.keys()].filter((k) => k.startsWith('details/'))).toEqual([]);
+    // Right at the limit is fine: 2576 x 1456 = 92 x 52 = 4784 tokens.
+    expect((await call('POST', '', { photoDataUrl: jpegUrl(2576, 1456) })).status).toBe(201);
+  });
   it('accepts a PNG and a 2576 px photo', async () => {
     expect((await call('POST', '', { photoDataUrl: pngUrl(2576, 1000) })).status).toBe(201);
   });
@@ -213,7 +226,8 @@ describe('mock flow end to end', () => {
 
 describe('AI not configured', () => {
   it('create answers 503 { error: "AI not configured" } and stores no photo (production-like env, no key)', async () => {
-    delete process.env.DETAIL_AI_MOCK;
+    delete process.env.BLOBS_STORE_NAME;
+    delete process.env.NETLIFY_DEV;
     const { res, json } = await createOne();
     expect(res.status).toBe(503);
     expect(json).toEqual({ error: 'AI not configured' });
@@ -223,15 +237,35 @@ describe('AI not configured', () => {
     process.env.CONTEXT = 'production';
     expect((await createOne()).res.status).toBe(503);
   });
+  it('production store: DETAIL_AI_MOCK=1 and DETAIL_GENERATE_INLINE=1 are both ignored', async () => {
+    // The auditor's case: flag on, store resolves to production, CONTEXT unreliable.
+    delete process.env.BLOBS_STORE_NAME;
+    expect((await createOne()).res.status).toBe(503);
+    process.env.BLOBS_STORE_NAME = 'sowpost';
+    expect((await createOne()).res.status).toBe(503);
+    // With a key it is live, and inline is refused: the background trigger is used.
+    process.env.ANTHROPIC_API_KEY = 'sk-ant-api03-SECRETSECRETSECRET';
+    const sent: string[] = [];
+    vi.stubGlobal('fetch', async (u: string) => {
+      sent.push(String(u));
+      return new Response('', { status: 202 });
+    });
+    const { res, json } = await createOne();
+    expect(res.status).toBe(201);
+    expect(json.entry.status).toBe('generating');
+    expect(sent).toEqual([`${SITE}/.netlify/functions/details-generate-background`]);
+    expect(entries()[0].mock).toBeUndefined();
+  });
   it('regenerate answers the same way', async () => {
     const { json } = await createOne();
-    delete process.env.DETAIL_AI_MOCK;
+    delete process.env.BLOBS_STORE_NAME;
     const res = await call('POST', `/${json.entry.id}/regenerate`, {});
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({ error: 'AI not configured' });
   });
   it('config reports off / mock / live and never the key', async () => {
     delete process.env.DETAIL_AI_MOCK;
+    delete process.env.BLOBS_STORE_NAME;
     expect(await (await call('GET', '/config')).json()).toEqual({ ai: 'off', dailyCap: 40, usedToday: 0 });
     process.env.BLOBS_STORE_NAME = 'sowpost-test';
     expect((await (await call('GET', '/config')).json()).ai).toBe('mock');
@@ -425,5 +459,137 @@ describe('photo and thumb', () => {
     const e = (await createOne()).json.entry as DetailEntry;
     store.data.set(`details/${e.id}/photo`, { value: new TextEncoder().encode('<script>alert(1)</script>').buffer, etag: 'q' });
     expect((await call('GET', `/${e.id}/photo`)).status).toBe(404);
+  });
+});
+
+describe('audit fixes: timed-out entries, regenerate, spec ordering', () => {
+  /** An entry left `generating` by a background run that has not finished. */
+  async function stuckEntry() {
+    delete process.env.DETAIL_GENERATE_INLINE;
+    vi.stubGlobal('fetch', async () => new Response('', { status: 202 }));
+    const id = (await createOne()).json.entry.id as string;
+    const runId = store.json<{ runId: string }>(`details/${id}/gen`)!.runId;
+    return { id, runId };
+  }
+  const lateRun = (id: string, runId: string) =>
+    generateDetail({ store, id, runId, mode: 'mock', sleep: async () => {}, env: { DETAIL_MOCK_DELAY_MS: '0' } });
+
+  it('PUT on a timed-out entry stores it as failed; the late run is refused and cannot overwrite the edit', async () => {
+    const { id, runId } = await stuckEntry();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now() + 13 * 60 * 1000);
+    try {
+      const rev = entries()[0].rev;
+      const put = await call('PUT', `/${id}`, { rev, title: 'Admin title' });
+      expect(put.status).toBe(200);
+      const pj = await put.json();
+      expect(pj.entry).toMatchObject({ status: 'failed', error: 'Generation timed out. Try again.', title: 'Admin title' });
+      expect(entries()[0]).toMatchObject({ status: 'failed', title: 'Admin title', rev: rev + 2 });
+      // The lost run wakes up and finishes now.
+      expect(await lateRun(id, runId)).toBe('skipped');
+      expect(entries()[0]).toMatchObject({ status: 'failed', title: 'Admin title' });
+      expect(store.data.has(`details/${id}/spec`)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('DELETE on a timed-out entry stores it as failed + deleted; the late run is refused', async () => {
+    const { id, runId } = await stuckEntry();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now() + 13 * 60 * 1000);
+    try {
+      expect((await call('DELETE', `/${id}`)).status).toBe(200);
+      expect(entries()[0]).toMatchObject({ status: 'failed', error: 'Generation timed out. Try again.' });
+      expect(entries()[0].deletedAt).toBeTruthy();
+      expect(await lateRun(id, runId)).toBe('skipped');
+      expect(store.data.has(`details/${id}/spec`)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a PUT before the stale window is still 409 busy and stores nothing', async () => {
+    const { id } = await stuckEntry();
+    const before = entries()[0];
+    expect((await call('PUT', `/${id}`, { rev: before.rev, title: 'x' })).status).toBe(409);
+    expect(entries()[0]).toEqual(before);
+  });
+
+  it('regenerate resets approved: a new AI drawing is unreviewed', async () => {
+    const e = (await createOne()).json.entry as DetailEntry;
+    await call('PUT', `/${e.id}`, { rev: entries()[0].rev, approved: true });
+    expect(entries()[0].approved).toBe(true);
+    const r = await call('POST', `/${e.id}/regenerate`, {});
+    expect(r.status).toBe(200);
+    expect(entries()[0]).toMatchObject({ status: 'ready', approved: false });
+  });
+
+  it('losing the daily-cap race on regenerate leaves a ready entry ready (and untouched)', async () => {
+    process.env.DETAIL_DAILY_CAP = '2';
+    const id = (await createOne()).json.entry.id as string;
+    expect(entries()[0].status).toBe('ready');
+    const before = entries()[0];
+    // Another admin takes the last slot between our read and our reservation.
+    const day = new Date().toISOString().slice(0, 10);
+    const realGet = store.getWithMetadata.bind(store);
+    let fired = false;
+    vi.spyOn(store, 'getWithMetadata').mockImplementation(async (k: string) => {
+      if (!fired && k === `details/usage/${day}`) {
+        fired = true;
+        await store.setJSON(k, { count: 2 });
+      }
+      return realGet(k);
+    });
+    const r = await call('POST', `/${id}/regenerate`, {});
+    expect(r.status).toBe(429);
+    expect(entries()[0]).toEqual(before);
+    expect(store.json(`details/usage/${day}`)).toEqual({ count: 2 });
+  });
+
+  it('a regenerate that finds the entry busy gives its cap slot back', async () => {
+    const { id } = await stuckEntry();
+    const day = new Date().toISOString().slice(0, 10);
+    // Pre-check passes (entry read as ready), then the index shows it generating.
+    const cur = entries()[0];
+    store.data.set('details/index', { value: [{ ...cur, status: 'ready' }], etag: 'r1' });
+    const realGet = store.getWithMetadata.bind(store);
+    vi.spyOn(store, 'getWithMetadata').mockImplementation(async (k: string) => {
+      if (k === 'details/index') store.data.set('details/index', { value: [cur], etag: 'r2' });
+      return realGet(k);
+    });
+    expect((await call('POST', `/${id}/regenerate`, {})).status).toBe(409);
+    expect(store.json(`details/usage/${day}`)).toEqual({ count: 1 });
+  });
+
+  it('spec writes carry the entry rev: an older write landing late is skipped', async () => {
+    const id = (await createOne()).json.entry.id as string;
+    const rev = entries()[0].rev;
+    // PUT A is slow: its index write lands, but its spec write is held back.
+    const realSet = store.setJSON.bind(store);
+    let held: (() => Promise<unknown>) | null = null;
+    vi.spyOn(store, 'setJSON').mockImplementation(async (k: string, v: unknown, o?: { onlyIfMatch?: string; onlyIfNew?: boolean }) => {
+      if (k === `details/${id}/spec` && !held && (v as DetailSpec).title === 'A') {
+        let go!: () => void;
+        const gate = new Promise<void>((r) => (go = r));
+        held = async () => {
+          go();
+          await new Promise((r) => setTimeout(r, 0));
+        };
+        await gate; // B's write lands meanwhile; A's etag is now stale
+      }
+      return realSet(k, v, o);
+    });
+    const a = call('PUT', `/${id}`, { rev, title: 'A' });
+    await new Promise((r) => setTimeout(r, 5));
+    const b = await call('PUT', `/${id}`, { rev: rev + 1, title: 'B' });
+    expect(b.status).toBe(200);
+    await held!();
+    const aj = await (await a).json();
+    expect(entries()[0]).toMatchObject({ title: 'B', rev: rev + 2 });
+    const stored = await (await call('GET', `/${id}`)).json();
+    expect(stored.spec.title).toBe('B');
+    expect(stored.spec.rev).toBeUndefined(); // bookkeeping stays out of the API shape
+    expect(aj.spec.title).toBe('B'); // A answers with what is really stored
   });
 });

@@ -21,7 +21,11 @@
 // the entry failed at once rather than leaving it spinning.)
 //
 // Local dev: DETAIL_GENERATE_INLINE=1 makes details.mts run generateDetail()
-// inside the request instead (no background function needed).
+// inside the request instead (no background function needed). Honoured only
+// where mock is allowed (mockAllowed in detailAi.ts: a non-production store
+// AND a positive local/preview signal); anywhere else it is ignored and the
+// background function is used, so a stray flag cannot run a paid call inside
+// a 10-second synchronous request in production.
 
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { SpecError, validateSpec } from '../../../src/lib/detail/spec';
@@ -32,9 +36,10 @@ import {
   getBytes,
   keyGen,
   keyPhoto,
-  keySpec,
   newRunId,
+  readIndex,
   updateIndex,
+  writeSpec,
   type BlobStoreLike,
 } from './detailStore';
 import {
@@ -44,11 +49,13 @@ import {
   createAnthropicClient,
   describeProviderError,
   detailModel,
+  mockAllowed,
   mockSpec,
   type AiMode,
   type AnthropicLike,
 } from './detailAi';
-import { MAX_PHOTO_EDGE, imageSize, sniffImageType } from './detailImage';
+import { imageSize, sniffImageType } from './detailImage';
+import { fitsModelImage } from '../../../src/lib/detail/imageSize';
 import { sessionSecretOk } from './session';
 
 type Env = Record<string, string | undefined>;
@@ -133,7 +140,7 @@ export interface TriggerDeps {
 /** Starts generation for an entry already in `generating`. Never throws; false = could not start. */
 export async function triggerGeneration(d: TriggerDeps, id: string, runId: string): Promise<boolean> {
   try {
-    if (d.env.DETAIL_GENERATE_INLINE === '1') {
+    if (d.env.DETAIL_GENERATE_INLINE === '1' && mockAllowed(d.env)) {
       await (d.generate ?? ((i, r) => generateDetail({ store: d.store, id: i, runId: r, env: d.env })))(id, runId);
       return true;
     }
@@ -214,7 +221,7 @@ export async function generateDetail(d: GenerateDeps): Promise<GenerateOutcome> 
     const type = photo ? sniffImageType(photo) : null;
     const size = photo && type ? imageSize(photo, type) : null;
     if (!photo || !type || !size) return await fail('The stored photo could not be read.');
-    if (Math.max(size.width, size.height) > MAX_PHOTO_EDGE) return await fail('The stored photo is too large.');
+    if (!fitsModelImage(size.width, size.height)) return await fail('Photo is too large for the AI; resize it and try again.');
 
     const mode = d.mode ?? aiMode(env);
     if (mode === 'off') return await fail(NOT_CONFIGURED);
@@ -245,8 +252,14 @@ export async function generateDetail(d: GenerateDeps): Promise<GenerateOutcome> 
       spec = validateSpec({ ...raw, version: 1, image: { width: size.width, height: size.height } });
     }
 
+    // Still this run's turn, and the entry still waiting for it? (A PUT or
+    // DELETE on a timed-out entry persists it as failed; then we write nothing.)
     if (!(await stillCurrent(store, id, runId))) return 'skipped';
-    await store.setJSON(keySpec(id), spec);
+    const live = (await readIndex(store)).find((e) => e.id === id);
+    if (!live || live.deletedAt || live.status !== 'generating') return 'skipped';
+    // The spec belongs to the rev finish() will give the entry. Anything that
+    // changed the entry meanwhile has a higher rev and wins (writeSpec).
+    if (!(await writeSpec(store, id, spec, live.rev + 1))) return 'skipped';
     const ok = await finish(store, id, now(), (e) => {
       const { error: _drop, ...rest } = e;
       void _drop;

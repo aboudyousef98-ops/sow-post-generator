@@ -13,7 +13,7 @@ export interface ParsedImage {
   height: number;
 }
 
-/** Longest edge the model reads without resizing it (brainstorm §2). Beyond it, pixel coordinates would not match what we say. */
+/** Longest edge the model reads without resizing it. Not enough on its own: the visual-token limit usually decides first, so callers also check fitsModelImage (src/lib/detail/imageSize.ts). */
 export const MAX_PHOTO_EDGE = 2576;
 /** Raw bytes. Below the model's 5 MB image limit and the 6 MB request cap (base64 adds a third). */
 export const MAX_PHOTO_BYTES = 4_500_000;

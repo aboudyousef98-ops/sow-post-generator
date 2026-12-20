@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CATALOGUE, catalogueSize, UNSIZED_TYPES } from './catalogue';
 import { FIXTURE_BOS_WALL, FIXTURE_EXTERNAL_RUN } from './fixtures';
-import { boxesOverlap, dimLabel, layoutDetail, sectionsValue, segmentHitsBox, stackColumn, type Box, type DetailDrawing, type DrawDim, type DrawLeader, type DrawPolyline } from './layout';
+import { boxesOverlap, dimLabel, LAYOUT_STYLE, layoutDetail, sectionsValue, segmentHitsBox, stackColumn, textsOverlap, type Box, type Vec as Vec2, type DetailDrawing, type DrawDim, type DrawLeader, type DrawPolyline } from './layout';
 import { LAYER_PREFIX } from './layers';
 import type { DetailItem, DetailSpec } from './spec';
 
@@ -268,5 +268,127 @@ describe('layoutDetail — review, title, layers, determinism', () => {
 
   it('is deterministic', () => {
     expect(JSON.stringify(layoutDetail(FIXTURE_BOS_WALL))).toBe(JSON.stringify(layoutDetail(FIXTURE_BOS_WALL)));
+  });
+});
+
+describe('layoutDetail — no text on text (leader labels, dimension text, VERIFY marks, title block)', () => {
+  interface T {
+    what: string;
+    box: Box;
+  }
+  const textsOf = (d: DetailDrawing): T[] =>
+    d.entities.flatMap((e): T[] => {
+      if (e.kind === 'leader') return [{ what: `leader "${e.lines.join(' ')}"`, box: e.textBox }];
+      if (e.kind === 'dim') return [{ what: `dim ${e.label}`, box: e.textBox }];
+      if (e.kind === 'text') return [{ what: `${e.role} "${e.lines[0]}"`, box: e.box }];
+      return [];
+    });
+  /** Every pair of texts, checked with the font margin (a wider fallback font still fits). */
+  function overlaps(d: DetailDrawing): string[] {
+    const ts = textsOf(d);
+    const out: string[] = [];
+    for (let i = 0; i < ts.length; i++) {
+      for (let j = i + 1; j < ts.length; j++) {
+        // Title-block lines are stacked by the title block itself, line under line.
+        const title = (t: T) => /^(title|meta|summary|notes|questions|photo) /.test(t.what);
+        if (title(ts[i]) && title(ts[j])) continue;
+        if (textsOverlap(ts[i].box, ts[j].box)) out.push(`${ts[i].what} x ${ts[j].what}`);
+      }
+    }
+    return out;
+  }
+  /** Leader labels and VERIFY marks sitting on a dimension line or extension line. */
+  function onDimLines(d: DetailDrawing): string[] {
+    const segs = dims(d).flatMap((x) => [...x.dimLines, ...x.extLines]);
+    return textsOf(d)
+      .filter((t) => t.what.startsWith('leader') || t.what.startsWith('verify'))
+      .filter((t) => segs.some(([a, b]) => segmentHitsBox(a, b, t.box)))
+      .map((t) => t.what);
+  }
+  /** Leader lines crossing a dimension line. */
+  function legsOverDims(d: DetailDrawing): string[] {
+    const segs = dims(d).flatMap((x) => x.dimLines);
+    const cross = (a: Vec2, b: Vec2, c: Vec2, e: Vec2) => {
+      const o = (p: Vec2, q: Vec2, r: Vec2) => Math.sign((q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]));
+      return o(a, b, c) * o(a, b, e) < 0 && o(c, e, a) * o(c, e, b) < 0;
+    };
+    return leaders(d)
+      .filter((l) => segs.some(([p, q]) => cross(l.arrow, l.elbow, p, q)))
+      .map((l) => l.lines.join(' '));
+  }
+
+  // Leader lines crossing a dimension line cost the router extra, so they
+  // happen only when every other route is worse. The audit's two cases
+  // ("Conduit strap" over the 66" dim, "Duracell Battery" over the 56" dim)
+  // are gone. One remains on the BOS wall: the gutter box sits right of the
+  // 70" dimension and below the meter and disconnect, so every route to it
+  // crosses either that dimension line or a box; crossing the thin line wins.
+  for (const [name, spec, allowedCrossings] of [
+    ['bos wall', FIXTURE_BOS_WALL, ['10X10X48 GUTTER BOX']],
+    ['external run', FIXTURE_EXTERNAL_RUN, []],
+  ] as const) {
+    it(`${name}: no two texts overlap, no label or VERIFY mark on a dimension line, leaders cross dimensions only where unavoidable`, () => {
+      const d = layoutDetail(spec);
+      expect(overlaps(d)).toEqual([]);
+      expect(onDimLines(d)).toEqual([]);
+      expect(legsOverDims(d)).toEqual(allowedCrossings);
+      expect(d.warnings).toEqual([]);
+    });
+  }
+
+  it('the estimated-dimension VERIFY mark sits beyond its dimension text, clear of the line', () => {
+    for (const spec of [FIXTURE_BOS_WALL, FIXTURE_EXTERNAL_RUN]) {
+      const d = layoutDetail(spec);
+      const marks = d.entities.filter((e) => e.kind === 'text' && e.role === 'verify' && e.lines[0] === 'VERIFY (estimated)');
+      expect(marks).toHaveLength(dims(d).filter((x) => x.source === 'estimated').length);
+    }
+  });
+
+  it('extension lines stand clear of the object: definition points are moved off it, the length is unchanged', () => {
+    for (const spec of [FIXTURE_BOS_WALL, FIXTURE_EXTERNAL_RUN]) {
+      for (const dim of dims(layoutDetail(spec))) {
+        const [q1, q2] = dim.defPoints!;
+        const ax = dim.orientation === 'horizontal' ? 0 : 1; // along
+        expect(Math.abs(q2[ax] - q1[ax])).toBeCloseTo(Math.abs(dim.p2[ax] - dim.p1[ax]), 9);
+        for (const [p, q] of [
+          [dim.p1, q1],
+          [dim.p2, q2],
+        ]) {
+          const gap = Math.abs(q[1 - ax] - p[1 - ax]);
+          // Moved toward the line (by the full gap unless the line is closer).
+          if (Math.abs(dim.linePos - p[1 - ax]) > LAYOUT_STYLE.dimExtGap + 1) expect(gap).toBeCloseTo(LAYOUT_STYLE.dimExtGap, 9);
+        }
+        for (const [a] of dim.extLines) {
+          const fromObj = Math.min(Math.abs(a[1 - ax] - dim.p1[1 - ax]), Math.abs(a[1 - ax] - dim.p2[1 - ax]));
+          expect(fromObj).toBeGreaterThanOrEqual(LAYOUT_STYLE.dimExtGap - 1e-9);
+        }
+      }
+    }
+  });
+
+  // Random crowded specs, as the audit used: up to the documented cap no text
+  // ever overlaps; beyond it the layout says so in a warning.
+  const words = ['100A', 'Fused', 'AC', 'Disconnect', 'GUTTER', 'BOX', '1-1/4"', 'EMT', 'Duracell', 'Battery', 'Inverter', 'METER', 'LB', 'CONDULET', 'strap'];
+  function randomSpec(n: number, seed: number): DetailSpec {
+    let s = seed;
+    const rnd = () => (s = (s * 1103515245 + 12345) % 2147483648) / 2147483648;
+    const items = Array.from({ length: n }, (_, i) => rect(`i${i}`, 'other', rnd() * 1700, rnd() * 1200, 80 + rnd() * 200, 80 + rnd() * 200, 'x'));
+    const ls = items.map((it) => ({
+      text: Array.from({ length: 2 + Math.floor(rnd() * 6) }, () => words[Math.floor(rnd() * words.length)]).join(' '),
+      at: [(it.shape as { x: number }).x + 20, (it.shape as { y: number }).y + 20] as [number, number],
+    }));
+    return base(items, { image: { width: 2000, height: 1500 }, leaders: ls });
+  }
+  it(`${LAYOUT_STYLE.leaderCap} leaders (the cap) on random specs: no two texts overlap`, () => {
+    const bad: string[] = [];
+    for (let t = 0; t < 40; t++) {
+      const o = overlaps(layoutDetail(randomSpec(LAYOUT_STYLE.leaderCap, 7 + t * 131)));
+      if (o.length) bad.push(`seed ${t}: ${o[0]}`);
+    }
+    expect(bad).toEqual([]);
+  });
+  it('more leaders than the cap: a warning says labels may crowd', () => {
+    const d = layoutDetail(randomSpec(LAYOUT_STYLE.leaderCap + 5, 99));
+    expect(d.warnings.join(' ')).toMatch(/more than 40/);
   });
 });

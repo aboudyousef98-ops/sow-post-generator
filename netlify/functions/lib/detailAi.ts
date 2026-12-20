@@ -2,23 +2,28 @@
 // the Anthropic call, and the mock spec. Pure apart from the injected client.
 //
 // MODE (aiMode) — decided from env only, never from a request:
-//   'mock'  DETAIL_AI_MOCK=1 (explicit; refused when CONTEXT says production),
-//           OR the key is absent AND we are positively identified as local or
-//           preview (see isLocalOrPreview).
-//   'live'  ANTHROPIC_API_KEY is set (and mock was not asked for).
-//   'off'   no key and not clearly local/preview -> "AI not configured".
-// Production can therefore never fall into mock by forgetting the key: with
-// no key it is 'off'. It reaches mock only if somebody sets DETAIL_AI_MOCK=1
-// by hand, and even then not when CONTEXT=production.
+//   'live'  ANTHROPIC_API_KEY is set, unless the mock flag below applies.
+//   'mock'  ONLY inside a positively identified non-production deploy
+//           (mockAllowed): either DETAIL_AI_MOCK=1 (beats a key there, so
+//           local dev / previews can avoid spending), or no key at all.
+//   'off'   no key and mock not allowed -> "AI not configured".
+// Outside mockAllowed, DETAIL_AI_MOCK is ignored: production with a key is
+// live, production without a key is off. Nothing can put production in mock.
 //
-// "Local or preview" cannot lean on CONTEXT alone: store.ts records that
-// CONTEXT did not reliably read "production" inside the Functions runtime
-// (2026-11-17). So the positive signals are the ones this project already
-// relies on to keep non-production off production data: BLOBS_STORE_NAME set
-// to something other than 'sowpost' (the dashboard sets "sowpost-test" for
-// previews and local dev), NETLIFY_DEV=true (netlify dev), or CONTEXT in
-// {dev, deploy-preview, branch-deploy}. An UNSET store name means "sowpost" =
-// production, so it is not a signal. CONTEXT=production vetoes the lot.
+// mockAllowed needs BOTH of:
+//   1. the resolved Blobs store is not the production store. store.ts resolves
+//      BLOBS_STORE_NAME || 'sowpost'; unset, blank or "sowpost" all mean the
+//      production store (the dashboard sets "sowpost-test" for previews and
+//      local dev). This is the signal this project already trusts to keep
+//      non-production off production data.
+//   2. a positive local/preview signal: NETLIFY_DEV=true (netlify dev) or
+//      CONTEXT in {dev, deploy-preview, branch-deploy}.
+// and CONTEXT=production vetoes it outright. CONTEXT alone is not trusted:
+// store.ts records that it did not reliably read "production" inside the
+// Functions runtime (2026-11-17), hence rule 1. If CONTEXT is missing in a
+// preview's functions, mock is simply unavailable there (fails safe to 'off'
+// / 'live').
+// The same gate guards DETAIL_GENERATE_INLINE (detailGenerate.ts).
 
 import { DETAIL_CATEGORIES, ITEM_KINDS, ITEM_TYPES, SCALE_SOURCES, DIM_SOURCES, validateSpec } from '../../../src/lib/detail/spec';
 import type { DetailSpec } from '../../../src/lib/detail/spec';
@@ -32,18 +37,18 @@ export const NOT_CONFIGURED = 'AI not configured';
 export const DEFAULT_MODEL = 'claude-opus-5-5';
 export const MAX_KNOWN_DIMENSION = 200;
 
-export function isLocalOrPreview(env: Env): boolean {
+/** True only when the resolved store is not production AND local/preview is positively identified. */
+export function mockAllowed(env: Env): boolean {
   if (env.CONTEXT === 'production') return false;
-  const store = env.BLOBS_STORE_NAME?.trim();
-  if (store && store !== 'sowpost') return true;
-  if (env.NETLIFY_DEV === 'true') return true;
-  return env.CONTEXT === 'dev' || env.CONTEXT === 'deploy-preview' || env.CONTEXT === 'branch-deploy';
+  const store = (env.BLOBS_STORE_NAME ?? '').trim();
+  if (!store || store === 'sowpost') return false;
+  return env.NETLIFY_DEV === 'true' || env.CONTEXT === 'dev' || env.CONTEXT === 'deploy-preview' || env.CONTEXT === 'branch-deploy';
 }
 
 export function aiMode(env: Env = process.env): AiMode {
-  if (env.DETAIL_AI_MOCK === '1') return env.CONTEXT === 'production' ? 'off' : 'mock';
-  if (env.ANTHROPIC_API_KEY?.trim()) return 'live';
-  return isLocalOrPreview(env) ? 'mock' : 'off';
+  const hasKey = !!env.ANTHROPIC_API_KEY?.trim();
+  if (mockAllowed(env) && (env.DETAIL_AI_MOCK === '1' || !hasKey)) return 'mock';
+  return hasKey ? 'live' : 'off';
 }
 
 export function detailModel(env: Env = process.env): string {
@@ -218,9 +223,17 @@ export const DETAIL_OUTPUT_SCHEMA = {
 
 // ---- the call ---------------------------------------------------------------
 
-/** The part of the Anthropic client this feature uses (so tests can inject a fake). */
+/**
+ * The part of the Anthropic client this feature uses (so tests can inject a
+ * fake): the streaming helper and its accumulated final message. Streaming,
+ * because adaptive thinking at effort high counts against max_tokens and a
+ * hard photo can think for minutes; a long non-streamed request risks the
+ * HTTP timeout and needs a low max_tokens.
+ */
 export interface AnthropicLike {
-  messages: { create(params: Record<string, unknown>): Promise<AnthropicMessageLike> };
+  messages: {
+    stream(params: Record<string, unknown>, options?: { signal?: AbortSignal }): { finalMessage(): Promise<AnthropicMessageLike> };
+  };
 }
 export interface AnthropicMessageLike {
   content: Array<{ type: string; text?: string }>;
@@ -229,13 +242,28 @@ export interface AnthropicMessageLike {
   usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number | null; cache_creation_input_tokens?: number | null };
 }
 
+// ---- timing -----------------------------------------------------------------
+// Everything must end before the entry is reported "timed out" (the stale
+// window, STALE_GENERATING_MS in detailStore.ts, 12 min), and that before
+// Netlify kills the background function (15 min). The SDK's own timeout
+// covers each attempt only up to the response headers, so the WHOLE call -
+// retries and the streamed body included - is bounded by an abort signal.
+//   per attempt (headers) 4 min x (1 + 1 retry) = 8 min <= deadline 10 min
+//   deadline 10 min < stale 12 min < background limit 15 min
+export const AI_ATTEMPT_TIMEOUT_MS = 4 * 60 * 1000;
+export const AI_MAX_RETRIES = 1;
+export const AI_CALL_DEADLINE_MS = 10 * 60 * 1000;
+export const BACKGROUND_LIMIT_MS = 15 * 60 * 1000;
+/** Streaming, so give the model room: thinking + the JSON answer share this. */
+export const AI_MAX_TOKENS = 64000;
+export const AI_TOO_SLOW = 'The AI took too long to answer. Try again.';
+
 /** Plain-words failure, safe to store and show. Never carries a provider body. */
 export class DetailAiError extends Error {}
 
 export async function createAnthropicClient(apiKey: string): Promise<AnthropicLike> {
   const { default: Anthropic } = await import('@anthropic-ai/sdk');
-  // 9 minutes: inside the 15-minute background limit; one SDK retry for 429/5xx.
-  return new Anthropic({ apiKey, timeout: 9 * 60 * 1000, maxRetries: 1 }) as unknown as AnthropicLike;
+  return new Anthropic({ apiKey, timeout: AI_ATTEMPT_TIMEOUT_MS, maxRetries: AI_MAX_RETRIES }) as unknown as AnthropicLike;
 }
 
 /** Provider/SDK error -> a short plain sentence. Looks at the HTTP status only. */
@@ -256,6 +284,8 @@ export interface ModelCallArgs {
   model: string;
   image: { bytes: Buffer; type: ImageType; width: number; height: number };
   knownDimension: string;
+  /** Whole-call deadline (tests shorten it). */
+  deadlineMs?: number;
 }
 
 export interface ModelCallResult {
@@ -273,24 +303,37 @@ export async function callDetailModel(a: ModelCallArgs): Promise<ModelCallResult
       : 'No known dimension was given.\n') +
     'Return the drawing spec.';
   let msg: AnthropicMessageLike;
+  const signal = AbortSignal.timeout(a.deadlineMs ?? AI_CALL_DEADLINE_MS);
   try {
-    msg = await a.client.messages.create({
-      model: a.model,
-      max_tokens: 16000,
-      thinking: { type: 'adaptive' },
-      output_config: { effort: 'high', format: { type: 'json_schema', schema: DETAIL_OUTPUT_SCHEMA } },
-      system: SYSTEM_PROMPT,
-      messages: [
-        {
-          role: 'user',
-          content: [
-            { type: 'image', source: { type: 'base64', media_type: a.image.type, data: a.image.bytes.toString('base64') } },
-            { type: 'text', text },
-          ],
-        },
-      ],
-    });
+    const stream = a.client.messages.stream(
+      {
+        model: a.model,
+        max_tokens: AI_MAX_TOKENS,
+        thinking: { type: 'adaptive' },
+        output_config: { effort: 'high', format: { type: 'json_schema', schema: DETAIL_OUTPUT_SCHEMA } },
+        system: SYSTEM_PROMPT,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'image',
+                source: { type: 'base64', media_type: a.image.type, data: a.image.bytes.toString('base64') },
+                // Second guard behind fitsModelImage: if the API would resize
+                // this photo (our pixel coordinates would then be wrong), it
+                // answers 400 instead of resizing silently.
+                transformations: { oversized_image: 'error' },
+              },
+              { type: 'text', text },
+            ],
+          },
+        ],
+      },
+      { signal },
+    );
+    msg = await stream.finalMessage();
   } catch (err) {
+    if (signal.aborted) throw new DetailAiError(AI_TOO_SLOW);
     throw new DetailAiError(describeProviderError(err));
   }
   if (msg.stop_reason === 'refusal') throw new DetailAiError('The AI declined to read this photo.');

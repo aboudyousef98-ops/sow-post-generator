@@ -103,6 +103,8 @@ export interface DrawLeader extends OnLayer {
   /** Which way the landing points; the text is on this side. 'right' = text left-aligned. */
   side: 'left' | 'right';
   lines: string[];
+  /** The label as given, before wrapping (so a shortened label never gains spaces where wrapping broke a word). */
+  text?: string;
   textHeight: number;
   arrowSize: number;
   landingGap: number;
@@ -136,6 +138,14 @@ export interface DrawDim extends OnLayer {
   textMoved: boolean;
   textHeight: number;
   textBox: Box;
+  /**
+   * Definition points for the DXF (groups 13/14): p1 / p2 moved across the
+   * dimension by LAYOUT_STYLE.dimExtGap toward the dimension line, so the
+   * extension lines stand clear of the object even when AutoCAD regenerates
+   * them with the locked (tiny) DIMEXO. The measured length is unchanged.
+   * Absent on drawings from older layouts: use p1 / p2.
+   */
+  defPoints?: [Vec, Vec];
   extLines: [Vec, Vec][];
   dimLines: [Vec, Vec][];
   /** Closed filled arrowhead triangles (tip first). */
@@ -187,11 +197,33 @@ export const LAYOUT_STYLE = {
   dimArrowSize: 1.0,
   dimExo: 0.04,
   dimExe: 0.04,
+  /**
+   * Visible gap between the object and its extension lines. Not a style
+   * value (SECTIONS keeps DIMEXO 0.04): the definition points themselves are
+   * placed this far off the object (DrawDim.defPoints).
+   */
+  dimExtGap: 1.5,
+  /** Nearest a dimension line may sit to the outside of what it measures. */
+  dimMinOffset: 10,
   dimRound: 0.5,
   dimColor: 7,
   titleHeight: 3.67,
   bodyHeight: 2.42,
   reviewHeight: 1.5,
+  /**
+   * Collision margin for text. Layout measures Arial; a viewer that falls
+   * back to a wider font (DejaVu Sans in the ezdxf/PNG check, ~12% wider)
+   * must still show no overlap, so text boxes are compared with this much
+   * extra size on every side (fraction of the box size, plus clearance).
+   */
+  textFit: 0.08,
+  textClear: 0.4,
+  /**
+   * Leader labels the layout guarantees to place without any text overlap
+   * (tested with random specs). The spec allows up to 60; past this cap a
+   * crowded drawing can still overlap and gets a warning.
+   */
+  leaderCap: 40,
   /** Linetype scale for the HIDDEN layer (pattern is 0.375 long). */
   hiddenLtScale: 8,
 } as const;
@@ -229,6 +261,24 @@ const grow = (b: Box, d: number): Box => ({ x0: b.x0 - d, y0: b.y0 - d, x1: b.x1
 
 export function boxesOverlap(a: Box, b: Box): boolean {
   return a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+}
+
+/**
+ * A text box as collision checks see it: grown along its long side by
+ * LAYOUT_STYLE.textFit of its length (a wider fallback font) and by
+ * textClear on every side.
+ */
+export function textInk(b: Box): Box {
+  const w = b.x1 - b.x0;
+  const h = b.y1 - b.y0;
+  const dx = (w >= h ? w * S.textFit : 0) + S.textClear;
+  const dy = (h > w ? h * S.textFit : 0) + S.textClear;
+  return { x0: b.x0 - dx, x1: b.x1 + dx, y0: b.y0 - dy, y1: b.y1 + dy };
+}
+
+/** Two texts too close to read apart (see textInk). */
+export function textsOverlap(a: Box, b: Box): boolean {
+  return boxesOverlap(textInk(a), textInk(b));
 }
 
 function distOutside(p: Vec, b: Box): number {
@@ -513,6 +563,16 @@ export function layoutDetail(input: DetailSpec, opts: LayoutOptions = {}): Detai
   const dims: DrawDim[] = [];
   const dimArgs: { p1: Vec; p2: Vec; horizontal: boolean; side: number; source: DimSource; measured: number }[] = [];
   const placedDimBoxes: Box[] = [];
+  // Leader targets: a horizontal dimension line ABOVE a target is crossed by
+  // that label's line on its way to the row of labels above the drawing, so
+  // when the other side has fewer such targets, dimension from that side.
+  const leaderTargets = spec.leaders.map((l) => remap(toIn(l.at), false).p);
+  const crossedTargets = (p1: Vec, p2: Vec, horizontal: boolean, L: number): number => {
+    if (!horizontal) return 0;
+    const u1 = Math.min(p1[0], p2[0]);
+    const u2 = Math.max(p1[0], p2[0]);
+    return leaderTargets.filter((t) => t[0] > u1 && t[0] < u2 && t[1] < L).length;
+  };
   spec.dims.forEach((d, i) => {
     const p1 = remap(toIn(d.from), true).p;
     const p2 = remap(toIn(d.to), true).p;
@@ -525,11 +585,15 @@ export function layoutDetail(input: DetailSpec, opts: LayoutOptions = {}): Detai
     const across = (p: Vec) => (horizontal ? p[1] : p[0]);
     const lo = Math.min(across(p1), across(p2));
     const hi = Math.max(across(p1), across(p2));
-    const pref = preferredDimSide(p1, p2, horizontal, rects, geomBox);
+    const firm = preferredDimSide(p1, p2, horizontal, rects, geomBox);
+    let pref = firm.side;
+    if (!firm.edge && crossedTargets(p1, p2, horizontal, pref > 0 ? lo - S.dimMinOffset : hi + S.dimMinOffset) < crossedTargets(p1, p2, horizontal, pref > 0 ? hi + S.dimMinOffset : lo - S.dimMinOffset)) {
+      pref = pref > 0 ? -1 : 1;
+    }
     let chosen: DrawDim | null = null;
     let chosenSide: number = pref;
     for (const side of [pref, -pref]) {
-      for (let off = 8; off <= 44 && !chosen; off += 2) {
+      for (let off = S.dimMinOffset; off <= 44 && !chosen; off += 2) {
         const L = side > 0 ? hi + off : lo - off;
         const cand = buildDim(p1, p2, horizontal, L, side, d.source, measured);
         if (!dimCollides(cand, obstacleBoxes, segments, placedDimBoxes)) {
@@ -541,7 +605,7 @@ export function layoutDetail(input: DetailSpec, opts: LayoutOptions = {}): Detai
     }
     if (!chosen) {
       warnings.push(`Dimension ${i + 1} overlaps other geometry; check its position.`);
-      chosen = buildDim(p1, p2, horizontal, pref > 0 ? hi + 8 : lo - 8, pref, d.source, measured);
+      chosen = buildDim(p1, p2, horizontal, pref > 0 ? hi + S.dimMinOffset : lo - S.dimMinOffset, pref, d.source, measured);
     }
     dims.push(chosen);
     dimArgs.push({ p1, p2, horizontal, side: chosenSide, source: d.source, measured });
@@ -553,12 +617,18 @@ export function layoutDetail(input: DetailSpec, opts: LayoutOptions = {}): Detai
   addBox(inner, geomBox);
   for (const b of placedDimBoxes) addBox(inner, b);
   const runs = geom.filter((g): g is DrawPolyline => g.kind === 'polyline' && !g.closed && g.layer !== 'SOW-DETAIL-GEOM-WALL').map((g) => g.points);
+  const dimSegs: [Vec, Vec][] = dims.flatMap((d) => [...d.dimLines, ...d.extLines]);
   const leaders = placeLeaders(
     spec.leaders.map((l) => ({ text: l.text, arrow: remap(toIn(l.at), false).p })),
     inner,
     [...obstacleBoxes, ...dims.map((d) => d.textBox)],
     runs,
+    dimSegs,
+    dims.map((d) => d.textBox),
   );
+  if (leaders.length > S.leaderCap) {
+    warnings.push(`${leaders.length} labels is more than ${S.leaderCap}; some may crowd each other. Check the labels.`);
+  }
 
   // A leader through a dimension's text: slide the text along its line.
   dims.forEach((d, k) => {
@@ -583,8 +653,45 @@ export function layoutDetail(input: DetailSpec, opts: LayoutOptions = {}): Detai
     }
   });
 
-  // 5. review marks.
+  // 5. review marks. Each VERIFY text tries a list of positions and takes the
+  // first that overlaps no other text (leader labels, dimension text, other
+  // VERIFY marks) and crosses no dimension or leader line; geometry lines are
+  // avoided too when possible.
   const review: DrawEntity[] = [];
+  const takenText: Box[] = [...leaders.map((l) => l.textBox), ...dims.map((d) => d.textBox)];
+  const hardSegs: [Vec, Vec][] = [
+    ...dims.flatMap((d) => [...d.dimLines, ...d.extLines]),
+    ...leaders.flatMap((l): [Vec, Vec][] => [
+      [l.arrow, l.elbow],
+      [l.elbow, l.landingEnd],
+    ]),
+  ];
+  const softSegs: [Vec, Vec][] = [...segments];
+  const verify = (cands: [Vec, Attach][], lines: string[]): DrawText => {
+    const texts = cands.map(([at, attach]) => makeText('SOW-DETAIL-REVIEW', 'verify', [clean(at[0]), clean(at[1])], attach, S.reviewHeight, lines, 'Arial'));
+    const free = (t: DrawText, segs: [Vec, Vec][]) =>
+      !takenText.some((b) => textsOverlap(t.box, b)) && !segs.some(([p, q]) => segmentHitsBox(p, q, grow(t.box, 0.3)));
+    const pickT = texts.find((t) => free(t, [...hardSegs, ...softSegs])) ?? texts.find((t) => free(t, hardSegs));
+    if (!pickT) warnings.push(`A "${lines[0]}" mark could not be placed clear of other text; check it.`);
+    const t = pickT ?? texts[0];
+    takenText.push(t.box);
+    return t;
+  };
+  const around = (g: Box, d: number): [Vec, Attach][] => {
+    const out: [Vec, Attach][] = [];
+    for (let k = 0; k < 4; k++) {
+      const up = k * (S.reviewHeight * 2);
+      out.push(
+        [[g.x0, g.y1 + d + up], 'BL'],
+        [[g.x1, g.y1 + d + up], 'BR'],
+        [[g.x0, g.y0 - d - up], 'TL'],
+        [[g.x1, g.y0 - d - up], 'TR'],
+        [[g.x1 + d, g.y1 - up], 'TL'],
+        [[g.x0 - d, g.y1 - up], 'TR'],
+      );
+    }
+    return out;
+  };
   for (const item of spec.items) {
     if (item.confidence >= LOW_CONFIDENCE) continue;
     const e = geom.find((g) => (g.kind === 'polyline' || g.kind === 'circle') && g.itemId === item.id);
@@ -599,21 +706,37 @@ export function layoutDetail(input: DetailSpec, opts: LayoutOptions = {}): Detai
       }
       const c: Vec = [clean((best[0][0] + best[1][0]) / 2), clean((best[0][1] + best[1][1]) / 2)];
       review.push({ kind: 'circle', layer: 'SOW-DETAIL-REVIEW', center: c, r: 2.5 });
-      review.push(makeText('SOW-DETAIL-REVIEW', 'verify', [c[0] + 3, c[1] + 2], 'BL', S.reviewHeight, what, 'Arial'));
+      const ring: Box = { x0: c[0] - 2.5, y0: c[1] - 2.5, x1: c[0] + 2.5, y1: c[1] + 2.5 };
+      review.push(verify([[[c[0] + 3, c[1] + 2], 'BL'], ...around(ring, 0.5)], what));
       continue;
     }
     const b = entityBox(e);
     const g = grow(b, 1);
     review.push({ kind: 'polyline', layer: 'SOW-DETAIL-REVIEW', points: boxPoints(g), closed: true });
-    review.push(makeText('SOW-DETAIL-REVIEW', 'verify', [g.x0, g.y1 + 0.3], 'BL', S.reviewHeight, what, 'Arial'));
+    review.push(verify(around(g, 0.3), what));
   }
-  for (const d of dims) {
-    if (d.source !== 'estimated') continue;
+  dims.forEach((d, k) => {
+    if (d.source !== 'estimated') return;
     const g = grow(d.textBox, 0.4);
     review.push({ kind: 'polyline', layer: 'SOW-DETAIL-REVIEW', points: boxPoints(g), closed: true });
-    const at: Vec = d.orientation === 'horizontal' ? [g.x1 + 0.4, d.textAt[1]] : [d.textAt[0], g.y1 + 0.4];
-    review.push(makeText('SOW-DETAIL-REVIEW', 'verify', at, d.orientation === 'horizontal' ? 'ML' : 'BC', S.reviewHeight, ['VERIFY (estimated)'], 'Arial'));
-  }
+    // Beyond the dimension text on the free side of the dimension line
+    // (away from the object), then the other side, then slid along.
+    const side = dimArgs[k].side > 0 ? 1 : -1;
+    const off = 0.8;
+    const cx = (g.x0 + g.x1) / 2;
+    const cy = (g.y0 + g.y1) / 2;
+    const cands: [Vec, Attach][] = [];
+    const slides = [0, ...Array.from({ length: 10 }, (_, i) => (i + 1) * 3).flatMap((v) => [v, -v])];
+    for (const s2 of [side, -side]) {
+      for (const lift of [0, 3]) {
+        for (const slide of slides) {
+          if (d.orientation === 'horizontal') cands.push(s2 > 0 ? [[cx + slide, g.y1 + off + lift], 'BC'] : [[cx + slide, g.y0 - off - lift], 'TC']);
+          else cands.push(s2 > 0 ? [[g.x1 + off + lift, cy + slide], 'ML'] : [[g.x0 - off - lift, cy + slide], 'MR']);
+        }
+      }
+    }
+    review.push(verify(cands, ['VERIFY (estimated)']));
+  });
 
   // 6. title block below everything that plots, and below the photo frame.
   const content = emptyBox();
@@ -729,7 +852,17 @@ function squareUp(pts: Vec[], attached: boolean[]): void {
 
 // ---- dimensions -------------------------------------------------------------------
 
-function preferredDimSide(p1: Vec, p2: Vec, horizontal: boolean, rects: RectMap[], geomBox: Box): 1 | -1 {
+/** Which side to dimension from; `edge` = decided by a box edge (firm), else a centre guess. */
+function preferredDimSide(p1: Vec, p2: Vec, horizontal: boolean, rects: RectMap[], geomBox: Box): { side: 1 | -1; edge: boolean } {
+  const side = edgeDimSide(p1, p2, horizontal, rects);
+  if (side) return { side, edge: true };
+  const ax = horizontal ? 1 : 0;
+  const mid = (p1[ax] + p2[ax]) / 2;
+  const centre = horizontal ? (geomBox.y0 + geomBox.y1) / 2 : (geomBox.x0 + geomBox.x1) / 2;
+  return { side: mid < centre ? -1 : 1, edge: false };
+}
+
+function edgeDimSide(p1: Vec, p2: Vec, horizontal: boolean, rects: RectMap[]): 1 | -1 | 0 {
   const ax = horizontal ? 1 : 0; // the coordinate across the dimension line
   const v1 = p1[ax];
   const v2 = p2[ax];
@@ -751,9 +884,7 @@ function preferredDimSide(p1: Vec, p2: Vec, horizontal: boolean, rects: RectMap[
       if (Math.abs(p[ax] - hi) < 1e-6) return 1;
     }
   }
-  const mid = (v1 + v2) / 2;
-  const centre = horizontal ? (geomBox.y0 + geomBox.y1) / 2 : (geomBox.x0 + geomBox.x1) / 2;
-  return mid < centre ? -1 : 1;
+  return 0;
 }
 
 function buildDim(p1: Vec, p2: Vec, horizontal: boolean, L: number, side: number, source: DimSource, measured: number, shift = 0): DrawDim {
@@ -769,11 +900,16 @@ function buildDim(p1: Vec, p2: Vec, horizontal: boolean, L: number, side: number
   const tw = textWidth(label, th);
 
   const extLines: [Vec, Vec][] = [];
+  const defs: Vec[] = [];
   for (const p of [p1, p2]) {
     const w = across(p);
     const dir = Math.sign(L - w);
-    if (dir === 0 || Math.abs(L - w) <= S.dimExo) continue;
-    extLines.push([W(along(p), w + dir * S.dimExo), W(along(p), L + dir * S.dimExe)]);
+    // Definition point off the object by dimExtGap (never past the line).
+    const gap = Math.min(S.dimExtGap, Math.max(0, Math.abs(L - w) - S.dimExo - 0.5));
+    const wd = w + dir * gap;
+    defs.push(W(along(p), wd));
+    if (dir === 0 || Math.abs(L - wd) <= S.dimExo) continue;
+    extLines.push([W(along(p), wd + dir * S.dimExo), W(along(p), L + dir * S.dimExe)]);
   }
 
   const arrowsInside = span >= 2 * asz + 0.5;
@@ -804,6 +940,7 @@ function buildDim(p1: Vec, p2: Vec, horizontal: boolean, L: number, side: number
     orientation: horizontal ? 'horizontal' : 'vertical',
     p1,
     p2,
+    defPoints: [defs[0], defs[1]],
     linePos: clean(L),
     measured,
     shown: sectionsValue(measured),
@@ -896,7 +1033,7 @@ function distToSegment(p: Vec, a: Vec, b: Vec): number {
   return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
 }
 
-function placeLeaders(input: LeaderIn[], inner: Box, boxes: Box[], runs: Vec[][]): DrawLeader[] {
+function placeLeaders(input: LeaderIn[], inner: Box, boxes: Box[], runs: Vec[][], dimSegs: [Vec, Vec][] = [], dimTexts: Box[] = []): DrawLeader[] {
   const h = S.leaderTextHeight;
   const elbowX = { left: clean(Math.floor(inner.x0) - S.leaderColumnGap), right: clean(Math.ceil(inner.x1) + S.leaderColumnGap) };
   const rowY = clean(Math.ceil(inner.y1) + S.leaderColumnGap);
@@ -937,6 +1074,7 @@ function placeLeaders(input: LeaderIn[], inner: Box, boxes: Box[], runs: Vec[][]
       landingEnd,
       side,
       lines: l.lines,
+      text: l.text,
       textHeight: h,
       arrowSize: S.leaderArrowSize,
       landingGap: S.leaderLandingGap,
@@ -961,7 +1099,8 @@ function placeLeaders(input: LeaderIn[], inner: Box, boxes: Box[], runs: Vec[][]
     }
     // Row above the drawing: elbows wanted straight above the arrows, text to the right.
     const row = labels.filter((_, i) => assign[i] === 'top').sort((a, b) => arrowOf(a.idx)[0] - arrowOf(b.idx)[0] || a.idx - b.idx);
-    const slotLen = (l: (typeof labels)[number]) => S.leaderDogleg + S.leaderLandingGap + l.width + S.leaderRowGap;
+    // The text measured with the font margin, so a wider fallback font still clears the next label.
+    const slotLen = (l: (typeof labels)[number]) => S.leaderDogleg + S.leaderLandingGap + l.width * (1 + 2 * S.textFit) + S.leaderRowGap;
     const lefts = stackColumn(row.map((l) => ({ desiredTop: -arrowOf(l.idx)[0], len: slotLen(l) }))).map((t) => -t);
     row.forEach((l, i) => {
       out[l.idx] = make(l, 'top', [clean(lefts[i]), rowY]);
@@ -980,9 +1119,16 @@ function placeLeaders(input: LeaderIn[], inner: Box, boxes: Box[], runs: Vec[][]
       c += Math.hypot(l.arrow[0] - labels[i].arrow[0], l.arrow[1] - labels[i].arrow[1]) * 0.05;
       for (let j = i + 1; j < ls.length; j++) {
         if (segmentsCross(l.arrow, l.elbow, ls[j].arrow, ls[j].elbow)) c += 100;
-        if (boxesOverlap(grow(l.textBox, 0.25), ls[j].textBox)) c += 1000;
+        if (textsOverlap(l.textBox, ls[j].textBox)) c += 1000;
       }
-      for (const b of boxes) if (boxesOverlap(l.textBox, b)) c += 1000;
+      const ink = textInk(l.textBox);
+      for (const b of boxes) if (boxesOverlap(ink, b)) c += 1000;
+      for (const b of dimTexts) if (textsOverlap(l.textBox, b)) c += 1000;
+      // Dimension lines: a leader crossing one is hard to read; text on one is unreadable.
+      for (const [p, q] of dimSegs) {
+        if (segmentsCross(l.arrow, l.elbow, p, q) || segmentsCross(l.elbow, l.landingEnd, p, q)) c += 300;
+        if (segmentHitsBox(p, q, ink)) c += 1000;
+      }
     });
     return c;
   };
