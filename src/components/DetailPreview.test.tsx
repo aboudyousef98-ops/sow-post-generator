@@ -59,6 +59,20 @@ describe('DetailPreview', () => {
     expect(rotated).toBe(true);
   });
 
+  it('is left-to-right whatever the page direction, and carries the date it is given in the title block', () => {
+    const { container } = render(
+      <div dir="rtl">
+        <DetailPreview spec={FIXTURE_BOS_WALL} date="2026-12-20" />
+      </div>,
+    );
+    const svg = container.querySelector('svg')!;
+    expect(svg.getAttribute('direction')).toBe('ltr');
+    expect(svg.textContent).toContain('2026-12-20');
+    expect(container.querySelector('svg')!.textContent).toBe(
+      render(<DetailPreview spec={FIXTURE_BOS_WALL} date="2026-12-20" />).container.querySelector('svg')!.textContent,
+    );
+  });
+
   it('a spec the layout rejects shows a plain message instead of throwing', () => {
     const bad = null as unknown as DetailSpec;
     render(<DetailPreview spec={bad} title="Broken" />);

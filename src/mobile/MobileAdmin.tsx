@@ -332,7 +332,7 @@ export default function MobileAdmin({
         {seg === 'users' && <UsersTab session={session} toast={(t) => toast(t)} />}
         {seg === 'progress' && <DailyProgressTab board={board} records={records} toast={(t) => toast(t)} />}
         {seg === 'details' && session.role === 'admin' && (
-          <Suspense fallback={<DetailLibraryFallback rows={3} />}>
+          <Suspense fallback={<DetailLibraryFallback rows={3} phone />}>
             <MobileDetails />
           </Suspense>
         )}

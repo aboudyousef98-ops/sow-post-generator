@@ -3,7 +3,7 @@
 // so the two cannot drift: the list + config, one entry with polling while it
 // generates, the edit draft with save / regenerate / approve / delete, and the
 // download helpers. Admin only: the server refuses everyone else, and a
-// 401/403 here becomes `forbidden` (a plain message, never a crash).
+// 403 becomes `forbidden` and 401 `signedOut` (plain messages, never a crash).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -19,12 +19,15 @@ import {
   type DetailConfig,
   type DetailPatch,
 } from './detailApi';
+import { draftKey, drafts, remembered, resetDetailMemory, userKey } from './detailMemory';
 import { todayIso } from './dates';
-import { defaultPhotoFileName } from './detail/layout';
+import { currentWantsPhone } from '../mobile/useIsMobile';
 import type { DetailCategory, DetailEntry, DetailSpec } from './detail/spec';
 import { prepareDetailPhoto } from './image';
 
 export const POLL_MS = 3000;
+/** After a 401, how often to look for the sign-in having landed. */
+export const SIGNIN_RECHECK_MS = 5000;
 
 // ---- pure helpers ---------------------------------------------------------------
 
@@ -36,7 +39,17 @@ export function apiStatus(e: unknown): number | undefined {
     : undefined;
 }
 
+export const SIGNED_OUT_MESSAGE = 'Your session has expired. Sign in again to continue.';
+export const GONE_MESSAGE = 'This detail no longer exists.';
+export const CONFIG_ERROR_MESSAGE = 'Could not check the AI settings, so uploads are paused. Try again.';
+export const PHOTO_UNREADABLE_MESSAGE = 'This photo could not be read. Use a JPEG or PNG.';
+
+/** 401 (expired session) or 403 (not an admin). */
 export const isForbidden = (e: unknown): boolean => apiStatus(e) === 401 || apiStatus(e) === 403;
+export const isGone = (e: unknown): boolean => apiStatus(e) === 404;
+/** What the screen is allowed to do: 'forbidden' (403, not an admin) and 'signin' (401, session expired) each get their own note. */
+export type Access = 'ok' | 'forbidden' | 'signin';
+export const accessOf = (e: unknown): Access => (apiStatus(e) === 401 ? 'signin' : apiStatus(e) === 403 ? 'forbidden' : 'ok');
 
 export function errorText(e: unknown, fallback = 'Something went wrong. Try again.'): string {
   if (apiStatus(e) === 429) return 'The daily generation limit has been reached. Try again tomorrow.';
@@ -68,12 +81,21 @@ export function filterEntries(entries: DetailEntry[], query: string, category: D
   });
 }
 
-/** Safe base file name for the DXF and the photo (same for both). */
-export const detailBaseName = (title: string): string => defaultPhotoFileName(title).replace(/\.jpg$/, '');
+/** Safe base file name for the DXF and the photo (same for both). Unicode letters and digits are kept (nothing is transliterated). */
+export const detailBaseName = (title: string): string =>
+  title
+    .normalize('NFC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60) || 'detail';
 
 export const formatDate = (iso: string): string => (iso ? iso.slice(0, 10) : '');
 
-function saveBlob(blob: Blob, name: string): void {
+/** Blob URLs live this long after a download starts: slow phones read them late. */
+export const REVOKE_AFTER_MS = 30_000;
+
+function anchorDownload(blob: Blob, name: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -81,7 +103,24 @@ function saveBlob(blob: Blob, name: string): void {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  setTimeout(() => URL.revokeObjectURL(url), REVOKE_AFTER_MS);
+}
+
+/** Phones: the share sheet (save to Files, send to AutoCAD, mail) when the browser can share this file; otherwise, and everywhere else, a normal download. */
+async function saveBlob(blob: Blob, name: string): Promise<void> {
+  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function' && typeof navigator.canShare === 'function' && currentWantsPhone()) {
+    try {
+      const file = new File([blob], name, { type: blob.type });
+      if (navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file] });
+        return;
+      }
+    } catch (e) {
+      if ((e as { name?: string })?.name === 'AbortError') return; // they closed the sheet
+      /* anything else: fall through to the plain download */
+    }
+  }
+  anchorDownload(blob, name);
 }
 
 /** The DXF writer carries an 18 KB seed, so it is only loaded when someone downloads. */
@@ -89,40 +128,58 @@ export async function downloadDxf(spec: DetailSpec, title: string, date: string 
   const base = detailBaseName(title);
   const { buildDetailDxf } = await import('./detail/dxf');
   const text = buildDetailDxf(spec, { photoFileName: `${base}.jpg`, date });
-  saveBlob(new Blob([text], { type: 'application/dxf' }), `${base}.dxf`);
+  await saveBlob(new Blob([text], { type: 'application/dxf' }), `${base}.dxf`);
 }
 
 /** Same-origin, the session cookie authorises it. */
 export async function downloadPhoto(id: string, title: string): Promise<void> {
   const res = await fetch(detailPhotoUrl(id));
   if (!res.ok) throw { status: res.status, message: `Could not download the photo (HTTP ${res.status}).` };
-  saveBlob(await res.blob(), `${detailBaseName(title)}.jpg`);
+  await saveBlob(await res.blob(), `${detailBaseName(title)}.jpg`);
 }
 
-// ---- polling (stops on unmount; backs off while the tab is hidden) -----------------
+// ---- polling (one request at a time; stopped while the page is hidden) ----------------
 
-export function usePolling(active: boolean, fn: () => void, ms: number = POLL_MS): void {
+/**
+ * Calls `fn` every `ms` while `active`. The next call is scheduled only after
+ * the previous one has finished, so a slow request can never overlap or be
+ * overtaken. While the document is hidden nothing is scheduled at all; one
+ * refresh runs when it becomes visible again. Stops on unmount.
+ */
+export function usePolling(active: boolean, fn: () => unknown, ms: number = POLL_MS): void {
   const ref = useRef(fn);
   ref.current = fn;
   useEffect(() => {
     if (!active) return;
     let stopped = false;
-    let t: ReturnType<typeof setTimeout>;
-    const tick = () => {
-      if (stopped) return;
-      if (typeof document !== 'undefined' && document.hidden) {
-        t = setTimeout(tick, ms * 4); // hidden: look rarely
+    let running = false;
+    let t: ReturnType<typeof setTimeout> | undefined;
+    const hidden = () => typeof document !== 'undefined' && document.hidden;
+    const schedule = () => {
+      clearTimeout(t);
+      if (stopped || hidden()) return;
+      t = setTimeout(() => void run(), ms);
+    };
+    const run = async () => {
+      if (stopped || running || hidden()) return;
+      running = true;
+      try {
+        await ref.current();
+      } catch {
+        /* the callback reports its own errors */
+      } finally {
+        running = false;
+      }
+      schedule();
+    };
+    schedule();
+    const onVisible = () => {
+      if (hidden()) {
+        clearTimeout(t);
         return;
       }
-      ref.current();
-      t = setTimeout(tick, ms);
-    };
-    t = setTimeout(tick, ms);
-    const onVisible = () => {
-      if (typeof document !== 'undefined' && !document.hidden) {
-        clearTimeout(t);
-        tick();
-      }
+      clearTimeout(t);
+      void run();
     };
     document.addEventListener('visibilitychange', onVisible);
     return () => {
@@ -135,31 +192,33 @@ export function usePolling(active: boolean, fn: () => void, ms: number = POLL_MS
 
 // ---- which entry is open (survives a web <-> phone layout switch) ------------------
 
-let rememberedId: string | null = null;
 export function useOpenDetailId(): [string | null, (id: string | null) => void] {
-  const [id, setId] = useState<string | null>(rememberedId);
+  const [id, setId] = useState<string | null>(() => remembered.get(userKey()) ?? null);
   const set = useCallback((v: string | null) => {
-    rememberedId = v;
+    remembered.set(userKey(), v);
     setId(v);
   }, []);
   return [id, set];
 }
-/** Tests: forget the open entry and any kept edits. */
-export function resetDetailMemory(): void {
-  rememberedId = null;
-  drafts.clear();
-}
+export { resetDetailMemory };
 
 // ---- the list + config -------------------------------------------------------------
 
 export interface DetailList {
   entries: DetailEntry[] | null;
   config: DetailConfig | null;
+  /** The settings could not be read (not a permission problem): uploads stay off until `reloadConfig` works. */
+  configError: string | null;
+  /** 403: not an admin. */
   forbidden: boolean;
+  /** 401: the session expired. Clears by itself once a request works again. */
+  signedOut: boolean;
   error: string | null;
   uploading: boolean;
   uploadError: string | null;
+  /** The list and the settings (usage line). */
   reload: () => Promise<void>;
+  reloadConfig: () => Promise<void>;
   /** Downscale + upload. Resolves with the new entry, or null when it failed (see uploadError). */
   upload: (file: File | Blob, knownDimension: string) => Promise<DetailEntry | null>;
   /** Replace one row (after a save / poll in the detail view). */
@@ -167,14 +226,17 @@ export interface DetailList {
   dropEntry: (id: string) => void;
 }
 
-export function useDetailList(): DetailList {
+/** `pausePolling`: an entry is open, so its own view keeps its row fresh and the list stays quiet. */
+export function useDetailList(opts: { pausePolling?: boolean } = {}): DetailList {
   const [entries, setEntries] = useState<DetailEntry[] | null>(null);
   const [config, setConfig] = useState<DetailConfig | null>(null);
-  const [forbidden, setForbidden] = useState(false);
+  const [configError, setConfigError] = useState<string | null>(null);
+  const [access, setAccess] = useState<Access>('ok');
   const [error, setError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const alive = useRef(true);
+  const listSeq = useRef(0);
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -185,34 +247,45 @@ export function useDetailList(): DetailList {
   const loadConfig = useCallback(async () => {
     try {
       const c = await getDetailConfig();
-      if (alive.current) setConfig(c);
+      if (!alive.current) return;
+      setConfig(c);
+      setConfigError(null);
     } catch (e) {
-      if (alive.current && isForbidden(e)) setForbidden(true);
+      if (!alive.current) return;
+      if (isForbidden(e)) setAccess(accessOf(e));
+      else setConfigError(CONFIG_ERROR_MESSAGE);
     }
   }, []);
 
-  const reload = useCallback(async () => {
+  /** List only (what polling uses). A newer request wins: an older answer arriving late is dropped. */
+  const loadList = useCallback(async () => {
+    const mine = ++listSeq.current;
     try {
       const list = await listDetails();
-      if (!alive.current) return;
+      if (!alive.current || mine !== listSeq.current) return;
       setEntries(list);
       setError(null);
+      setAccess('ok');
     } catch (e) {
-      if (!alive.current) return;
-      if (isForbidden(e)) setForbidden(true);
+      if (!alive.current || mine !== listSeq.current) return;
+      if (isForbidden(e)) setAccess(accessOf(e));
       else setError(errorText(e, 'Could not load the library.'));
       setEntries((prev) => prev ?? []);
     }
   }, []);
 
+  const reload = useCallback(async () => {
+    await Promise.all([loadList(), loadConfig()]);
+  }, [loadList, loadConfig]);
+
   useEffect(() => {
     void reload();
-    void loadConfig();
-  }, [reload, loadConfig]);
+  }, [reload]);
 
-  // Rows that are still generating get their status refreshed.
+  // Rows that are still generating get their status refreshed; nothing polls
+  // after a 403, and after a 401 only a slow check for the sign-in to land.
   const anyGenerating = !!entries?.some((e) => e.status === 'generating');
-  usePolling(anyGenerating, () => void reload());
+  usePolling((access === 'ok' && anyGenerating && !opts.pausePolling) || access === 'signin', loadList, access === 'signin' ? SIGNIN_RECHECK_MS : POLL_MS);
 
   const upload = useCallback(
     async (file: File | Blob, knownDimension: string): Promise<DetailEntry | null> => {
@@ -228,7 +301,7 @@ export function useDetailList(): DetailList {
         return entry;
       } catch (e) {
         if (alive.current) {
-          if (isForbidden(e)) setForbidden(true);
+          if (isForbidden(e)) setAccess(accessOf(e));
           else setUploadError(errorText(e, 'The photo could not be uploaded.'));
         }
         return null;
@@ -246,8 +319,25 @@ export function useDetailList(): DetailList {
     setEntries((prev) => (prev ? prev.filter((x) => x.id !== id) : prev));
   }, []);
 
-  return { entries, config, forbidden, error, uploading, uploadError, reload, upload, patchEntry, dropEntry };
+  return {
+    entries,
+    config,
+    configError,
+    forbidden: access === 'forbidden',
+    signedOut: access === 'signin',
+    error,
+    uploading,
+    uploadError,
+    reload,
+    reloadConfig: loadConfig,
+    upload,
+    patchEntry,
+    dropEntry,
+  };
 }
+
+/** Uploads and Regenerate need a config that loaded and says AI is not off. */
+export const canGenerateWith = (config: DetailConfig | null): boolean => config !== null && config.ai !== 'off';
 
 // ---- one entry + its edit draft ------------------------------------------------------
 
@@ -260,9 +350,6 @@ export interface Draft {
   labels: string[];
   knownDimension: string;
 }
-
-/** Typed-but-unsaved edits, kept outside React so a web <-> phone layout switch (which remounts) does not drop them. */
-const drafts = new Map<string, { baseRev: number; draft: Draft }>();
 
 function draftFrom(entry: DetailEntry, spec: DetailSpec | null): Draft {
   return {
@@ -288,7 +375,13 @@ function rebase(old: Draft, mine: Draft, fresh: Draft): Draft {
   };
 }
 
-export type EntryLoad = 'loading' | 'ready' | 'error' | 'forbidden';
+/** Typed label edits that cannot be kept because the number of leaders changed. */
+const labelsDropped = (old: Draft, mine: Draft, fresh: Draft): boolean =>
+  mine.labels.length !== fresh.labels.length && mine.labels.some((l, i) => l !== old.labels[i]);
+
+const LABELS_DROPPED_NOTE = 'The drawing now has a different number of leaders, so your label edits could not be kept. Your other changes are still there.';
+
+export type EntryLoad = 'loading' | 'ready' | 'error' | 'forbidden' | 'signin';
 
 export interface DetailEditor {
   load: EntryLoad;
@@ -309,7 +402,12 @@ export interface DetailEditor {
   reload: () => Promise<void>;
 }
 
-export function useDetailEditor(id: string, onEntry: (e: DetailEntry) => void, onRemoved: (id: string) => void): DetailEditor {
+export function useDetailEditor(
+  id: string,
+  onEntry: (e: DetailEntry) => void,
+  onRemoved: (id: string) => void,
+  onRegenerated?: () => void,
+): DetailEditor {
   const [load, setLoad] = useState<EntryLoad>('loading');
   const [loadError, setLoadError] = useState<string | null>(null);
   const [entry, setEntry] = useState<DetailEntry | null>(null);
@@ -321,8 +419,8 @@ export function useDetailEditor(id: string, onEntry: (e: DetailEntry) => void, o
   const inflight = useRef(false);
   const cur = useRef({ entry, spec, draft });
   cur.current = { entry, spec, draft };
-  const cb = useRef({ onEntry, onRemoved });
-  cb.current = { onEntry, onRemoved };
+  const cb = useRef({ onEntry, onRemoved, onRegenerated });
+  cb.current = { onEntry, onRemoved, onRegenerated };
 
   useEffect(() => {
     alive.current = true;
@@ -331,12 +429,12 @@ export function useDetailEditor(id: string, onEntry: (e: DetailEntry) => void, o
     };
   }, []);
 
-  const setDraft = useCallback((next: Draft, baseRev: number) => {
-    drafts.set(idRef.current, { baseRev, draft: next });
-    setDraftState(next);
-  }, []);
   const idRef = useRef(id);
   idRef.current = id;
+  const setDraft = useCallback((next: Draft, baseRev: number, base: Draft) => {
+    drafts.set(draftKey(idRef.current), { baseRev, base, draft: next });
+    setDraftState(next);
+  }, []);
 
   /** Take a server copy. Keeps typed edits unless `resetDraft`; rebases them onto the new rev. */
   const apply = useCallback(
@@ -344,26 +442,38 @@ export function useDetailEditor(id: string, onEntry: (e: DetailEntry) => void, o
       setEntry(e);
       setSpec(s);
       cb.current.onEntry(e);
+      const key = draftKey(e.id);
       if (e.status === 'generating') {
-        drafts.delete(e.id);
+        drafts.delete(key);
         setDraftState(draftFrom(e, s));
         return;
       }
-      const kept = drafts.get(e.id);
+      const kept = drafts.get(key);
       if (!resetDraft && kept && kept.baseRev === e.rev) {
         setDraftState(kept.draft);
-      } else if (!resetDraft && kept && kept.draft.labels.length === (s?.leaders.length ?? 0)) {
-        // Someone else saved: keep what was typed, move it onto the new revision.
-        setDraft(kept.draft, e.rev);
       } else if (!resetDraft && kept) {
-        setDraft({ ...kept.draft, labels: (s?.leaders ?? []).map((l) => l.text) }, e.rev);
+        // Someone else saved since these edits were made: keep only what was
+        // really changed here and move it onto the new revision.
+        const fresh = draftFrom(e, s);
+        setDraft(rebase(kept.base, kept.draft, fresh), e.rev, fresh);
+        if (labelsDropped(kept.base, kept.draft, fresh)) setMessage(LABELS_DROPPED_NOTE);
       } else {
-        drafts.delete(e.id);
+        drafts.delete(key);
         setDraftState(draftFrom(e, s));
       }
     },
     [setDraft],
   );
+
+  /** The entry is gone (deleted elsewhere): stop everything and say so. */
+  const markGone = useCallback(() => {
+    drafts.delete(draftKey(idRef.current));
+    setEntry(null);
+    setSpec(null);
+    setDraftState(null);
+    setLoad('error');
+    setLoadError(GONE_MESSAGE);
+  }, []);
 
   const fetchOnce = useCallback(
     async (resetDraft: boolean) => {
@@ -377,17 +487,18 @@ export function useDetailEditor(id: string, onEntry: (e: DetailEntry) => void, o
         setLoadError(null);
       } catch (e) {
         if (!alive.current) return;
-        if (isForbidden(e)) setLoad('forbidden');
+        if (isForbidden(e)) setLoad(apiStatus(e) === 401 ? 'signin' : 'forbidden');
+        else if (isGone(e)) markGone();
         else if (cur.current.entry) setMessage(errorText(e));
         else {
           setLoad('error');
-          setLoadError(apiStatus(e) === 404 ? 'This detail no longer exists.' : errorText(e, 'Could not load this detail.'));
+          setLoadError(errorText(e, 'Could not load this detail.'));
         }
       } finally {
         inflight.current = false;
       }
     },
-    [id, apply],
+    [id, apply, markGone],
   );
 
   useEffect(() => {
@@ -399,21 +510,21 @@ export function useDetailEditor(id: string, onEntry: (e: DetailEntry) => void, o
     void fetchOnce(false);
   }, [fetchOnce]);
 
-  usePolling(entry?.status === 'generating', () => void fetchOnce(true));
+  usePolling(entry?.status === 'generating' && load === 'ready', () => fetchOnce(true));
 
   const setField = useCallback<DetailEditor['setField']>(
     (key, value) => {
-      const { draft: d, entry: e } = cur.current;
+      const { draft: d, entry: e, spec: s } = cur.current;
       if (!d || !e) return;
-      setDraft({ ...d, [key]: value }, e.rev);
+      setDraft({ ...d, [key]: value }, e.rev, draftFrom(e, s));
     },
     [setDraft],
   );
   const setLabel = useCallback(
     (index: number, text: string) => {
-      const { draft: d, entry: e } = cur.current;
+      const { draft: d, entry: e, spec: s } = cur.current;
       if (!d || !e) return;
-      setDraft({ ...d, labels: d.labels.map((l, i) => (i === index ? text : l)) }, e.rev);
+      setDraft({ ...d, labels: d.labels.map((l, i) => (i === index ? text : l)) }, e.rev, draftFrom(e, s));
     },
     [setDraft],
   );
@@ -459,12 +570,13 @@ export function useDetailEditor(id: string, onEntry: (e: DetailEntry) => void, o
         try {
           const r = await updateDetail(e.id, patch);
           if (!alive.current) return true;
-          drafts.delete(e.id);
+          drafts.delete(draftKey(e.id));
           apply(r.entry, r.spec, true);
           return true;
         } catch (err) {
           if (!alive.current) return false;
-          if (isForbidden(err)) setLoad('forbidden');
+          if (isForbidden(err)) setLoad(apiStatus(err) === 401 ? 'signin' : 'forbidden');
+          else if (isGone(err)) markGone();
           else if ((err as DetailApiError).code === 'rev-conflict') {
             setMessage(
               'Someone else changed this detail while you were editing. It has been reloaded; the fields you changed still hold your text. Check them and save again.',
@@ -472,9 +584,15 @@ export function useDetailEditor(id: string, onEntry: (e: DetailEntry) => void, o
             try {
               const r = await getDetail(e.id);
               if (alive.current) {
-                const next = rebase(draftFrom(e, s), d, draftFrom(r.entry, r.spec));
+                const old = draftFrom(e, s);
+                const fresh = draftFrom(r.entry, r.spec);
+                const next = rebase(old, d, fresh);
+                const dropped = labelsDropped(old, d, fresh);
                 apply(r.entry, r.spec, true);
-                setDraft(next, r.entry.rev);
+                setDraft(next, r.entry.rev, fresh);
+                if (dropped) {
+                  setMessage(`Someone else changed this detail while you were editing. It has been reloaded. ${LABELS_DROPPED_NOTE} Check it and save again.`);
+                }
               }
             } catch {
               /* the message above already tells them to retry */
@@ -483,7 +601,7 @@ export function useDetailEditor(id: string, onEntry: (e: DetailEntry) => void, o
           return false;
         }
       }),
-    [run, apply, setDraft],
+    [run, apply, setDraft, markGone],
   );
 
   const toggleApproved = useCallback(() => save(!cur.current.entry?.approved), [save]);
@@ -496,18 +614,20 @@ export function useDetailEditor(id: string, onEntry: (e: DetailEntry) => void, o
         try {
           const next = await regenerateDetail(e.id, d.knownDimension.trim());
           if (!alive.current) return true;
-          drafts.delete(e.id);
-          apply(next, null, true);
+          drafts.delete(draftKey(e.id));
+          apply(next, null, true); // the server's copy: approval is already cleared in it
+          cb.current.onRegenerated?.();
           return true;
         } catch (err) {
           if (alive.current) {
-            if (isForbidden(err)) setLoad('forbidden');
+            if (isForbidden(err)) setLoad(apiStatus(err) === 401 ? 'signin' : 'forbidden');
+            else if (isGone(err)) markGone();
             else setMessage(errorText(err, 'Could not regenerate.'));
           }
           return false;
         }
       }),
-    [run, apply],
+    [run, apply, markGone],
   );
 
   const remove = useCallback(
@@ -517,12 +637,12 @@ export function useDetailEditor(id: string, onEntry: (e: DetailEntry) => void, o
         if (!e) return false;
         try {
           await removeDetail(e.id);
-          drafts.delete(e.id);
+          drafts.delete(draftKey(e.id));
           cb.current.onRemoved(e.id);
           return true;
         } catch (err) {
           if (alive.current) {
-            if (isForbidden(err)) setLoad('forbidden');
+            if (isForbidden(err)) setLoad(apiStatus(err) === 401 ? 'signin' : 'forbidden');
             else setMessage(errorText(err, 'Could not delete.'));
           }
           return false;

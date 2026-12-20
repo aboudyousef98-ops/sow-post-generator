@@ -131,6 +131,9 @@ export default function DetailPreview({ spec, title, date, className }: Props) {
   return (
     <svg
       className={`dpv ${className ?? ''}`}
+      // The drawing is laid out in model space: left is left whatever the page direction.
+      // An RTL page would otherwise flip every text-anchor (start/end) in here.
+      direction="ltr"
       role="img"
       aria-label={name}
       viewBox={`${b.x0 - pad} ${-b.y1 - pad} ${w} ${h}`}

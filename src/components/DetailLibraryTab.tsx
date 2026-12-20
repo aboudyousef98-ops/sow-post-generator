@@ -8,20 +8,22 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DETAIL_CATEGORIES, type DetailCategory } from '../lib/detail/spec';
-import { filterEntries, useDetailList, useOpenDetailId } from '../lib/useDetailLibrary';
-import { ConfigBanner, DetailView, EntryRow, ForbiddenNote, ListSkeleton } from './DetailParts';
+import { canGenerateWith, filterEntries, useDetailList, useOpenDetailId } from '../lib/useDetailLibrary';
+import { AccessNote, ConfigBanner, DetailView, EntryRow, ListSkeleton, useRestoreFocus } from './DetailParts';
 
 export default function DetailLibraryTab() {
-  const lib = useDetailList();
   const [openId, setOpenId] = useOpenDetailId();
+  const lib = useDetailList({ pausePolling: !!openId });
+  useRestoreFocus(openId);
   const [known, setKnown] = useState('');
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<DetailCategory | ''>('');
   const [dragging, setDragging] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
-  const aiOff = lib.config?.ai === 'off';
-  const canUpload = !aiOff && !lib.uploading;
+  // Only when the settings are known and AI is not off (unknown / failed to load = off).
+  const canGenerate = canGenerateWith(lib.config);
+  const canUpload = canGenerate && !lib.uploading;
 
   const take = useCallback(
     async (file: File | null | undefined) => {
@@ -57,20 +59,21 @@ export default function DetailLibraryTab() {
 
   const shown = useMemo(() => filterEntries(lib.entries ?? [], query, category), [lib.entries, query, category]);
 
-  if (lib.forbidden) {
+  if (lib.forbidden || lib.signedOut) {
     return (
-      <div className="dlib">
-        <ForbiddenNote />
+      <div className="dlib" tabIndex={-1}>
+        <AccessNote kind={lib.forbidden ? 'forbidden' : 'signin'} onRetry={() => void lib.reload()} />
       </div>
     );
   }
 
   if (openId) {
     return (
-      <div className="dlib">
+      <div className="dlib" tabIndex={-1}>
         <DetailView
           id={openId}
-          canGenerate={!aiOff}
+          canGenerate={canGenerate}
+          onRegenerated={() => void lib.reloadConfig()}
           onBack={() => {
             setOpenId(null);
             void lib.reload();
@@ -86,9 +89,9 @@ export default function DetailLibraryTab() {
   }
 
   return (
-    <div className="dlib">
+    <div className="dlib" tabIndex={-1}>
       <h1 className="dlib-h1">Detail Library</h1>
-      <ConfigBanner config={lib.config} />
+      <ConfigBanner config={lib.config} error={lib.configError} onRetry={() => void lib.reloadConfig()} />
 
       <section
         className={`card dlib-capture ${dragging ? 'dlib-dragging' : ''}`}

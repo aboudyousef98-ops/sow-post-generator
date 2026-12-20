@@ -6,21 +6,23 @@
 // type="search" so the layout latch never holds a layout switch for it.
 
 import { useMemo, useRef, useState } from 'react';
-import { ConfigBanner, DetailView, EntryRow, ForbiddenNote, ListSkeleton } from '../components/DetailParts';
+import { AccessNote, ConfigBanner, DetailView, EntryRow, ListSkeleton, useRestoreFocus } from '../components/DetailParts';
 import { DETAIL_CATEGORIES, type DetailCategory } from '../lib/detail/spec';
-import { filterEntries, useDetailList, useOpenDetailId } from '../lib/useDetailLibrary';
+import { canGenerateWith, filterEntries, useDetailList, useOpenDetailId } from '../lib/useDetailLibrary';
 
 export default function MobileDetails() {
-  const lib = useDetailList();
   const [openId, setOpenId] = useOpenDetailId();
+  const lib = useDetailList({ pausePolling: !!openId });
+  useRestoreFocus(openId);
   const [known, setKnown] = useState('');
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<DetailCategory | ''>('');
   const [localError, setLocalError] = useState<string | null>(null);
   const camera = useRef<HTMLInputElement>(null);
   const gallery = useRef<HTMLInputElement>(null);
-  const aiOff = lib.config?.ai === 'off';
-  const canUpload = !aiOff && !lib.uploading;
+  // Only when the settings are known and AI is not off (unknown / failed to load = off).
+  const canGenerate = canGenerateWith(lib.config);
+  const canUpload = canGenerate && !lib.uploading;
   const shown = useMemo(() => filterEntries(lib.entries ?? [], query, category), [lib.entries, query, category]);
 
   const take = async (file: File | undefined) => {
@@ -37,20 +39,21 @@ export default function MobileDetails() {
     }
   };
 
-  if (lib.forbidden) {
+  if (lib.forbidden || lib.signedOut) {
     return (
-      <div className="dlib">
-        <ForbiddenNote />
+      <div className="dlib" tabIndex={-1}>
+        <AccessNote kind={lib.forbidden ? 'forbidden' : 'signin'} onRetry={() => void lib.reload()} />
       </div>
     );
   }
 
   if (openId) {
     return (
-      <div className="dlib">
+      <div className="dlib" tabIndex={-1}>
         <DetailView
           id={openId}
-          canGenerate={!aiOff}
+          canGenerate={canGenerate}
+          onRegenerated={() => void lib.reloadConfig()}
           onBack={() => {
             setOpenId(null);
             void lib.reload();
@@ -66,8 +69,8 @@ export default function MobileDetails() {
   }
 
   return (
-    <div className="dlib">
-      <ConfigBanner config={lib.config} />
+    <div className="dlib" tabIndex={-1}>
+      <ConfigBanner config={lib.config} error={lib.configError} onRetry={() => void lib.reloadConfig()} />
 
       <section className="m-card m-pad dlib-capture" aria-label="Add a photo">
         <div className="dlib-capture-btns">

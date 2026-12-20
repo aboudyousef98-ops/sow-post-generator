@@ -255,8 +255,12 @@
 }
 .dlib .dlib-photo,
 .dlib .dlib-preview {
+  position: relative;
   margin: 0;
   aspect-ratio: 4 / 3;
+  /* Never taller than most of the screen (a sideways phone is ~390 px high). */
+  max-block-size: 70vh;
+  max-block-size: 70dvh;
   border: 1px solid var(--dyn-border);
   border-radius: 12px;
   overflow: hidden;
@@ -283,6 +287,25 @@
   padding: 12px;
   color: #444;
   font-size: 13px;
+}
+.dlib .dlib-preview {
+  cursor: zoom-in;
+}
+.dlib .dlib-enlarge {
+  position: absolute;
+  inset-block-end: 8px;
+  inset-inline-end: 8px;
+  min-block-size: 32px;
+  padding-inline: 12px;
+  font-size: 12.5px;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 18%);
+}
+/* The drawing is model space: left stays left on an RTL page (text-anchor
+   start/end would flip otherwise). Arabic/Hebrew words still shape correctly
+   inside an isolated run. Deliberately physical, not logical. */
+.dpv text {
+  direction: ltr;
+  unicode-bidi: isolate;
 }
 .dpv-lines * {
   vector-effect: non-scaling-stroke;
@@ -393,6 +416,55 @@
   color: var(--dyn-warn-ink);
 }
 
+.dlib:focus,
+.dlib .dlib-detail-title:focus {
+  outline: none;
+}
+
+/* ---- enlarged drawing (web and phone) ---- */
+.dlib.dlib-zoom {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  display: flex;
+  flex-direction: column;
+  background: #fff;
+}
+.dlib-zoom .dlib-zoom-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-block-end: 1px solid var(--dyn-border);
+  background: var(--dyn-surface);
+}
+.dlib-zoom .dlib-zoom-ctl {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--dyn-ink);
+  font-weight: 600;
+}
+.dlib.dlib-zoom .dlib-btn {
+  min-block-size: 44px;
+  min-inline-size: 44px;
+}
+.dlib-zoom .dlib-zoom-body {
+  flex: 1;
+  min-block-size: 0;
+  overflow: auto;
+  padding: 8px;
+  background: #fff;
+  /* Scroll to pan, and let the browser's own pinch-zoom work too. */
+  touch-action: pan-x pan-y pinch-zoom;
+}
+.dlib .dlib-zoom-body .dpv {
+  display: block;
+  inline-size: calc(var(--dlib-z, 1) * 100%);
+  block-size: auto;
+}
+
 /* ---- phone shell: 44 px targets, one column ---- */
 .m-app .dlib {
   padding-block-end: 24px;
@@ -435,4 +507,20 @@
 }
 .m-app .dlib .dlib-search {
   min-block-size: 44px;
+}
+/* Every field on the phone is a 44 px target (the web's 40 px is for a mouse). */
+.m-app .dlib .dlib-field input,
+.m-app .dlib .dlib-field select,
+.m-app .dlib .dlib-field textarea,
+.m-app .dlib .dlib-labels input {
+  min-block-size: 44px;
+}
+.m-app .dlib .dlib-enlarge {
+  min-block-size: 44px;
+}
+/* A phone held sideways (compact header): the photo and the drawing sit side
+   by side, each at most 70% of the screen height, instead of one 600 px frame
+   per screen. Scoped by the attribute App sets, never by a media query. */
+html[data-phone-short] .m-app .dlib .dlib-pair {
+  grid-template-columns: 1fr 1fr;
 }

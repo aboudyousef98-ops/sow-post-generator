@@ -3,11 +3,14 @@
 // and the whole detail view. Styling is `.dlib-*` in theme.css; the phone
 // shell only adjusts sizes under `.m-app`. Logic lives in lib/useDetailLibrary.
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { detailPhotoUrl, detailThumbUrl, type DetailConfig } from '../lib/detailApi';
+import { todayIso } from '../lib/dates';
 import { DETAIL_CATEGORIES, type DetailCategory, type DetailEntry, type DetailSpec } from '../lib/detail/spec';
 import {
   FORBIDDEN_MESSAGE,
+  SIGNED_OUT_MESSAGE,
   STATUS_LABEL,
   downloadDxf,
   downloadPhoto,
@@ -17,7 +20,9 @@ import {
   useDetailEditor,
 } from '../lib/useDetailLibrary';
 import DetailPreview from './DetailPreview';
-import { Bone, SkeletonStatus } from './Skeleton';
+import { Bone, ListSkeleton, SkeletonStatus } from './Skeleton';
+
+export { ListSkeleton };
 import './DetailLibrary.css';
 
 // ---- small pieces ---------------------------------------------------------------
@@ -30,8 +35,37 @@ export function ForbiddenNote() {
   );
 }
 
-export function ConfigBanner({ config }: { config: DetailConfig | null }) {
-  if (!config) return null;
+/** 403 = admins only (sticky until a retry works); 401 = the session expired (clears once a request works again). */
+export function AccessNote({ kind, onRetry }: { kind: 'forbidden' | 'signin'; onRetry?: () => void }) {
+  return (
+    <div className="dlib-note" role="alert" data-testid={kind === 'forbidden' ? 'detail-forbidden' : 'detail-signin'}>
+      {kind === 'forbidden' ? FORBIDDEN_MESSAGE : SIGNED_OUT_MESSAGE}
+      {onRetry && (
+        <>
+          {' '}
+          <button type="button" className="dlib-btn" onClick={onRetry}>
+            Try again
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
+
+export function ConfigBanner({ config, error, onRetry }: { config: DetailConfig | null; error?: string | null; onRetry?: () => void }) {
+  if (!config) {
+    if (!error) return null;
+    return (
+      <p className="dlib-note dlib-note-warn" role="alert" data-testid="detail-config-error">
+        {error}{' '}
+        {onRetry && (
+          <button type="button" className="dlib-btn" onClick={onRetry}>
+            Try again
+          </button>
+        )}
+      </p>
+    );
+  }
   const left = Math.max(0, config.dailyCap - config.usedToday);
   return (
     <div className="dlib-config">
@@ -81,7 +115,7 @@ function Thumb({ id }: { id: string }) {
 export function EntryRow({ entry, onOpen }: { entry: DetailEntry; onOpen: (id: string) => void }) {
   return (
     <li>
-      <button type="button" className="dlib-row" onClick={() => onOpen(entry.id)}>
+      <button type="button" className="dlib-row" data-dlib-row={entry.id} onClick={() => onOpen(entry.id)}>
         <span className="dlib-thumb">
           <Thumb id={entry.id} />
         </span>
@@ -101,29 +135,6 @@ export function EntryRow({ entry, onOpen }: { entry: DetailEntry; onOpen: (id: s
 }
 
 // ---- skeletons (same geometry as what is coming) ---------------------------------------
-
-export function ListSkeleton({ rows = 4 }: { rows?: number }) {
-  return (
-    <SkeletonStatus message="Loading the detail library…">
-      <ul className="dlib-list">
-        {Array.from({ length: rows }, (_, i) => (
-          <li key={i}>
-            <div className="dlib-row dlib-row-skel">
-              <span className="dlib-thumb">
-                <Bone style={{ blockSize: '100%', borderRadius: 0 }} />
-              </span>
-              <span className="dlib-row-body">
-                <Bone style={{ inlineSize: '55%', blockSize: 16 }} />
-                <Bone style={{ inlineSize: '90%' }} />
-                <Bone style={{ inlineSize: '35%', blockSize: 11 }} />
-              </span>
-            </div>
-          </li>
-        ))}
-      </ul>
-    </SkeletonStatus>
-  );
-}
 
 /** The photo + preview pair, then the field rows. Used while loading and while generating. */
 export function PairSkeleton({ message }: { message: string }) {
@@ -147,6 +158,130 @@ export function PairSkeleton({ message }: { message: string }) {
   );
 }
 
+// ---- focus helpers ---------------------------------------------------------------------
+
+/**
+ * When an open detail closes, put focus back on its row in the list (or on the
+ * screen itself when the row is gone: deleted, or the list still loading).
+ * Used by the web tab and the phone screen alike.
+ */
+export function useRestoreFocus(openId: string | null): void {
+  const last = useRef<string | null>(null);
+  useEffect(() => {
+    if (openId) {
+      last.current = openId;
+      return;
+    }
+    const id = last.current;
+    last.current = null;
+    if (!id) return;
+    const row = Array.from(document.querySelectorAll<HTMLElement>('[data-dlib-row]')).find((r) => r.dataset.dlibRow === id);
+    (row ?? document.querySelector<HTMLElement>('.dlib'))?.focus();
+  }, [openId]);
+}
+
+/** An inline "are you sure": Cancel gets focus when it opens, the trigger gets it back when it is cancelled. */
+function useConfirm() {
+  const [armed, setArmed] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  const was = useRef(false);
+  useEffect(() => {
+    if (armed) cancel.current?.focus();
+    else if (was.current) trigger.current?.focus();
+    was.current = armed;
+  }, [armed]);
+  return { armed, setArmed, trigger, cancel };
+}
+
+// ---- the drawing frame + the enlarged view ----------------------------------------------
+
+const ZOOMS = [1, 2, 3, 4, 6];
+
+/** Full-screen drawing: scroll to pan, +/- to zoom (pinch also works: the page is not locked against it). */
+function DrawingViewer({ spec, title, date, onClose }: { spec: DetailSpec; title: string; date: string; onClose: () => void }) {
+  const [zoom, setZoom] = useState(0);
+  const closeBtn = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    closeBtn.current?.focus();
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, []);
+  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      onClose();
+    } else if (e.key === 'Tab') {
+      const nodes = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), [tabindex="0"]'));
+      if (nodes.length === 0) return;
+      const first = nodes[0];
+      const last = nodes[nodes.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+  };
+  return createPortal(
+    <div className="dlib dlib-zoom" role="dialog" aria-modal="true" aria-label={`${title} drawing, enlarged`} onKeyDown={onKeyDown} onClick={(e) => e.stopPropagation()}>
+      <div className="dlib-zoom-bar">
+        <button ref={closeBtn} type="button" className="dlib-btn dlib-btn-primary" onClick={onClose}>
+          Close
+        </button>
+        <span className="dlib-zoom-ctl">
+          <button type="button" className="dlib-btn" aria-label="Zoom out" disabled={zoom === 0} onClick={() => setZoom((z) => Math.max(0, z - 1))}>
+            −
+          </button>
+          <span aria-live="polite">{ZOOMS[zoom] * 100}%</span>
+          <button type="button" className="dlib-btn" aria-label="Zoom in" disabled={zoom === ZOOMS.length - 1} onClick={() => setZoom((z) => Math.min(ZOOMS.length - 1, z + 1))}>
+            +
+          </button>
+        </span>
+      </div>
+      <div className="dlib-zoom-body" tabIndex={0} aria-label="Drawing, scrollable" style={{ ['--dlib-z' as string]: ZOOMS[zoom] }}>
+        <DetailPreview spec={spec} title={title} date={date} />
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+/** The drawing next to the photo. Tap it (or the Enlarge button) to see it full screen and zoom in. */
+function PreviewFrame({ spec, title, date }: { spec: DetailSpec | null; title: string; date: string }) {
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const was = useRef(false);
+  useEffect(() => {
+    if (!open && was.current) trigger.current?.focus();
+    was.current = open;
+  }, [open]);
+  return (
+    <div className="dlib-preview" onClick={() => spec && setOpen(true)}>
+      {spec && <DetailPreview spec={spec} title={title} date={date} />}
+      {spec && (
+        <button
+          ref={trigger}
+          type="button"
+          className="dlib-btn dlib-enlarge"
+          onClick={(e) => {
+            e.stopPropagation();
+            setOpen(true);
+          }}
+        >
+          Enlarge drawing
+        </button>
+      )}
+      {open && spec && <DrawingViewer spec={spec} title={title} date={date} onClose={() => setOpen(false)} />}
+    </div>
+  );
+}
+
 // ---- the detail view ----------------------------------------------------------------------
 
 interface DetailViewProps {
@@ -155,22 +290,37 @@ interface DetailViewProps {
   /** A fresh copy of the entry (save, poll, regenerate): keep the list row in step. */
   onEntry: (e: DetailEntry) => void;
   onRemoved: (id: string) => void;
-  /** False when the server says AI is off: Regenerate / Try again are disabled. */
+  /** After a regenerate started: it used one of today's generations, so refresh the usage line. */
+  onRegenerated?: () => void;
+  /** False when the server says AI is off (or the settings are not known yet): Regenerate / Try again are disabled. */
   canGenerate: boolean;
 }
 
-export function DetailView({ id, onBack, onEntry, onRemoved, canGenerate }: DetailViewProps) {
-  const ed = useDetailEditor(id, onEntry, onRemoved);
-  const [armed, setArmed] = useState(false);
+export function DetailView({ id, onBack, onEntry, onRemoved, onRegenerated, canGenerate }: DetailViewProps) {
+  const ed = useDetailEditor(id, onEntry, onRemoved, onRegenerated);
+  const del = useConfirm();
+  const regen = useConfirm();
   const [notice, setNotice] = useState<string | null>(null);
   const [dlError, setDlError] = useState<string | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
   const { entry, spec, draft } = ed;
+  const openedId = entry ? entry.id : null;
 
   useEffect(() => {
-    setArmed(false);
+    del.setArmed(false);
+    regen.setArmed(false);
     setNotice(null);
     setDlError(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
+
+  // A detail just opened: move focus to its heading (once per entry).
+  useEffect(() => {
+    if (openedId) heading.current?.focus();
+  }, [openedId]);
+
+  // The drawing carries today's date in its title block, exactly like the DXF.
+  const date = todayIso();
 
   // What the preview and the DXF show: the saved spec with the typed edits applied.
   const shown = useMemo<DetailSpec | null>(() => {
@@ -191,11 +341,11 @@ export function DetailView({ id, onBack, onEntry, onRemoved, canGenerate }: Deta
     </button>
   );
 
-  if (ed.load === 'forbidden') {
+  if (ed.load === 'forbidden' || ed.load === 'signin') {
     return (
       <div className="dlib-detail">
         {back}
-        <ForbiddenNote />
+        <AccessNote kind={ed.load === 'signin' ? 'signin' : 'forbidden'} onRetry={() => void ed.reload()} />
       </div>
     );
   }
@@ -211,7 +361,7 @@ export function DetailView({ id, onBack, onEntry, onRemoved, canGenerate }: Deta
     return (
       <div className="dlib-detail">
         {back}
-        <p className="dlib-note dlib-note-warn" role="alert">
+        <p className="dlib-note dlib-note-warn" role="alert" data-testid="detail-error">
           {ed.loadError ?? 'Could not load this detail.'}
         </p>
       </div>
@@ -225,6 +375,7 @@ export function DetailView({ id, onBack, onEntry, onRemoved, canGenerate }: Deta
   };
   const doRegenerate = async () => {
     setNotice(null);
+    regen.setArmed(false);
     if (await ed.regenerate()) setNotice('Regenerating the drawing…');
   };
   const doDownload = async (fn: () => Promise<void>) => {
@@ -239,23 +390,25 @@ export function DetailView({ id, onBack, onEntry, onRemoved, canGenerate }: Deta
   const header = (
     <div className="dlib-detail-head">
       {back}
-      <h2 className="dlib-detail-title">{title}</h2>
+      <h2 className="dlib-detail-title" ref={heading} tabIndex={-1}>
+        {title}
+      </h2>
       <StatusBadge entry={entry} />
     </div>
   );
 
-  const deleteBlock = armed ? (
+  const deleteBlock = del.armed ? (
     <div className="dlib-confirm" role="alertdialog" aria-label="Confirm delete">
       <span>Delete “{title}” from the library?</span>
       <button type="button" className="dlib-btn dlib-btn-danger" disabled={ed.busy} onClick={() => void ed.remove()}>
         Delete
       </button>
-      <button type="button" className="dlib-btn" onClick={() => setArmed(false)}>
+      <button type="button" ref={del.cancel} className="dlib-btn" onClick={() => del.setArmed(false)}>
         Cancel
       </button>
     </div>
   ) : (
-    <button type="button" className="dlib-btn dlib-btn-danger" onClick={() => setArmed(true)}>
+    <button type="button" ref={del.trigger} className="dlib-btn dlib-btn-danger" onClick={() => del.setArmed(true)}>
       Delete
     </button>
   );
@@ -268,6 +421,19 @@ export function DetailView({ id, onBack, onEntry, onRemoved, canGenerate }: Deta
       </div>
     );
   }
+
+  const knownField = (
+    <label className="dlib-field" htmlFor={`dlib-${id}-known`}>
+      <span>Known dimension</span>
+      <input
+        id={`dlib-${id}-known`}
+        type="text"
+        placeholder="gutter box = 48 in"
+        value={draft.knownDimension}
+        onChange={(e) => ed.setField('knownDimension', e.target.value)}
+      />
+    </label>
+  );
 
   if (entry.status === 'failed') {
     return (
@@ -284,10 +450,14 @@ export function DetailView({ id, onBack, onEntry, onRemoved, canGenerate }: Deta
         <div className="dlib-photo dlib-photo-solo">
           <img src={detailPhotoUrl(entry.id)} alt="Original photo" />
         </div>
-        <div className="dlib-actions">
+        <div className="dlib-regen">
+          {knownField}
           <button type="button" className="dlib-btn dlib-btn-primary" disabled={ed.busy || !canGenerate} onClick={() => void doRegenerate()}>
             Try again
           </button>
+          <p className="dlib-hint">A known dimension (a length you know from the site) makes the scale reliable. Trying again counts toward today’s limit.</p>
+        </div>
+        <div className="dlib-actions">
           <button type="button" className="dlib-btn" onClick={() => void doDownload(() => downloadPhoto(entry.id, title))}>
             Download photo
           </button>
@@ -302,6 +472,31 @@ export function DetailView({ id, onBack, onEntry, onRemoved, canGenerate }: Deta
     );
   }
 
+  const regenReasons = [entry.approved && 'removes the approval', ed.dirty && 'drops your unsaved edits'].filter(Boolean) as string[];
+  const needsRegenConfirm = regenReasons.length > 0;
+  const regenerateBlock =
+    regen.armed && needsRegenConfirm ? (
+      <div className="dlib-confirm" role="alertdialog" aria-label="Confirm regenerate">
+        <span>Regenerate “{title}”? This {regenReasons.join(' and ')}, and uses one of today’s generations.</span>
+        <button type="button" className="dlib-btn dlib-btn-primary" disabled={ed.busy || !canGenerate} onClick={() => void doRegenerate()}>
+          Regenerate
+        </button>
+        <button type="button" ref={regen.cancel} className="dlib-btn" onClick={() => regen.setArmed(false)}>
+          Cancel
+        </button>
+      </div>
+    ) : (
+      <button
+        type="button"
+        ref={regen.trigger}
+        className="dlib-btn"
+        disabled={ed.busy || !canGenerate}
+        onClick={() => (needsRegenConfirm ? regen.setArmed(true) : void doRegenerate())}
+      >
+        Regenerate
+      </button>
+    );
+
   const fid = (n: string) => `dlib-${id}-${n}`;
   return (
     <div className="dlib-detail" data-testid="detail-ready">
@@ -310,7 +505,7 @@ export function DetailView({ id, onBack, onEntry, onRemoved, canGenerate }: Deta
         <figure className="dlib-photo">
           <img src={detailPhotoUrl(entry.id)} alt="Original photo" />
         </figure>
-        <div className="dlib-preview">{shown && <DetailPreview spec={shown} title={title} />}</div>
+        <PreviewFrame spec={shown} title={title} date={date} />
       </div>
 
       {ed.message && (
@@ -383,20 +578,9 @@ export function DetailView({ id, onBack, onEntry, onRemoved, canGenerate }: Deta
       )}
 
       <div className="dlib-regen">
-        <label className="dlib-field" htmlFor={fid('known')}>
-          <span>Known dimension</span>
-          <input
-            id={fid('known')}
-            type="text"
-            placeholder="gutter box = 48 in"
-            value={draft.knownDimension}
-            onChange={(e) => ed.setField('knownDimension', e.target.value)}
-          />
-        </label>
-        <button type="button" className="dlib-btn" disabled={ed.busy || !canGenerate} onClick={() => void doRegenerate()}>
-          Regenerate
-        </button>
-        <p className="dlib-hint">Regenerating redraws the whole detail from the photo, drops unsaved edits, and counts toward today’s limit.</p>
+        {knownField}
+        {regenerateBlock}
+        <p className="dlib-hint">Regenerating redraws the whole detail from the photo, removes the approval, drops unsaved edits, and counts toward today’s limit.</p>
       </div>
 
       <div className="dlib-actions">
@@ -406,7 +590,7 @@ export function DetailView({ id, onBack, onEntry, onRemoved, canGenerate }: Deta
         <button type="button" className="dlib-btn" disabled={ed.busy} onClick={() => void doSave(!entry.approved)}>
           {entry.approved ? 'Remove approval' : 'Approve'}
         </button>
-        <button type="button" className="dlib-btn" disabled={!shown} onClick={() => shown && void doDownload(() => downloadDxf(shown, title))}>
+        <button type="button" className="dlib-btn" disabled={!shown} onClick={() => shown && void doDownload(() => downloadDxf(shown, title, date))}>
           Download DXF
         </button>
         <button type="button" className="dlib-btn" onClick={() => void doDownload(() => downloadPhoto(entry.id, title))}>

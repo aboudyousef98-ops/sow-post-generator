@@ -5,6 +5,7 @@ import ErrorBoundary from './components/ErrorBoundary';
 import Login from './components/Login';
 import { UNAUTHORIZED_EVENT, logout, me } from './lib/api';
 import { clearSession, loadSession, saveSession } from './lib/auth';
+import { resetDetailMemory } from './lib/detailMemory';
 import { installStaleChunkAutoReload } from './lib/staleChunk';
 import { disablePush } from './lib/webPush';
 import type { Session } from './types';
@@ -40,6 +41,7 @@ function AuthGate() {
           setSession(server);
         } else {
           clearSession();
+          resetDetailMemory();
           setSession(null);
         }
         setAuthLost(false);
@@ -72,6 +74,7 @@ function AuthGate() {
   // BEFORE `logout()` invalidates the session, or it would come back 401 and
   // leave an orphaned row in `push-subs:*`.
   const onLogout = useCallback(() => {
+    resetDetailMemory(); // the next person must not land on this one's open detail or typed text
     const done = session
       ? disablePush(session.username).catch(() => {})
       : Promise.resolve();

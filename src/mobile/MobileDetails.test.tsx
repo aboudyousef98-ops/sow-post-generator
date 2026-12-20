@@ -10,6 +10,7 @@ import { E_BOS, E_EXT, E_GEN, SPEC } from '../components/detailTestKit';
 import * as api from '../lib/detailApi';
 import { emptyBoard } from '../lib/board';
 import { defaultSettings } from '../lib/storage';
+import { todayIso } from '../lib/dates';
 import { resetDetailMemory } from '../lib/useDetailLibrary';
 import type { Session } from '../types';
 import MobileAdmin from './MobileAdmin';
@@ -66,7 +67,12 @@ describe('Admin › Details segment', () => {
     cleanup();
     render(admin(MEMBER));
     expect(screen.queryByRole('button', { name: 'Details' })).toBeNull();
-    expect(m.listDetails).toHaveBeenCalledTimes(1); // only the admin's visit
+    // give any (wrongly) started fetch time to happen, then check: only the admin's visit loaded anything
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    expect(m.listDetails).toHaveBeenCalledTimes(1);
+    expect(m.getDetailConfig).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -190,5 +196,109 @@ describe('MobileDetails', () => {
     m.listDetails.mockRejectedValue({ status: 403, message: 'no' });
     render(<MobileDetails />);
     expect((await screen.findByRole('alert')).textContent).toContain('admins only');
+  });
+});
+
+describe('MobileDetails: audit fixes (same behaviour as the web tab)', () => {
+  it('a kept draft does not revert another admin\'s newer save', async () => {
+    m.updateDetail.mockResolvedValue({ entry: { ...E_BOS, rev: 5 }, spec: SPEC });
+    render(<MobileDetails />);
+    fireEvent.click(await screen.findByRole('button', { name: /BOS wall/ }));
+    await screen.findByTestId('detail-ready');
+    fireEvent.change(screen.getByLabelText('Leader label 1'), { target: { value: 'phone label edit' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Back to library' }));
+    await screen.findByLabelText('Search the library');
+    m.getDetail.mockResolvedValue({ entry: { ...E_BOS, rev: 4, title: 'Renamed by B' }, spec: SPEC });
+    fireEvent.click(await screen.findByRole('button', { name: /BOS wall/ }));
+    await screen.findByTestId('detail-ready');
+    expect((screen.getByLabelText('Title') as HTMLInputElement).value).toBe('Renamed by B');
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(m.updateDetail).toHaveBeenCalled());
+    expect(m.updateDetail.mock.calls[0][1]).toMatchObject({ rev: 4, title: 'Renamed by B' });
+  });
+
+  it('an entry deleted elsewhere while generating says so and stops polling', async () => {
+    vi.useFakeTimers();
+    try {
+      m.listDetails.mockResolvedValue([E_GEN]);
+      m.getDetail.mockResolvedValueOnce({ entry: E_GEN, spec: null });
+      render(<MobileDetails />);
+      await act(async () => {});
+      fireEvent.click(screen.getByRole('button', { name: /Untitled detail/ }));
+      await act(async () => {});
+      m.getDetail.mockRejectedValue({ status: 404, message: 'gone' });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(screen.getByRole('alert').textContent).toBe('This detail no longer exists.');
+      const n = m.getDetail.mock.calls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30000);
+      });
+      expect(m.getDetail.mock.calls.length).toBe(n);
+      expect(screen.getByRole('button', { name: 'Back to library' })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('403 stops list polling; 401 gets its own message', async () => {
+    vi.useFakeTimers();
+    try {
+      m.listDetails.mockResolvedValueOnce([E_GEN]);
+      render(<MobileDetails />);
+      await act(async () => {});
+      m.listDetails.mockRejectedValue({ status: 403, message: 'no' });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(screen.getByRole('alert').textContent).toContain('admins only');
+      const n = m.listDetails.mock.calls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60000);
+      });
+      expect(m.listDetails.mock.calls.length).toBe(n);
+      cleanup();
+      m.listDetails.mockRejectedValue({ status: 401, message: 'no' });
+      render(<MobileDetails />);
+      await act(async () => {});
+      expect(screen.getByRole('alert').textContent).toContain('session has expired');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('capture buttons are off until the settings load, and when they fail a retryable message shows', async () => {
+    m.getDetailConfig.mockRejectedValue({ status: 500, message: 'x' });
+    render(<MobileDetails />);
+    const msg = await screen.findByTestId('detail-config-error');
+    expect((screen.getByRole('button', { name: 'Take photo' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Choose from gallery' }) as HTMLButtonElement).disabled).toBe(true);
+    m.getDetailConfig.mockResolvedValue({ ai: 'live', dailyCap: 30, usedToday: 2 });
+    await act(async () => {
+      fireEvent.click(within(msg).getByRole('button', { name: 'Try again' }));
+    });
+    expect((screen.getByRole('button', { name: 'Take photo' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('Regenerate asks first on an approved entry; the drawing opens full screen; the preview date matches the DXF', async () => {
+    const approved = { ...E_BOS, approved: true };
+    m.getDetail.mockResolvedValue({ entry: approved, spec: SPEC });
+    m.listDetails.mockResolvedValue([approved]);
+    m.regenerateDetail.mockResolvedValue({ ...approved, approved: false, status: 'generating', rev: 4 });
+    render(<MobileDetails />);
+    fireEvent.click(await screen.findByRole('button', { name: /BOS wall/ }));
+    await screen.findByTestId('detail-ready');
+    expect(document.querySelector('svg.dpv')!.textContent).toContain(todayIso());
+    expect(document.querySelector('svg.dpv')!.getAttribute('direction')).toBe('ltr');
+    fireEvent.click(screen.getByRole('button', { name: 'Enlarge drawing' }));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Regenerate' }));
+    expect(m.regenerateDetail).not.toHaveBeenCalled();
+    fireEvent.click(within(screen.getByRole('alertdialog', { name: 'Confirm regenerate' })).getByRole('button', { name: 'Regenerate' }));
+    await screen.findByTestId('detail-generating');
+    expect(m.regenerateDetail).toHaveBeenCalledTimes(1);
   });
 });
