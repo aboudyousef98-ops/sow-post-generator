@@ -1,0 +1,272 @@
+import { describe, expect, it } from 'vitest';
+import { CATALOGUE, catalogueSize, UNSIZED_TYPES } from './catalogue';
+import { FIXTURE_BOS_WALL, FIXTURE_EXTERNAL_RUN } from './fixtures';
+import { boxesOverlap, dimLabel, layoutDetail, sectionsValue, segmentHitsBox, stackColumn, type Box, type DetailDrawing, type DrawDim, type DrawLeader, type DrawPolyline } from './layout';
+import { LAYER_PREFIX } from './layers';
+import type { DetailItem, DetailSpec } from './spec';
+
+const poly = (d: DetailDrawing, id: string) => d.entities.find((e): e is DrawPolyline => e.kind === 'polyline' && e.itemId === id)!;
+const boxOf = (p: DrawPolyline): Box => ({
+  x0: Math.min(...p.points.map((q) => q[0])),
+  y0: Math.min(...p.points.map((q) => q[1])),
+  x1: Math.max(...p.points.map((q) => q[0])),
+  y1: Math.max(...p.points.map((q) => q[1])),
+});
+const leaders = (d: DetailDrawing) => d.entities.filter((e): e is DrawLeader => e.kind === 'leader');
+const dims = (d: DetailDrawing) => d.entities.filter((e): e is DrawDim => e.kind === 'dim');
+const onGrid = (v: number) => Math.abs(v * 2 - Math.round(v * 2)) < 1e-9;
+
+function base(items: DetailItem[], extra: Partial<DetailSpec> = {}): DetailSpec {
+  return {
+    version: 1,
+    image: { width: 1000, height: 1000 },
+    title: 't',
+    summary: '',
+    category: 'BOS',
+    referenceProject: '',
+    notes: [],
+    scale: { pxPerInch: 10, source: 'user', basis: '' },
+    items,
+    leaders: [],
+    dims: [],
+    questions: [],
+    ...extra,
+  };
+}
+const rect = (id: string, type: DetailItem['type'], x: number, y: number, w: number, h: number, label = '', confidence = 0.9): DetailItem => ({
+  id,
+  kind: type === 'lb_condulet' || type === 'lr_condulet' || type === 'elbow' ? 'fitting' : 'equipment',
+  type,
+  shape: { kind: 'rect', x, y, w, h },
+  label,
+  confidence,
+  hidden: false,
+});
+
+describe('layoutDetail — units, flip, snapping', () => {
+  it('converts pixels to inches and flips y (image top = largest y)', () => {
+    const d = layoutDetail(base([rect('m', 'meter', 100, 100, 140, 220)]));
+    expect(boxOf(poly(d, 'm'))).toEqual({ x0: 10, x1: 24, y0: 100 - 32, y1: 90 });
+    expect(d.photoFrame).toEqual({ x0: 0, y0: 0, x1: 100, y1: 100 });
+  });
+
+  it('snaps photo-sized shapes to a 0.5" grid', () => {
+    const d = layoutDetail(base([rect('m', 'meter', 101, 103, 137, 219), rect('i', 'inverter', 403, 207, 199, 301)]));
+    for (const id of ['m', 'i']) for (const p of poly(d, id).points) expect(p.every(onGrid), `${id} ${p}`).toBe(true);
+  });
+
+  it('keeps Tier C equipment at its photo size', () => {
+    const d = layoutDetail(FIXTURE_BOS_WALL);
+    const inv = boxOf(poly(d, 'inv'));
+    expect([inv.x1 - inv.x0, inv.y1 - inv.y0]).toEqual([20, 30]);
+    for (const t of UNSIZED_TYPES) expect(catalogueSize({ type: t, label: '' })).toBeNull();
+  });
+
+  it('squares near-axis conduit segments', () => {
+    const c: DetailItem = { id: 'c', kind: 'conduit', type: 'conduit', shape: { kind: 'polyline', points: [[100, 500], [600, 520], [610, 900]], closed: false }, label: '', confidence: 0.9, hidden: false };
+    const p = poly(layoutDetail(base([c])), 'c').points;
+    expect(p[0][1]).toBe(p[1][1]);
+    expect(p[1][0]).toBe(p[2][0]);
+  });
+});
+
+describe('layoutDetail — catalogue snapping', () => {
+  it('gutter box → 48 x 10, battery → 23.57 x 55.38 standing on its bottom, junction box → 12 x 12', () => {
+    const d = layoutDetail(FIXTURE_BOS_WALL);
+    const g = boxOf(poly(d, 'gutter'));
+    expect([g.x1 - g.x0, g.y1 - g.y0]).toEqual([48, 10]);
+    const b = boxOf(poly(d, 'bat1'));
+    expect(b.x1 - b.x0).toBeCloseTo(23.57, 6);
+    expect(b.y1 - b.y0).toBeCloseTo(55.38, 6);
+    expect(b.y0).toBe(20); // the photo's bottom (ground) is kept
+    const e = layoutDetail(FIXTURE_EXTERNAL_RUN);
+    const jb = boxOf(poly(e, 'jb'));
+    expect([jb.x1 - jb.x0, jb.y1 - jb.y0]).toEqual([12, 12]);
+    const lb = boxOf(poly(e, 'lb'));
+    expect(lb.x1 - lb.x0).toBeCloseTo(10.83, 6);
+    expect(lb.y1 - lb.y0).toBeCloseTo(5.07, 6);
+  });
+
+  it('reads the gutter size from its label and turns it to match the photo', () => {
+    expect(catalogueSize({ type: 'gutter_box', label: '8X8X24 GUTTER BOX' })).toMatchObject({ w: 24, h: 8 });
+    expect(catalogueSize({ type: 'gutter_box', label: '10 x 10 x 24' })).toMatchObject({ w: 24, h: 10 });
+    expect(catalogueSize({ type: 'gutter_box', label: '' })).toMatchObject({ w: 48, h: 10 });
+    expect(catalogueSize({ type: 'elbow', label: '1-1/4" PVC ELBOW' })).toMatchObject({ w: 8.6 });
+    const d = layoutDetail(base([rect('g', 'gutter_box', 100, 100, 80, 400)])); // standing upright
+    const g = boxOf(poly(d, 'g'));
+    expect([g.x1 - g.x0, g.y1 - g.y0]).toEqual([10, 48]);
+    for (const e of CATALOGUE) expect(['A', 'B']).toContain(e.tier);
+  });
+
+  it('carries conduit ends, leader arrows and dimension points along with a resized box', () => {
+    // Junction box drawn far too big (300 px = 30"); catalogue makes it 12".
+    const spec = base(
+      [
+        rect('jb', 'junction_box', 100, 100, 300, 300),
+        { id: 'c', kind: 'conduit', type: 'conduit', shape: { kind: 'polyline', points: [[400, 250], [800, 250]], closed: false }, label: '', confidence: 0.9, hidden: false },
+      ],
+      {
+        leaders: [{ text: 'JB', at: [390, 110] }],
+        dims: [{ from: [100, 400], to: [400, 400], orientation: 'horizontal', source: 'catalogue' }],
+      },
+    );
+    const d = layoutDetail(spec);
+    const jb = boxOf(poly(d, 'jb'));
+    expect(jb.x1 - jb.x0).toBe(12);
+    const c = poly(d, 'c').points;
+    expect(c[0][0]).toBe(jb.x1); // still touches the box
+    expect(c[0][1]).toBe(c[1][1]); // still level
+    const l = leaders(d)[0];
+    expect(l.arrow[0]).toBeGreaterThanOrEqual(jb.x0);
+    expect(l.arrow[0]).toBeLessThanOrEqual(jb.x1);
+    expect(l.arrow[1]).toBeGreaterThanOrEqual(jb.y0);
+    expect(l.arrow[1]).toBeLessThanOrEqual(jb.y1);
+    const dim = dims(d)[0];
+    expect(dim.measured).toBe(12);
+    expect(dim.label).toBe('12"');
+  });
+});
+
+describe('layoutDetail — dimensions', () => {
+  it('shows what SECTIONS shows: rounded to 0.5, then 0 decimals, with "', () => {
+    expect(sectionsValue(48)).toBe(48);
+    expect(sectionsValue(55.38)).toBe(56); // 55.5 → 56
+    expect(sectionsValue(36.24)).toBe(36);
+    expect(sectionsValue(36.5)).toBe(37);
+    expect(dimLabel(12)).toBe('12"');
+    for (const spec of [FIXTURE_BOS_WALL, FIXTURE_EXTERNAL_RUN]) {
+      for (const dim of dims(layoutDetail(spec))) {
+        const exact = dim.orientation === 'horizontal' ? Math.abs(dim.p2[0] - dim.p1[0]) : Math.abs(dim.p2[1] - dim.p1[1]);
+        expect(dim.measured).toBeCloseTo(exact, 6);
+        expect(dim.label).toBe(`${sectionsValue(exact)}"`);
+      }
+    }
+  });
+
+  it('keeps dimension lines and texts off equipment and off each other', () => {
+    for (const spec of [FIXTURE_BOS_WALL, FIXTURE_EXTERNAL_RUN]) {
+      const d = layoutDetail(spec);
+      const equip = d.entities.filter((e): e is DrawPolyline => e.kind === 'polyline' && e.closed && e.layer === 'SOW-DETAIL-GEOM-EQUIP').map(boxOf);
+      const ds = dims(d);
+      for (const dim of ds) {
+        for (const b of equip) {
+          expect(boxesOverlap(dim.textBox, b)).toBe(false);
+          for (const [a, c] of dim.dimLines) expect(segmentHitsBox(a, c, b)).toBe(false);
+        }
+      }
+      for (let i = 0; i < ds.length; i++) for (let j = i + 1; j < ds.length; j++) expect(boxesOverlap(ds[i].textBox, ds[j].textBox)).toBe(false);
+      expect(d.warnings).toEqual([]);
+    }
+  });
+
+  it('marks estimated dimensions for review', () => {
+    const d = layoutDetail(FIXTURE_BOS_WALL);
+    const verify = d.entities.filter((e) => e.kind === 'text' && e.role === 'verify' && e.lines[0].includes('estimated'));
+    expect(verify).toHaveLength(FIXTURE_BOS_WALL.dims.filter((x) => x.source === 'estimated').length);
+    for (const v of verify) expect(v.layer).toBe('SOW-DETAIL-REVIEW');
+  });
+});
+
+describe('layoutDetail — leaders', () => {
+  const crowded = base(
+    Array.from({ length: 6 }, (_, i) => rect(`e${i}`, 'meter', 100 + i * 140, 300, 100, 200, `Box ${i}`)),
+    {
+      leaders: Array.from({ length: 30 }, (_, i) => ({
+        text: i % 5 === 0 ? `A much longer label number ${i} that has to wrap onto more than one line of text` : `Label ${i}`,
+        at: [120 + (i % 6) * 140 + (i % 3) * 10, 320 + (i % 4) * 30] as [number, number],
+      })),
+    },
+  );
+
+  for (const [name, spec] of [
+    ['bos wall', FIXTURE_BOS_WALL],
+    ['external run', FIXTURE_EXTERNAL_RUN],
+    ['30 crowded labels', crowded],
+  ] as const) {
+    it(`never overlaps two labels, or a label and equipment (${name})`, () => {
+      const d = layoutDetail(spec);
+      const ls = leaders(d);
+      expect(ls).toHaveLength(spec.leaders.length);
+      for (let i = 0; i < ls.length; i++) {
+        for (let j = i + 1; j < ls.length; j++) expect(boxesOverlap(ls[i].textBox, ls[j].textBox), `${ls[i].lines[0]} / ${ls[j].lines[0]}`).toBe(false);
+      }
+      const equip = d.entities.filter((e): e is DrawPolyline => e.kind === 'polyline' && e.closed && e.layer === 'SOW-DETAIL-GEOM-EQUIP').map(boxOf);
+      for (const l of ls) for (const b of equip) expect(boxesOverlap(l.textBox, b)).toBe(false);
+      for (const l of ls) {
+        expect(l.textHeight).toBe(2);
+        expect(l.arrowSize).toBe(2);
+        expect(l.elbow[1]).toBe(l.landingEnd[1]); // horizontal landing
+      }
+    });
+  }
+
+  it('no leader line crosses equipment in the fixtures', () => {
+    for (const spec of [FIXTURE_BOS_WALL, FIXTURE_EXTERNAL_RUN]) {
+      const d = layoutDetail(spec);
+      const equip = d.entities.filter((e): e is DrawPolyline => e.kind === 'polyline' && e.closed && e.layer === 'SOW-DETAIL-GEOM-EQUIP').map(boxOf);
+      for (const l of leaders(d)) {
+        for (const b of equip) {
+          const inside = l.arrow[0] >= b.x0 && l.arrow[0] <= b.x1 && l.arrow[1] >= b.y0 && l.arrow[1] <= b.y1;
+          if (!inside) expect(segmentHitsBox(l.arrow, l.elbow, b), l.lines[0]).toBe(false);
+        }
+      }
+    }
+  });
+
+  it('wraps long labels', () => {
+    const l = leaders(layoutDetail(crowded)).find((x) => x.lines[0].startsWith('A much'))!;
+    expect(l.lines.length).toBeGreaterThan(1);
+  });
+
+  it('stackColumn keeps order, removes overlaps and leaves free labels in place', () => {
+    expect(stackColumn([{ desiredTop: 10, len: 2 }, { desiredTop: 0, len: 2 }])).toEqual([10, 0]);
+    const t = stackColumn([{ desiredTop: 10, len: 4 }, { desiredTop: 10, len: 4 }, { desiredTop: 9, len: 4 }]);
+    expect(t[0] - t[1]).toBeGreaterThanOrEqual(4 - 1e-9);
+    expect(t[1] - t[2]).toBeGreaterThanOrEqual(4 - 1e-9);
+  });
+});
+
+describe('layoutDetail — review, title, layers, determinism', () => {
+  it('marks low-confidence items on the review layer', () => {
+    const d = layoutDetail(FIXTURE_BOS_WALL);
+    const low = FIXTURE_BOS_WALL.items.filter((i) => i.confidence < 0.6);
+    const marks = d.entities.filter((e) => e.kind === 'text' && e.role === 'verify' && !e.lines[0].includes('estimated'));
+    expect(marks).toHaveLength(low.length);
+  });
+
+  it('draws hidden items on the HIDDEN layer and everything on SOW-DETAIL- layers', () => {
+    const d = layoutDetail(FIXTURE_BOS_WALL);
+    expect(poly(d, 'c6').layer).toBe('SOW-DETAIL-GEOM-HIDDEN');
+    expect(poly(d, 'c1').layer).toBe('SOW-DETAIL-GEOM-CONDUIT');
+    expect(poly(d, 'ground').layer).toBe('SOW-DETAIL-GEOM-WALL');
+    for (const e of d.entities) expect(e.layer.startsWith(LAYER_PREFIX)).toBe(true);
+  });
+
+  it('puts the title block below the drawing with the date and photo name from options', () => {
+    const d = layoutDetail(FIXTURE_BOS_WALL, { date: '2026-12-20', photoFileName: 'p.jpg' });
+    const title = d.entities.find((e) => e.kind === 'text' && e.role === 'title')!;
+    expect(title.kind === 'text' && title.height).toBe(3.67);
+    expect(title.kind === 'text' && title.box.y1).toBeLessThan(d.photoFrame.y0);
+    const meta = d.entities.find((e) => e.kind === 'text' && e.role === 'meta');
+    expect(meta?.kind === 'text' && meta.lines.join(' ')).toContain('2026-12-20');
+    expect(meta?.kind === 'text' && meta.font).toBe('Calibri');
+    expect(meta?.kind === 'text' && meta.height).toBe(2.42);
+    const photo = d.entities.find((e) => e.kind === 'text' && e.role === 'photo');
+    expect(photo?.kind === 'text' && photo.lines.join(' ')).toContain('p.jpg');
+  });
+
+  it('bounds contain every entity', () => {
+    const d = layoutDetail(FIXTURE_EXTERNAL_RUN);
+    for (const e of d.entities) {
+      if (e.kind === 'leader' || e.kind === 'text') {
+        const b = e.kind === 'leader' ? e.textBox : e.box;
+        expect(b.x0).toBeGreaterThanOrEqual(d.bounds.x0 - 1e-6);
+        expect(b.x1).toBeLessThanOrEqual(d.bounds.x1 + 1e-6);
+      }
+    }
+  });
+
+  it('is deterministic', () => {
+    expect(JSON.stringify(layoutDetail(FIXTURE_BOS_WALL))).toBe(JSON.stringify(layoutDetail(FIXTURE_BOS_WALL)));
+  });
+});
