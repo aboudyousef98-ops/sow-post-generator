@@ -23,9 +23,11 @@ const isScheduled = (file: string): boolean =>
 // Reached by a different route than /api/:token/<name>, on purpose:
 //   bot     -> /api/bot/*   (splat, bearer lane)
 //   botdocs -> /api/docs    (public docs page)
+//   mcp     -> /api/mcp     (MCP server, bearer lane; /api/mcp/read is its second block)
 const SPECIAL: Record<string, string> = {
   bot: '/api/bot/*',
   botdocs: '/api/docs',
+  mcp: '/api/mcp',
 };
 
 function blockFor(name: string): { from: string } | null {
@@ -52,6 +54,13 @@ describe('netlify.toml redirects', () => {
       expect(block!.from).toBe(SPECIAL[name] ?? `/api/:token/${name}`);
     });
   }
+
+  it('routes both MCP URLs to the mcp function', () => {
+    for (const from of ['/api/mcp', '/api/mcp/read']) {
+      const re = new RegExp(`from\\s*=\\s*"${from}"\\s*\\n\\s*to\\s*=\\s*"/\\.netlify/functions/mcp"`);
+      expect(re.test(toml), `no redirect from ${from}`).toBe(true);
+    }
+  });
 
   it('keeps the SPA fallback last', () => {
     const all = [...toml.matchAll(/from\s*=\s*"([^"]+)"/g)].map((m) => m[1]);

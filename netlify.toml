@@ -131,6 +131,20 @@
   to = "/.netlify/functions/bot"
   status = 200
 
+# MCP server (PLAN_mcp_server.md) — the same BEARER lane as /api/bot/*, in
+# front of the bot API. /api/mcp offers every tool, /api/mcp/read the read
+# tools only; the function tells them apart by path. Exact paths, not a splat
+# on /api/mcp/*, so nothing under it can shadow an /api/:token/<name> rule.
+[[redirects]]
+  from = "/api/mcp"
+  to = "/.netlify/functions/mcp"
+  status = 200
+
+[[redirects]]
+  from = "/api/mcp/read"
+  to = "/.netlify/functions/mcp"
+  status = 200
+
 # API-token management + webhook config, both browser-facing (Origin+token).
 [[redirects]]
   from = "/api/:token/tokens"
