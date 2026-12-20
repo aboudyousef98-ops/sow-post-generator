@@ -3,7 +3,8 @@ import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { FIXTURE_BOS_WALL, FIXTURE_EXTERNAL_RUN } from '../lib/detail/fixtures';
 import type { DetailSpec } from '../lib/detail/spec';
-import { layoutDetail } from '../lib/detail/layout';
+import { LAYOUT_STYLE, layoutDetail } from '../lib/detail/layout';
+import { textWidth } from '../lib/detail/mtext';
 import DetailPreview from './DetailPreview';
 
 afterEach(cleanup);
@@ -79,5 +80,27 @@ describe('DetailPreview', () => {
     render(<DetailPreview spec={bad} title="Broken" />);
     const el = screen.getByRole('img', { name: 'Broken drawing preview' });
     expect(el.textContent).toContain('Preview unavailable');
+  });
+
+  it('pins every text line to the width the layout measured, so a fallback font cannot run past the viewBox', () => {
+    const { container } = render(<DetailPreview spec={FIXTURE_BOS_WALL} />);
+    const spans = Array.from(container.querySelectorAll('tspan')).filter((t) => t.textContent);
+    expect(spans.length).toBeGreaterThan(5);
+    for (const t of spans) {
+      expect(Number(t.getAttribute('textLength'))).toBeGreaterThan(0);
+      expect(t.getAttribute('lengthAdjust')).toBe('spacingAndGlyphs');
+    }
+    const drawing = layoutDetail(FIXTURE_BOS_WALL);
+    const title = drawing.entities.find((e) => e.kind === 'text' && e.role === 'title');
+    const titleSpan = spans.find((t) => t.textContent === (title && title.kind === 'text' ? title.lines[0] : ''))!;
+    expect(Number(titleSpan.getAttribute('textLength'))).toBeCloseTo(textWidth(titleSpan.textContent!, LAYOUT_STYLE.titleHeight, 'Arial'), 6);
+  });
+
+  it('draws each layer at its own line weight (equipment 0.35, conduit 0.50, hidden thin)', () => {
+    const { container } = render(<DetailPreview spec={FIXTURE_BOS_WALL} />);
+    const sw = (color: string) => new Set(Array.from(container.querySelectorAll(`polygon[stroke="${color}"], polyline[stroke="${color}"]`)).map((e) => e.getAttribute('stroke-width')));
+    expect(sw('#1a1a1a')).toEqual(new Set(['1.4']));
+    expect(sw('#e06c00')).toEqual(new Set(['2']));
+    expect([...sw('#9a9a9a')].every((v) => Number(v) < 1.4)).toBe(true);
   });
 });

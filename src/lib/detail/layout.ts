@@ -228,6 +228,9 @@ export const LAYOUT_STYLE = {
   dimRound: 0.5,
   dimColor: 7,
   titleHeight: 3.67,
+  /** Title block column width = drawing width, clamped to these. */
+  titleMinWidth: 80,
+  titleMaxWidth: 260,
   bodyHeight: 2.42,
   reviewHeight: 1.5,
   /** Numbered review tag: circle radius and number height. */
@@ -812,8 +815,9 @@ export function layoutDetail(input: DetailSpec, opts: LayoutOptions = {}): Detai
   }
   for (const r of review) addBox(content, entityBox(r));
   const x0 = clean(Math.floor(content.x0));
-  // Title block text column: as wide as the drawing, but never a line much longer than ~170".
-  const width = Math.min(170, Math.max(120, content.x1 - x0));
+  // Title block text column: as wide as the drawing (so it lines up with a
+  // small or a large drawing), within readable limits for 2.42" body text.
+  const width = clean(clamp(content.x1 - x0, LAYOUT_STYLE.titleMinWidth, LAYOUT_STYLE.titleMaxWidth));
   let y = clean(Math.floor(Math.min(content.y0, photoFrame.y0)) - 10);
   const titleBlock: DrawEntity[] = [];
   const put = (layer: LayerName, role: TextRole, lines: string[], height: number, font: FontName, after: number) => {

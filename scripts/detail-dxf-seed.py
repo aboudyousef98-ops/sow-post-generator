@@ -42,18 +42,18 @@ SECTIONS_ANNOTATIVE = False
 
 OUT = Path(__file__).resolve().parent.parent / 'src' / 'lib' / 'detail' / 'dxfSeed.ts'
 
-# (name, ACI colour, linetype, plots, what it holds) — brainstorm.md section 3.
+# (name, ACI colour, linetype, plots, lineweight in 1/100 mm, what it holds) — brainstorm.md section 3.
 LAYERS = [
-    ('SOW-DETAIL-GEOM-EQUIP', 7, 'Continuous', True, 'Equipment outlines'),
-    ('SOW-DETAIL-GEOM-CONDUIT', 30, 'Continuous', True, 'Conduit runs and fittings'),
-    ('SOW-DETAIL-GEOM-WALL', 8, 'Continuous', True, 'Wall, ground line, pad and other context'),
-    ('SOW-DETAIL-GEOM-HIDDEN', 9, 'HIDDEN', True, 'Inferred or hidden edges'),
-    ('SOW-DETAIL-LEADER', 2, 'Continuous', True, 'Multileaders'),
-    ('SOW-DETAIL-TEXT', 7, 'Continuous', True, 'Notes'),
-    ('SOW-DETAIL-DIM', 3, 'Continuous', True, 'Dimensions'),
-    ('SOW-DETAIL-TITLE', 5, 'Continuous', True, 'Title, summary, category, source and date'),
-    ('SOW-DETAIL-PHOTO', 251, 'Continuous', False, 'Photo frame at the drawing scale'),
-    ('SOW-DETAIL-REVIEW', 1, 'Continuous', False, 'VERIFY marks on low-confidence items and estimated dimensions'),
+    ('SOW-DETAIL-GEOM-EQUIP', 7, 'Continuous', True, 35, 'Equipment outlines'),
+    ('SOW-DETAIL-GEOM-CONDUIT', 30, 'Continuous', True, 50, 'Conduit runs and fittings'),
+    ('SOW-DETAIL-GEOM-WALL', 8, 'Continuous', True, 25, 'Wall, ground line, pad and other context'),
+    ('SOW-DETAIL-GEOM-HIDDEN', 9, 'HIDDEN', True, 18, 'Inferred or hidden edges'),
+    ('SOW-DETAIL-LEADER', 2, 'Continuous', True, 18, 'Multileaders'),
+    ('SOW-DETAIL-TEXT', 7, 'Continuous', True, 18, 'Notes'),
+    ('SOW-DETAIL-DIM', 3, 'Continuous', True, 18, 'Dimensions'),
+    ('SOW-DETAIL-TITLE', 5, 'Continuous', True, 18, 'Title, summary, category, source and date'),
+    ('SOW-DETAIL-PHOTO', 251, 'Continuous', False, 13, 'Photo frame at the drawing scale'),
+    ('SOW-DETAIL-REVIEW', 1, 'Continuous', False, 18, 'Numbered review tags and the review legend'),
 ]
 
 # Sentinels replaced by placeholders after ezdxf has written the file.
@@ -94,9 +94,10 @@ def build() -> ezdxf.document.Drawing:
     # SOW-DETAIL-* layers (AutoCAD adds Defpoints itself if it ever needs it).
     doc.layers.remove('Defpoints')
 
-    for name, color, linetype, plot, holds in LAYERS:
+    for name, color, linetype, plot, lineweight, holds in LAYERS:
         layer = doc.layers.add(name, color=color, linetype=linetype)
         layer.dxf.plot = 1 if plot else 0
+        layer.dxf.lineweight = lineweight
         layer.description = holds
 
     # Dimension style SECTIONS — values copied from the template's record.

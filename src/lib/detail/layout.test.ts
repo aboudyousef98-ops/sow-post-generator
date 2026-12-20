@@ -473,3 +473,15 @@ describe('layoutDetail — N.T.S. when the scale is only assumed', () => {
     }
   });
 });
+
+describe('layoutDetail — title block width follows the drawing', () => {
+  const widest = (d: DetailDrawing) => Math.max(...d.entities.filter((e): e is DrawText => e.kind === 'text' && e.role !== 'verify').map((t) => t.box.x1 - t.box.x0));
+  const long = 'A long summary sentence that keeps going so that it has to wrap onto several lines in the title block. '.repeat(3);
+  it('a small drawing gets a narrow title block, a wide one a wide block', () => {
+    const small = layoutDetail(base([rect('m', 'other', 100, 100, 300, 300)], { summary: long }));
+    const big = layoutDetail(base([rect('m', 'other', 0, 100, 2400, 300)], { summary: long, image: { width: 2500, height: 1000 } }));
+    expect(widest(small)).toBeLessThanOrEqual(LAYOUT_STYLE.titleMinWidth + 1);
+    expect(widest(big)).toBeGreaterThan(200);
+    expect(widest(big)).toBeLessThanOrEqual(LAYOUT_STYLE.titleMaxWidth + 1);
+  });
+});

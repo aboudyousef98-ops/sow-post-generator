@@ -7,7 +7,8 @@
 
 import { useMemo } from 'react';
 import { layoutDetail, type DetailDrawing, type DrawDim, type DrawEntity, type DrawLeader, type DrawText, type Vec } from '../lib/detail/layout';
-import { LINE_PITCH } from '../lib/detail/mtext';
+import { previewStroke } from '../lib/detail/layers';
+import { LINE_PITCH, textWidth, type FontName } from '../lib/detail/mtext';
 import type { DetailSpec } from '../lib/detail/spec';
 
 const EM_PER_HEIGHT = 1.4; // same em/height ratio the layout's width estimates assume
@@ -25,13 +26,22 @@ interface Props {
   className?: string;
 }
 
-function Poly({ ps, closed, color, dash }: { ps: Vec[]; closed: boolean; color: string; dash?: boolean }) {
+function Poly({ ps, closed, color, dash, sw }: { ps: Vec[]; closed: boolean; color: string; dash?: boolean; sw: number }) {
   const Tag = closed ? 'polygon' : 'polyline';
-  return <Tag points={points(ps)} fill="none" stroke={color} strokeDasharray={dash ? '6 3' : undefined} />;
+  return <Tag points={points(ps)} fill="none" stroke={color} strokeWidth={sw} strokeDasharray={dash ? '6 3' : undefined} />;
 }
 
-/** Text in its own frame: origin at the anchor point, x along the text, rotated by `angle` (CCW). */
-function TextBlock({ at, attach, height, lines, angle, color, font, bold }: { at: Vec; attach: string; height: number; lines: string[]; angle: number; color: string; font: string; bold?: boolean }) {
+/**
+ * Text in its own frame: origin at the anchor point, x along the text, rotated by `angle` (CCW).
+ *
+ * Each line is drawn at exactly the width the layout measured (textLength).
+ * The layout estimates Arial (Calibri = Arial x 0.9) and sizes the viewBox to
+ * that; a browser without Calibri (Linux, Android, most phones) drew the
+ * title-block lines in a wider fallback font, and the right end of every long
+ * line fell outside the viewBox and was cut off. Pinning the width makes the
+ * preview match the layout (and the DXF) whatever fonts the device has.
+ */
+function TextBlock({ at, attach, height, lines, angle, color, font, bold }: { at: Vec; attach: string; height: number; lines: string[]; angle: number; color: string; font: FontName; bold?: boolean }) {
   const hAnchor = attach[1] === 'L' ? 'start' : attach[1] === 'R' ? 'end' : 'middle';
   const blockH = height + Math.max(0, lines.length - 1) * LINE_PITCH * height + 0.3 * height;
   const up = attach[0] === 'B' ? blockH : attach[0] === 'M' ? blockH / 2 : 0;
@@ -39,14 +49,14 @@ function TextBlock({ at, attach, height, lines, angle, color, font, bold }: { at
     <text
       transform={`translate(${at[0]} ${-at[1]}) rotate(${-angle})`}
       fontSize={height * EM_PER_HEIGHT}
-      fontFamily={font}
+      fontFamily={fontOf(font)}
       fontWeight={bold ? 700 : 400}
       textAnchor={hAnchor}
       fill={color}
       stroke="none"
     >
       {lines.map((l, i) => (
-        <tspan key={i} x={0} y={-up + height + i * LINE_PITCH * height}>
+        <tspan key={i} x={0} y={-up + height + i * LINE_PITCH * height} textLength={l ? textWidth(l, height, font) : undefined} lengthAdjust="spacingAndGlyphs">
           {l}
         </tspan>
       ))}
@@ -54,22 +64,22 @@ function TextBlock({ at, attach, height, lines, angle, color, font, bold }: { at
   );
 }
 
-const fontOf = (f: string): string => (f === 'Calibri' ? 'Calibri, Arial, Helvetica, sans-serif' : 'Arial, Helvetica, sans-serif');
+const fontOf = (f: FontName): string => (f === 'Calibri' ? 'Calibri, Arial, Helvetica, sans-serif' : 'Arial, Helvetica, sans-serif');
 
-function Leader({ e, color }: { e: DrawLeader; color: string }) {
+function Leader({ e, color, sw }: { e: DrawLeader; color: string; sw: number }) {
   const right = e.side === 'right';
   return (
-    <g data-kind="leader">
+    <g data-kind="leader" strokeWidth={sw}>
       <polyline points={points([e.arrow, e.elbow, e.landingEnd])} fill="none" stroke={color} />
       <polygon points={points(e.arrowHead)} fill={color} stroke="none" />
-      <TextBlock at={e.textAt} attach={right ? 'TL' : 'TR'} height={e.textHeight} lines={e.lines} angle={0} color={color} font={fontOf('Arial')} />
+      <TextBlock at={e.textAt} attach={right ? 'TL' : 'TR'} height={e.textHeight} lines={e.lines} angle={0} color={color} font="Arial" />
     </g>
   );
 }
 
-function Dim({ e, color }: { e: DrawDim; color: string }) {
+function Dim({ e, color, sw }: { e: DrawDim; color: string; sw: number }) {
   return (
-    <g data-kind="dim">
+    <g data-kind="dim" strokeWidth={sw}>
       {e.extLines.map((l, i) => (
         <line key={`x${i}`} x1={l[0][0]} y1={-l[0][1]} x2={l[1][0]} y2={-l[1][1]} stroke={color} />
       ))}
@@ -80,29 +90,32 @@ function Dim({ e, color }: { e: DrawDim; color: string }) {
         <polygon key={`a${i}`} points={points(a)} fill={color} stroke="none" />
       ))}
       <g className="dpv-halo">
-        <TextBlock at={e.textAt} attach="MC" height={e.textHeight} lines={[e.label]} angle={e.textAngle} color={color} font={fontOf('Arial')} />
+        <TextBlock at={e.textAt} attach="MC" height={e.textHeight} lines={[e.label]} angle={e.textAngle} color={color} font="Arial" />
       </g>
     </g>
   );
 }
 
 function Entity({ e, drawing }: { e: DrawEntity; drawing: DetailDrawing }) {
-  const color = drawing.layers.find((l) => l.name === e.layer)?.previewRgb ?? '#1a1a1a';
+  const layer = drawing.layers.find((l) => l.name === e.layer);
+  const color = layer?.previewRgb ?? '#1a1a1a';
+  // Per-layer weight (layers.ts lineweight, also in the DXF layer table).
+  const sw = previewStroke(layer?.lineweight ?? 25);
   switch (e.kind) {
     case 'line':
-      return <line x1={e.a[0]} y1={-e.a[1]} x2={e.b[0]} y2={-e.b[1]} stroke={color} strokeDasharray={e.layer === HIDDEN_LAYER ? '6 3' : undefined} />;
+      return <line x1={e.a[0]} y1={-e.a[1]} x2={e.b[0]} y2={-e.b[1]} stroke={color} strokeWidth={sw} strokeDasharray={e.layer === HIDDEN_LAYER ? '6 3' : undefined} />;
     case 'polyline':
-      return <Poly ps={e.points} closed={e.closed} color={color} dash={e.layer === HIDDEN_LAYER} />;
+      return <Poly ps={e.points} closed={e.closed} color={color} sw={sw} dash={e.layer === HIDDEN_LAYER} />;
     case 'circle':
-      return <circle cx={e.center[0]} cy={-e.center[1]} r={e.r} fill="none" stroke={color} strokeDasharray={e.layer === HIDDEN_LAYER ? '6 3' : undefined} />;
+      return <circle cx={e.center[0]} cy={-e.center[1]} r={e.r} fill="none" stroke={color} strokeWidth={sw} strokeDasharray={e.layer === HIDDEN_LAYER ? '6 3' : undefined} />;
     case 'text': {
       const t: DrawText = e;
-      return <TextBlock at={t.at} attach={t.attach} height={t.height} lines={t.lines} angle={t.angle} color={color} font={fontOf(t.font)} bold={t.role === 'title'} />;
+      return <TextBlock at={t.at} attach={t.attach} height={t.height} lines={t.lines} angle={t.angle} color={color} font={t.font} bold={t.role === 'title'} />;
     }
     case 'leader':
-      return <Leader e={e} color={color} />;
+      return <Leader e={e} color={color} sw={sw} />;
     case 'dim':
-      return <Dim e={e} color={color} />;
+      return <Dim e={e} color={color} sw={sw} />;
   }
 }
 
