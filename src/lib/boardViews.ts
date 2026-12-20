@@ -113,6 +113,29 @@ export function matchesPerson(
   return project.coordinator.trim() === who || (project.svtPartner ?? '').trim() === who;
 }
 
+/**
+ * Is this row one of MY projects — the "Mine" view / "My projects" toggle,
+ * web AND phone (Aboud 2026-12-20)?
+ *
+ * Everything `matchesPerson` counts (SOW coordinator, SVT partner) PLUS the
+ * Reviewer: a project I review is my work too, and Mine used to hide it from
+ * me. Deliberately a separate function — the Person filter keeps asking
+ * `matchesPerson` alone, so picking a name still means "coordinator or SVT
+ * partner", unchanged.
+ *
+ * Same matching as `matchesPerson`: trimmed roster display name, an empty
+ * name matches nothing. One row, one boolean — someone who is coordinator
+ * AND reviewer is simply a match, never counted twice.
+ */
+export function isMine(
+  project: Pick<BoardProject, 'coordinator' | 'svtPartner' | 'reviewer'>,
+  name: string,
+): boolean {
+  const who = name.trim();
+  if (!who) return false;
+  return matchesPerson(project, who) || (project.reviewer ?? '').trim() === who;
+}
+
 // ---- install date (READ-ONLY mirror of the linked post) ---------------------
 
 /**
@@ -576,9 +599,9 @@ export interface ViewPreset {
 export function viewPresets(labels: BoardLabel[]): ViewPreset[] {
   const presets: ViewPreset[] = [
     { id: 'all', label: 'All active', title: 'Clear every filter', patch: {} },
-    // "or am paired on" since 2026-12-07: `mine` matches `matchesPerson`, so
-    // an SVT member's own pre-design rows are in their Mine view too.
-    { id: 'mine', label: 'Mine', title: 'Projects I coordinate or am paired on', patch: { mine: true } },
+    // "or am paired on" since 2026-12-07, "review" since 2026-12-20: `mine`
+    // matches `isMine` (coordinator, SVT partner or Reviewer).
+    { id: 'mine', label: 'Mine', title: 'Projects I coordinate, review or am paired on', patch: { mine: true } },
   ];
   const design = labelsFor(labels, 'phase').find((l) => l.id === 'phase-design');
   if (design) {

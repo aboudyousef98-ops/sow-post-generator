@@ -34,6 +34,7 @@ import {
 import {
   installDateOf,
   isPresetActive,
+  isMine,
   matchesPerson,
   needsAttention,
   NO_FILTERS,
@@ -626,8 +627,8 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
   // name AND coordinator, punctuation-folded, every term required) — the
   // phone matched the name only, so "yarob" found nothing here (audit §3.2).
   //
-  // Phase 2.3 (2026-12-18): "My projects" is the web's `matchesPerson` —
-  // coordinator OR SVT partner (BoardTab ~2205) — so "Mine" means the same on
+  // Phase 2.3 (2026-12-18): "My projects" is the web's predicate — since
+  // 2026-12-20 `isMine`: coordinator, SVT partner OR Reviewer — so "Mine" means the same on
   // both boards, and "Needs attention" is the web's `staleOnly` predicate,
   // shared through lib/boardViews.needsAttention (install date from the
   // linked post, cancelled rows never flagged).
@@ -647,7 +648,7 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
       board.projects
         .filter((p) => !p.deletedAt)
         .filter((p) => matchesSearch(p, search))
-        .filter((p) => !mine || matchesPerson(p, me))
+        .filter((p) => !mine || isMine(p, me))
         // The web's coordinator filter is matchesPerson too (coordinator OR
         // SVT partner) — the same person picked must find the same rows.
         .filter((p) => !coordFilter || matchesPerson(p, coordFilter))

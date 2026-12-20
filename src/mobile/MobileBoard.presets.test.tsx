@@ -246,6 +246,44 @@ describe('MobileBoard — view presets (Phase 2.3)', () => {
   });
 });
 
+describe('MobileBoard — Mine counts the Reviewer (Aboud 2026-12-20)', () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+  afterEach(cleanup);
+
+  const reviewBoard = (): BoardState => ({
+    ...emptyBoard(),
+    projects: [
+      row('c1', 'Coord Customer', { coordinator: ME, reviewer: '' }, 900),
+      row('r1', 'Review Customer', { coordinator: 'Maria Jackson', reviewer: ME }, 800),
+      row('b1', 'Both Customer', { coordinator: ME, reviewer: ME }, 700),
+      row('o1', 'Other Customer', { coordinator: 'Maria Jackson', reviewer: 'Mohammad Refai' }, 600),
+    ],
+  });
+
+  it('Mine shows rows I coordinate AND rows I review, once each; not unrelated rows', () => {
+    render(<Harness board={reviewBoard()} records={[]} />);
+    fireEvent.click(preset('Mine'));
+    expect(tableNames()).toEqual(['Coord Customer', 'Review Customer', 'Both Customer']);
+  });
+
+  it('the "My projects" chip is the same filter', () => {
+    render(<Harness board={reviewBoard()} records={[]} />);
+    fireEvent.click(screen.getByRole('button', { name: 'My projects' }));
+    expect(tableNames()).toEqual(['Coord Customer', 'Review Customer', 'Both Customer']);
+  });
+
+  it('the Person (coordinator) filter is unchanged — reviewing is not coordinating', () => {
+    localStorage.setItem(
+      `${MOBILE_PREFS_PREFIX}omar`,
+      JSON.stringify({ mine: false, statusId: null, coordinator: ME, phaseId: null, open: {}, widths: {} }),
+    );
+    render(<Harness board={reviewBoard()} records={[]} />);
+    expect(tableNames()).toEqual(['Coord Customer', 'Both Customer']);
+  });
+});
+
 describe('MobileBoard — coordinator filter = matchesPerson (review M1)', () => {
   beforeEach(() => {
     localStorage.clear();

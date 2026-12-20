@@ -1069,6 +1069,31 @@ describe('BoardTab — Tier 1', () => {
     expect(screen.getByText('Fresh Job')).toBeTruthy();
   });
 
+  // Aboud 2026-12-20: "Mine" / "My projects" also counts the Reviewer.
+  it('Mine and My projects include rows I REVIEW, not only rows I coordinate', () => {
+    const board = emptyBoard();
+    board.projects = [
+      { ...boardProject('Coord Job', 'pj-c'), coordinator: 'Aboud Yousef', reviewer: '' },
+      { ...boardProject('Review Job', 'pj-r'), coordinator: 'Maria Jackson', reviewer: 'Aboud Yousef' },
+      { ...boardProject('Both Job', 'pj-b'), coordinator: 'Aboud Yousef', reviewer: 'Aboud Yousef' },
+      { ...boardProject('Other Job', 'pj-o'), coordinator: 'Maria Jackson', reviewer: 'Omar Rajab' },
+    ];
+    render(<Harness initial={board} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Mine' }));
+    expect(screen.getByText('Coord Job')).toBeTruthy();
+    expect(screen.getByText('Review Job')).toBeTruthy();
+    expect(screen.getAllByText('Both Job')).toHaveLength(1); // coordinator AND reviewer: one row
+    expect(screen.queryByText('Other Job')).toBeNull();
+
+    // The "My projects" toggle is the same filter.
+    fireEvent.click(screen.getByRole('button', { name: 'All active' }));
+    expect(screen.getByText('Other Job')).toBeTruthy();
+    openFilters();
+    fireEvent.click(screen.getByRole('button', { name: 'My projects' }));
+    expect(screen.getByText('Review Job')).toBeTruthy();
+    expect(screen.queryByText('Other Job')).toBeNull();
+  });
+
   it('a preset replaces the previous filters rather than stacking on them', () => {
     render(<Harness initial={withRows()} />);
     fireEvent.change(screen.getByLabelText('Search projects'), { target: { value: 'martha' } });
