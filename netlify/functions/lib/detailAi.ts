@@ -157,7 +157,7 @@ LABELS (the team's vocabulary; copy this style, in this wording and capitalisati
 - "10X10X48 GUTTER BOX", "8X8X48 RT GUTTER BOX", "8X8X24 RT GUTTER BOX", "12X12X4 RT JUNCTION BOX"
 - "400A METER", "125A SOLAR LOAD CENTER", "225A Main Breaker Enclosure"
 - Read amperage and sizes from nameplates and stickers when legible; if not legible, leave the number out rather than guess it.
-- leaders: text is the label, at is the point on the item it refers to. Label the main parts, not every screw.
+- leaders: text is the label, at is the point on the item it refers to. Label the main parts, not every screw. The leader is the only label that prints on the drawing, so its text should match the item's label; one leader per main part, not two for the same part.
 
 SCALE AND DIMENSIONS
 - scale.pxPerInch is image pixels per real inch. Work it out in this order:
@@ -166,7 +166,7 @@ SCALE AND DIMENSIONS
   3. Otherwise no real size is known: source = "assumed" and say so in basis and in questions. The drawing is then marked N.T.S. and sized by code, so do not try to make the number look precise.
 - Catalogue sizes (inches, width x height as installed): gutter box 48 x 10; Duracell battery 23.57 x 55.38; junction box 12 x 12. The real sizes of inverters, load centers, meters and AC disconnects are NOT known to you: never assume them.
 - basis is one plain sentence saying what the scale came from.
-- dims: two points and an orientation. source is "catalogue" only when the length is a catalogue size, "user" only when it comes from the admin's known dimension, otherwise "estimated". Never write a number of inches anywhere; never invent a dimension.
+- dims: two points and an orientation. source is "catalogue" only when the length is a catalogue size, "user" only when it comes from the admin's known dimension, otherwise "estimated". Never write a number of inches anywhere; never invent a dimension. When scale.source is "assumed", return no dims at all (dims: []): the drawing is not to scale, so they are dropped.
 
 QUESTIONS AND HONESTY
 - Put anything you could not determine (unreadable labels, hidden parts, unclear conduit routing, assumed scale) in questions, one plain sentence each. Lower confidence on those items.
