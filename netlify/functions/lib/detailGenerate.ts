@@ -44,7 +44,6 @@ import {
 } from './detailStore';
 import {
   NOT_CONFIGURED,
-  aiMode,
   callDetailModel,
   createAnthropicClient,
   describeProviderError,
@@ -57,6 +56,7 @@ import {
 import { imageSize, sniffImageType } from './detailImage';
 import { fitsModelImage } from '../../../src/lib/detail/imageSize';
 import { sessionSecretOk } from './session';
+import { resolveAi } from './detailKey';
 
 type Env = Record<string, string | undefined>;
 
@@ -168,7 +168,9 @@ export interface GenerateDeps {
   sleep?: (ms: number) => Promise<void>;
   /** Injected in tests; real mode builds the Anthropic client from the key. */
   client?: AnthropicLike;
-  /** Forced mode (tests); default is aiMode(env). */
+  /** Builds the client from the resolved key (default createAnthropicClient); tests assert WHICH key. */
+  createClient?: (apiKey: string) => Promise<AnthropicLike>;
+  /** Forced mode (tests); default is resolveAi(store, env).mode (saved key counts). */
   mode?: AiMode;
   log?: (o: Record<string, unknown>) => void;
 }
@@ -223,7 +225,9 @@ export async function generateDetail(d: GenerateDeps): Promise<GenerateOutcome> 
     if (!photo || !type || !size) return await fail('The stored photo could not be read.');
     if (!fitsModelImage(size.width, size.height)) return await fail('Photo is too large for the AI; resize it and try again.');
 
-    const mode = d.mode ?? aiMode(env);
+    // Saved key (details/ai-key) > env ANTHROPIC_API_KEY > none; see detailKey.ts.
+    const resolved = await resolveAi(store, env);
+    const mode = d.mode ?? resolved.mode;
     if (mode === 'off') return await fail(NOT_CONFIGURED);
 
     let spec: DetailSpec;
@@ -235,8 +239,8 @@ export async function generateDetail(d: GenerateDeps): Promise<GenerateOutcome> 
       isMock = true;
       log({ at: now().toISOString(), endpoint: 'details-generate', id, mode: 'mock' });
     } else {
-      const apiKey = env.ANTHROPIC_API_KEY?.trim();
-      const client = d.client ?? (apiKey ? await createAnthropicClient(apiKey) : null);
+      const apiKey = resolved.apiKey;
+      const client = d.client ?? (apiKey ? await (d.createClient ?? createAnthropicClient)(apiKey) : null);
       if (!client) return await fail(NOT_CONFIGURED);
       const model = detailModel(env);
       const res = await callDetailModel({

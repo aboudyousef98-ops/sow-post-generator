@@ -1,14 +1,20 @@
 // Detail Library — the AI side: which mode we are in, the prompt, the schema,
 // the Anthropic call, and the mock spec. Pure apart from the injected client.
 //
-// MODE (aiMode) — decided from env only, never from a request:
-//   'live'  ANTHROPIC_API_KEY is set, unless the mock flag below applies.
+// MODE (aiMode) — decided from env plus "is a key saved from the website",
+// never from anything in a request:
+//   'live'  a key exists (saved from the website, or env ANTHROPIC_API_KEY),
+//           unless the mock flag below applies.
 //   'mock'  ONLY inside a positively identified non-production deploy
 //           (mockAllowed): either DETAIL_AI_MOCK=1 (beats a key there, so
 //           local dev / previews can avoid spending), or no key at all.
 //   'off'   no key and mock not allowed -> "AI not configured".
 // Outside mockAllowed, DETAIL_AI_MOCK is ignored: production with a key is
 // live, production without a key is off. Nothing can put production in mock.
+// WHICH key: resolveAi in detailKey.ts. The key saved from the website
+// (encrypted in blob details/ai-key) wins over env ANTHROPIC_API_KEY; env is
+// the fallback; neither -> off (or keyless mock where mock is allowed). The
+// saved key only answers "has a key"; it changes no mock rule.
 //
 // mockAllowed needs BOTH of:
 //   1. the resolved Blobs store is not the production store. store.ts resolves
@@ -46,8 +52,9 @@ export function mockAllowed(env: Env): boolean {
   return env.NETLIFY_DEV === 'true' || env.CONTEXT === 'dev' || env.CONTEXT === 'deploy-preview' || env.CONTEXT === 'branch-deploy';
 }
 
-export function aiMode(env: Env = process.env): AiMode {
-  const hasKey = !!env.ANTHROPIC_API_KEY?.trim();
+/** `hasSavedKey`: a readable key saved from the website (resolveAi passes it). */
+export function aiMode(env: Env = process.env, hasSavedKey = false): AiMode {
+  const hasKey = hasSavedKey || !!env.ANTHROPIC_API_KEY?.trim();
   if (mockAllowed(env) && (env.DETAIL_AI_MOCK === '1' || !hasKey)) return 'mock';
   return hasKey ? 'live' : 'off';
 }

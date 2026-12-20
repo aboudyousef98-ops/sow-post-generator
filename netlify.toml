@@ -6,7 +6,9 @@
 #   SESSION_SECRET (>= 32 chars; a DIFFERENT value for Production than for previews)
 # Optional (have defaults): OPENAI_MODEL_VISION, OPENAI_MODEL_TEXT
 # Optional (Detail Library, admin-only photo -> CAD; "AI not configured" without the key):
-# ANTHROPIC_API_KEY, ANTHROPIC_MODEL_DETAIL, DETAIL_DAILY_CAP (default 40),
+# ANTHROPIC_API_KEY (fallback only: an admin can save the key from the website,
+# Admin > Detail Library, and that saved key wins; see lib/detailKey.ts),
+# ANTHROPIC_MODEL_DETAIL, DETAIL_DAILY_CAP (default 40),
 # DETAIL_AI_MOCK (=1 forces canned results, never in production),
 # DETAIL_GENERATE_INLINE (=1 local dev: run generation inside the request),
 # DETAIL_MOCK_DELAY_MS

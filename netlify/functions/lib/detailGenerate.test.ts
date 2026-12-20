@@ -1,7 +1,7 @@
 // Generation (mock + real path with an injected fake Anthropic client), the
 // signed trigger, the AI-mode decision, and the background function's guard.
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import background from '../details-generate-background.mts';
 import { MOCK_SPEC } from '../../../src/lib/detail/fixtures';
 import type { DetailEntry, DetailSpec } from '../../../src/lib/detail/spec';
@@ -25,13 +25,29 @@ import {
 import { STALE_GENERATING_MS } from './detailStore';
 import { TRIGGER_HEADER, generateDetail, signTrigger, startRun, verifyTrigger } from './detailGenerate';
 import { FakeBlobStore, makeJpeg, makePng } from './detailTestKit';
+import { deleteApiKey, saveApiKey } from './detailKey';
 import { TEST_SESSION_SECRET, useTestSessionEnv } from './testSession';
 
 const store = new FakeBlobStore();
 vi.mock('./store', () => ({ getSowpostStoreStrong: () => store }));
 
+// The SDK, faked (for the paths that build a client with the default factory):
+// records the key each client was built with. No network.
+const sdk = vi.hoisted(() => ({ built: [] as string[], reply: null as null | (() => Promise<unknown>) }));
+vi.mock('@anthropic-ai/sdk', () => ({
+  default: class FakeAnthropic {
+    messages: unknown;
+    constructor(opts: { apiKey: string }) {
+      sdk.built.push(opts.apiKey);
+      this.messages = { stream: () => ({ finalMessage: () => (sdk.reply ? sdk.reply() : Promise.reject(new Error('no reply set'))) }) };
+    }
+  },
+}));
+
 const ID = 'd_0123456789abcdef';
-const KEY = 'sk-ant-api03-THISISAFAKEKEYFORTESTS';
+// Fake keys, built at runtime so no key-like literal sits in the repo.
+const KEY = ['sk', 'ant', 'api03', 'THISISAFAKEKEYFORTESTS'].join('-');
+const SAVED_KEY = ['sk', 'ant', 'api03', 'SAVEDFAKE-not-a-real-key-000000wxyz'].join('-');
 const NOW = new Date('2026-12-20T10:00:00.000Z');
 
 function seed(over: Partial<DetailEntry> = {}, photo: Buffer = makeJpeg(1000, 600)) {
@@ -135,6 +151,19 @@ describe('aiMode: live / mock / off', () => {
     ['blank key counts as absent', { ANTHROPIC_API_KEY: '  ' }, 'off'],
   ];
   for (const [name, env, want] of cases) it(name, () => expect(aiMode(env)).toBe(want));
+
+  // A key saved from the website (resolveAi passes hasSavedKey) counts as a
+  // key and changes nothing else.
+  const saved: Array<[string, Record<string, string>, string]> = [
+    ['saved key, nothing else (production-like): live', {}, 'live'],
+    ['saved key + production context: live', { CONTEXT: 'production' }, 'live'],
+    ['saved key + DETAIL_AI_MOCK=1 in production: live (flag ignored)', { CONTEXT: 'production', DETAIL_AI_MOCK: '1' }, 'live'],
+    ['saved key + DETAIL_AI_MOCK=1 on the production store: live', { DETAIL_AI_MOCK: '1', BLOBS_STORE_NAME: 'sowpost' }, 'live'],
+    ['saved key + test store + netlify dev, no flag: live', { ...T, NETLIFY_DEV: 'true' }, 'live'],
+    ['saved key + DETAIL_AI_MOCK=1 in local/preview: mock', { ...T, NETLIFY_DEV: 'true', DETAIL_AI_MOCK: '1' }, 'mock'],
+  ];
+  for (const [name, env, want] of saved) it(name, () => expect(aiMode(env, true)).toBe(want));
+  it('hasSavedKey defaults to false', () => expect(aiMode({ CONTEXT: 'production' })).toBe('off'));
 
   it('model: default, override, and junk ignored', () => {
     expect(detailModel({})).toBe(DEFAULT_MODEL);
@@ -477,5 +506,142 @@ describe('prompt content', () => {
       Object.values(o).forEach(walk);
     };
     walk(DETAIL_OUTPUT_SCHEMA);
+  });
+});
+
+describe('which key generation uses: saved (website) > env > none', () => {
+  const SECRET = { SESSION_SECRET: TEST_SESSION_SECRET };
+  /** A createClient spy that returns a fake client answering GOOD. */
+  const factory = () => {
+    const { client, create } = fakeClient(() => okMessage(GOOD));
+    const createClient = vi.fn(async (k: string) => (void k, client));
+    return { createClient, create };
+  };
+  const save = () => saveApiKey(store, SECRET, SAVED_KEY, 'Aboud Yousef', NOW);
+
+  beforeEach(() => {
+    sdk.built.length = 0;
+    sdk.reply = null;
+    vi.stubGlobal('fetch', async () => {
+      throw new Error('network is not allowed in tests');
+    });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    expect(JSON.stringify(logs)).not.toContain(SAVED_KEY);
+    expect(JSON.stringify(logs)).not.toContain(KEY);
+  });
+
+  it('both saved and env: the client is built with the SAVED key', async () => {
+    seed();
+    await save();
+    const f = factory();
+    expect(await run({ env: { ...SECRET, ANTHROPIC_API_KEY: KEY, CONTEXT: 'production' }, createClient: f.createClient })).toBe('ready');
+    expect(f.createClient.mock.calls).toEqual([[SAVED_KEY]]);
+    expect(f.create).toHaveBeenCalledTimes(1);
+  });
+  it('env only: built with the env key', async () => {
+    seed();
+    const f = factory();
+    expect(await run({ env: { ...SECRET, ANTHROPIC_API_KEY: KEY }, createClient: f.createClient })).toBe('ready');
+    expect(f.createClient.mock.calls).toEqual([[KEY]]);
+  });
+  it('saved only, production: live with the saved key', async () => {
+    seed();
+    await save();
+    const f = factory();
+    expect(await run({ env: { ...SECRET, CONTEXT: 'production', DETAIL_AI_MOCK: '1' }, createClient: f.createClient })).toBe('ready');
+    expect(f.createClient.mock.calls).toEqual([[SAVED_KEY]]);
+    expect(entry().mock).toBe(false);
+  });
+  it('none, mock not allowed: failed "AI not configured", no client built', async () => {
+    seed();
+    const f = factory();
+    expect(await run({ env: { ...SECRET, CONTEXT: 'production' }, createClient: f.createClient })).toBe('failed');
+    expect(entry()).toMatchObject({ status: 'failed', error: 'AI not configured' });
+    expect(f.createClient).not.toHaveBeenCalled();
+  });
+  it('saved then deleted: env, else off', async () => {
+    seed();
+    await save();
+    await deleteApiKey(store);
+    let f = factory();
+    expect(await run({ env: { ...SECRET, ANTHROPIC_API_KEY: KEY }, createClient: f.createClient })).toBe('ready');
+    expect(f.createClient.mock.calls).toEqual([[KEY]]);
+    seed();
+    f = factory();
+    expect(await run({ env: { ...SECRET }, createClient: f.createClient })).toBe('failed');
+    expect(entry().error).toBe('AI not configured');
+  });
+  it('the saved key is unreadable under another SESSION_SECRET: env fallback', async () => {
+    seed();
+    await save();
+    const f = factory();
+    expect(await run({ env: { SESSION_SECRET: `${TEST_SESSION_SECRET}-rotated`, ANTHROPIC_API_KEY: KEY }, createClient: f.createClient })).toBe('ready');
+    expect(f.createClient.mock.calls).toEqual([[KEY]]);
+  });
+  it('a blob read failure on the saved key: env fallback, else off', async () => {
+    seed();
+    await save();
+    const realGet = store.get.bind(store);
+    vi.spyOn(store, 'get').mockImplementation(async (k: string, o?: { type?: string }) => {
+      if (k === 'details/ai-key') throw new Error(`read failed ${SAVED_KEY}`);
+      return realGet(k, o);
+    });
+    const errs = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let f = factory();
+    expect(await run({ env: { ...SECRET, ANTHROPIC_API_KEY: KEY }, createClient: f.createClient })).toBe('ready');
+    expect(f.createClient.mock.calls).toEqual([[KEY]]);
+    seed();
+    f = factory();
+    expect(await run({ env: { ...SECRET }, createClient: f.createClient })).toBe('failed');
+    expect(entry().error).toBe('AI not configured');
+    expect(JSON.stringify(errs.mock.calls)).not.toContain(SAVED_KEY);
+  });
+  it('DETAIL_AI_MOCK=1 where mock is allowed still forces mock with a saved key', async () => {
+    seed();
+    await save();
+    const f = factory();
+    expect(await run({ env: { ...SECRET, BLOBS_STORE_NAME: 'sowpost-test', NETLIFY_DEV: 'true', DETAIL_AI_MOCK: '1', DETAIL_MOCK_DELAY_MS: '0' }, createClient: f.createClient })).toBe('ready');
+    expect(entry().mock).toBe(true);
+    expect(f.createClient).not.toHaveBeenCalled();
+  });
+  it('an injected client still wins over createClient (existing tests keep working)', async () => {
+    seed();
+    await save();
+    const f = factory();
+    const { client, create } = fakeClient(() => okMessage(GOOD));
+    const out = await run({ env: { ...SECRET }, client, createClient: f.createClient });
+    expect(entry().error).toBeUndefined();
+    expect(out).toBe('ready');
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(f.createClient).not.toHaveBeenCalled();
+  });
+
+  it('the BACKGROUND function, production-like env, saved key only: builds the SDK client with the saved key', async () => {
+    const keep = { ...process.env };
+    try {
+      for (const k of ['BLOBS_STORE_NAME', 'NETLIFY_DEV', 'DETAIL_AI_MOCK', 'ANTHROPIC_API_KEY', 'DETAIL_GENERATE_INLINE']) delete process.env[k];
+      process.env.CONTEXT = 'production';
+      seed();
+      await save();
+      sdk.reply = async () => okMessage(GOOD);
+      const runId = await startRun(store, ID, NOW);
+      const res = await background(
+        new Request('https://x.example/.netlify/functions/details-generate-background', {
+          method: 'POST',
+          headers: { [TRIGGER_HEADER]: signTrigger(TEST_SESSION_SECRET, ID, runId) },
+          body: JSON.stringify({ id: ID, runId }),
+        }),
+      );
+      expect(await res.json()).toEqual({ outcome: 'ready' });
+      expect(sdk.built).toEqual([SAVED_KEY]);
+      expect(entry()).toMatchObject({ status: 'ready', mock: false });
+      const printed = JSON.stringify((console.log as unknown as { mock: { calls: unknown[] } }).mock.calls);
+      expect(printed).not.toContain(SAVED_KEY);
+    } finally {
+      process.env = keep;
+    }
   });
 });

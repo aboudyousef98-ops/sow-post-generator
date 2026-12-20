@@ -10,6 +10,7 @@
 //   details/<id>/thumb       bytes           small JPEG/PNG for the list (optional)
 //   details/<id>/gen         GenClaim        the current generation run (see detailGenerate.ts)
 //   details/usage/<YYYY-MM-DD>  { count }    generations started that UTC day (spend cap)
+//   details/ai-key           encrypted Anthropic key saved from the website (detailKey.ts)
 //
 // Ids are minted here, server side, and re-validated by DETAIL_ID on EVERY
 // route — a client-supplied id never reaches a blob key unchecked.

@@ -11,6 +11,9 @@
 //    expires in 2 minutes. No valid signature -> 403 and no work, no credit.
 //  * The run is claimed once (replays and Netlify retries are no-ops) and only
 //    proceeds while the entry is still `generating`.
+//  * No key handling here: generateDetail resolves the Anthropic key from the
+//    store it is given (resolveAi in lib/detailKey.ts: the key saved from the
+//    website, else env ANTHROPIC_API_KEY). The trigger body carries ids only.
 
 import { TRIGGER_HEADER, generateDetail, verifyTrigger } from './lib/detailGenerate';
 import { getSowpostStoreStrong } from './lib/store';

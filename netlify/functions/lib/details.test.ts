@@ -12,6 +12,31 @@ import { TEST_ADMIN, TEST_MEMBER, TEST_SESSION_SECRET, sessionCookie, testUsers,
 const store = new FakeBlobStore();
 vi.mock('./store', () => ({ getSowpostStoreStrong: () => store }));
 
+// The Anthropic SDK, faked: records which key each client was built with, and
+// answers models.list (key test) and messages.stream (generation) as told.
+// Nothing here can reach the network.
+const sdk = vi.hoisted(() => ({
+  built: [] as Array<{ apiKey: string; timeout?: number; maxRetries?: number }>,
+  list: (async () => ({ data: [] })) as (p: unknown) => Promise<unknown>,
+  reply: null as null | (() => Promise<unknown>),
+}));
+vi.mock('@anthropic-ai/sdk', () => ({
+  default: class FakeAnthropic {
+    models: unknown;
+    messages: unknown;
+    constructor(opts: { apiKey: string; timeout?: number; maxRetries?: number }) {
+      sdk.built.push(opts);
+      this.models = { list: (p: unknown) => sdk.list(p) };
+      this.messages = { stream: () => ({ finalMessage: () => (sdk.reply ? sdk.reply() : Promise.reject(new Error('no reply set'))) }) };
+    }
+  },
+}));
+
+// Fake keys, built at runtime so no key-like literal sits in the repo.
+const FAKE_KEY = ['sk', 'ant', 'api03', 'FAKE-not-a-real-key-0000000000000000wxyz'].join('-');
+const ENV_KEY = ['sk', 'ant', 'api03', 'ENVFAKE-not-a-real-key-1111111111111abcd'].join('-');
+const SHORT_KEY = ['sk', 'ant', 'api03', 'short12'].join('-');
+
 const SITE = 'https://sow-post-generator.netlify.app';
 const ID = 'd_0123456789abcdef';
 
@@ -28,6 +53,9 @@ const ENV_KEYS = ['ANTHROPIC_API_KEY', 'DETAIL_AI_MOCK', 'DETAIL_GENERATE_INLINE
 
 beforeEach(() => {
   vi.spyOn(console, 'log').mockImplementation(() => {});
+  sdk.built.length = 0;
+  sdk.list = async () => ({ data: [] });
+  sdk.reply = null;
   store.data.clear();
   store.touched = [];
   store.writes = 0;
@@ -67,6 +95,13 @@ describe('admin enforcement: EVERY route, reads included', () => {
     ['PUT', `/${ID}`, { rev: 1, title: 'x' }],
     ['POST', `/${ID}/regenerate`, {}],
     ['DELETE', `/${ID}`],
+    ['GET', '/ai-key'],
+    ['PUT', '/ai-key', { apiKey: FAKE_KEY }],
+    ['POST', '/ai-key', { apiKey: FAKE_KEY }],
+    ['DELETE', '/ai-key'],
+    ['POST', '/ai-key/test'],
+    ['GET', '/ai-key/test'],
+    ['PATCH', '/ai-key', {}],
     // Junk and unknown routes must be refused by the guard too, not 404'd first.
     ['GET', '/nonsense/deeper/still'],
     ['PATCH', `/${ID}`, {}],
@@ -244,7 +279,7 @@ describe('AI not configured', () => {
     process.env.BLOBS_STORE_NAME = 'sowpost';
     expect((await createOne()).res.status).toBe(503);
     // With a key it is live, and inline is refused: the background trigger is used.
-    process.env.ANTHROPIC_API_KEY = 'sk-ant-api03-SECRETSECRETSECRET';
+    process.env.ANTHROPIC_API_KEY = ENV_KEY;
     const sent: string[] = [];
     vi.stubGlobal('fetch', async (u: string) => {
       sent.push(String(u));
@@ -266,14 +301,14 @@ describe('AI not configured', () => {
   it('config reports off / mock / live and never the key', async () => {
     delete process.env.DETAIL_AI_MOCK;
     delete process.env.BLOBS_STORE_NAME;
-    expect(await (await call('GET', '/config')).json()).toEqual({ ai: 'off', dailyCap: 40, usedToday: 0 });
+    expect(await (await call('GET', '/config')).json()).toEqual({ ai: 'off', keySource: 'none', dailyCap: 40, usedToday: 0 });
     process.env.BLOBS_STORE_NAME = 'sowpost-test';
     expect((await (await call('GET', '/config')).json()).ai).toBe('mock');
-    process.env.ANTHROPIC_API_KEY = 'sk-ant-api03-SECRETSECRETSECRET';
+    process.env.ANTHROPIC_API_KEY = ENV_KEY;
     const res = await call('GET', '/config');
     const text = await res.text();
-    expect(JSON.parse(text).ai).toBe('live');
-    expect(text).not.toContain('SECRET');
+    expect(JSON.parse(text)).toMatchObject({ ai: 'live', keySource: 'env' });
+    expect(text).not.toContain('FAKE');
     expect(text).not.toContain('sk-ant');
   });
 });
@@ -604,5 +639,301 @@ describe('audit fixes: timed-out entries, regenerate, spec ordering', () => {
     expect(stored.spec.title).toBe('B');
     expect(stored.spec.rev).toBeUndefined(); // bookkeeping stays out of the API shape
     expect(aj.spec.title).toBe('B'); // A answers with what is really stored
+  });
+});
+
+describe('the Anthropic key saved from the website', () => {
+  /** Every body any key route answered in this test. */
+  let seen: string[];
+  let errs: ReturnType<typeof vi.spyOn>;
+  const send = async (method: string, path: string, body?: unknown) => {
+    const res = await call(method, path, body);
+    const text = await res.text();
+    seen.push(text);
+    return { status: res.status, json: JSON.parse(text) as Record<string, unknown>, text, headers: res.headers };
+  };
+  const keyBlob = () => JSON.stringify(store.data.get('details/ai-key') ?? null);
+  const prodLike = () => {
+    delete process.env.BLOBS_STORE_NAME;
+    delete process.env.NETLIFY_DEV;
+    delete process.env.DETAIL_AI_MOCK;
+    delete process.env.DETAIL_GENERATE_INLINE;
+  };
+  /** A model answer that validates for the 1200 x 800 test photo. */
+  const GOOD = {
+    title: 'Gutter box and disconnect',
+    summary: 'A gutter box feeding an AC disconnect.',
+    category: 'EXTERNAL',
+    referenceProject: '',
+    notes: [],
+    scale: { pxPerInch: 8, source: 'catalogue', basis: 'Gutter box is 48 in long.' },
+    items: [{ id: 'i1', kind: 'equipment', type: 'gutter_box', shape: { kind: 'rect', x: 100, y: 100, w: 384, h: 80 }, label: '10X10X48 GUTTER BOX', confidence: 0.9, hidden: false }],
+    leaders: [{ text: '10X10X48 GUTTER BOX', at: [200, 140] }],
+    dims: [],
+    questions: [],
+  };
+  const liveReply = () => {
+    sdk.reply = async () => ({ content: [{ type: 'text', text: JSON.stringify(GOOD) }], stop_reason: 'end_turn', model: 'claude-opus-5-5', usage: { input_tokens: 1, output_tokens: 1 } });
+  };
+
+  beforeEach(() => {
+    seen = [];
+    errs = vi.spyOn(console, 'error').mockImplementation(() => {});
+    // Nothing in this block may reach the network (the background trigger is
+    // stubbed per test where it is expected).
+    vi.stubGlobal('fetch', async () => {
+      throw new Error('network is not allowed in tests');
+    });
+  });
+  afterEach(() => {
+    for (const t of seen) {
+      expect(t).not.toContain(FAKE_KEY);
+      expect(t).not.toContain(ENV_KEY);
+      expect(t).not.toContain(SHORT_KEY);
+      expect(t).not.toContain('not-a-real-key');
+    }
+    const logged = JSON.stringify([...errs.mock.calls, ...(console.log as unknown as { mock: { calls: unknown[] } }).mock.calls]);
+    for (const k of [FAKE_KEY, ENV_KEY, SHORT_KEY, 'not-a-real-key']) expect(logged).not.toContain(k);
+  });
+
+  it('save -> status -> replace -> remove round trip; status shows last4, who, source saved; never the key', async () => {
+    let r = await send('GET', '/ai-key');
+    expect(r.status).toBe(200);
+    expect(r.json).toEqual({ saved: false, source: 'none', ai: 'mock' });
+    expect(r.headers.get('Cache-Control')).toBe('no-store');
+
+    r = await send('PUT', '/ai-key', { apiKey: `  ${FAKE_KEY}\n` });
+    expect(r.status).toBe(200);
+    expect(r.json).toMatchObject({ saved: true, last4: 'wxyz', source: 'saved', ai: 'mock', updatedBy: 'Aboud Yousef' });
+    expect(Date.parse(r.json.updatedAt as string)).toBeGreaterThan(0);
+    expect(keyBlob()).not.toContain(FAKE_KEY);
+    expect(keyBlob()).not.toContain('not-a-real-key');
+    expect((await send('GET', '/ai-key')).json).toEqual(r.json);
+
+    // Replace (POST works like PUT).
+    r = await send('POST', '/ai-key', { apiKey: ENV_KEY });
+    expect(r.status).toBe(200);
+    expect(r.json).toMatchObject({ saved: true, last4: 'abcd', source: 'saved' });
+
+    r = await send('DELETE', '/ai-key');
+    expect(r.status).toBe(200);
+    expect(r.json).toEqual({ saved: false, source: 'none', ai: 'mock' });
+    expect(store.data.has('details/ai-key')).toBe(false);
+    // Idempotent.
+    expect((await send('DELETE', '/ai-key')).status).toBe(200);
+  });
+
+  it('a key shorter than 24 characters is accepted but shows no last4', async () => {
+    const r = await send('PUT', '/ai-key', { apiKey: SHORT_KEY });
+    expect(r.status).toBe(200);
+    expect(r.json.saved).toBe(true);
+    expect(r.json).not.toHaveProperty('last4');
+  });
+
+  const bad: Array<[string, unknown]> = [
+    ['empty', { apiKey: '' }],
+    ['only whitespace', { apiKey: '   ' }],
+    ['too short', { apiKey: 'sk-ant-abc' }],
+    ['too long (over 512)', { apiKey: `sk-ant-${'a'.repeat(600)}` }],
+    ['absurdly long (over 2000)', { apiKey: `sk-ant-${'a'.repeat(3000)}` }],
+    ['a space inside', { apiKey: `${FAKE_KEY.slice(0, 22)} ${FAKE_KEY.slice(22)}` }],
+    ['a newline inside', { apiKey: `${FAKE_KEY.slice(0, 22)}\n${FAKE_KEY.slice(22)}` }],
+    ['a control character inside', { apiKey: `${FAKE_KEY.slice(0, 22)}\u0000${FAKE_KEY.slice(22)}` }],
+    ['wrong prefix', { apiKey: FAKE_KEY.replace('sk-ant-', 'sk-xyz-') }],
+    ['non-string', { apiKey: 1234567890 }],
+    ['missing', {}],
+    ['extra fields', { apiKey: FAKE_KEY, admin: true }],
+    ['not an object', [FAKE_KEY]],
+  ];
+  for (const [name, body] of bad) {
+    it(`PUT /ai-key refuses ${name} with 400, stores nothing, never echoes the value`, async () => {
+      const r = await send('PUT', '/ai-key', body);
+      expect(r.status).toBe(400);
+      expect(typeof r.json.error).toBe('string');
+      expect(Object.keys(r.json)).toEqual(['error']);
+      const v = (body as { apiKey?: unknown })?.apiKey;
+      if (typeof v === 'string' && v.trim().length > 12) expect(r.text).not.toContain(v.trim().slice(7, 19));
+      expect(store.data.has('details/ai-key')).toBe(false);
+    });
+  }
+  it('a broken JSON body is 400 and a huge one 413, neither echoed', async () => {
+    const res = await handler(
+      new Request(`${SITE}/api/tok/details/ai-key`, { method: 'PUT', headers: { origin: SITE, cookie: sessionCookie(TEST_ADMIN) }, body: `{"apiKey":"${FAKE_KEY}"` }),
+    );
+    const t = await res.text();
+    seen.push(t);
+    expect(res.status).toBe(400);
+    const big = await handler(
+      new Request(`${SITE}/api/tok/details/ai-key`, {
+        method: 'PUT',
+        headers: { origin: SITE, cookie: sessionCookie(TEST_ADMIN), 'content-length': String(7 * 1024 * 1024) },
+        body: JSON.stringify({ apiKey: FAKE_KEY }),
+      }),
+    );
+    seen.push(await big.text());
+    expect(big.status).toBe(413);
+  });
+
+  it('a failed write is 503 in plain words', async () => {
+    const orig = store.setJSON.bind(store);
+    vi.spyOn(store, 'setJSON').mockImplementation(async (k, v, o) => {
+      if (k === 'details/ai-key') throw new Error(`blob write failed: ${JSON.stringify(v)} ${FAKE_KEY}`);
+      return orig(k, v, o);
+    });
+    const r = await send('PUT', '/ai-key', { apiKey: FAKE_KEY });
+    expect(r.status).toBe(503);
+    expect(r.json).toEqual({ error: 'Could not save the key. Try again.' });
+  });
+
+  it('methods and sub-routes: 405 / 404', async () => {
+    expect((await send('PATCH', '/ai-key', {})).status).toBe(405);
+    expect((await send('GET', '/ai-key/test')).status).toBe(405);
+    expect((await send('DELETE', '/ai-key/test')).status).toBe(405);
+    expect((await send('GET', '/ai-key/other')).status).toBe(404);
+    expect((await send('GET', '/ai-key/test/deeper')).status).toBe(404);
+  });
+
+  it('precedence via GET /config: none -> env -> saved (wins over env) -> removed falls back to env', async () => {
+    prodLike();
+    expect((await send('GET', '/config')).json).toMatchObject({ ai: 'off', keySource: 'none' });
+    process.env.ANTHROPIC_API_KEY = ENV_KEY;
+    expect((await send('GET', '/config')).json).toMatchObject({ ai: 'live', keySource: 'env' });
+    expect((await send('GET', '/ai-key')).json).toEqual({ saved: false, source: 'env', ai: 'live' });
+    await send('PUT', '/ai-key', { apiKey: FAKE_KEY });
+    expect((await send('GET', '/config')).json).toMatchObject({ ai: 'live', keySource: 'saved' });
+    await send('DELETE', '/ai-key');
+    expect((await send('GET', '/config')).json).toMatchObject({ ai: 'live', keySource: 'env' });
+    delete process.env.ANTHROPIC_API_KEY;
+    expect((await send('GET', '/config')).json).toMatchObject({ ai: 'off', keySource: 'none' });
+  });
+
+  it('production-like, no key: off, create 503 "AI not configured"; a saved key alone makes it live', async () => {
+    prodLike();
+    process.env.CONTEXT = 'production';
+    const off = await send('POST', '', { photoDataUrl: jpegUrl() });
+    expect(off.status).toBe(503);
+    expect(off.json).toEqual({ error: 'AI not configured' });
+    await send('PUT', '/ai-key', { apiKey: FAKE_KEY });
+    expect((await send('GET', '/config')).json).toMatchObject({ ai: 'live', keySource: 'saved' });
+    // DETAIL_AI_MOCK=1 in production is ignored: still live.
+    process.env.DETAIL_AI_MOCK = '1';
+    expect((await send('GET', '/config')).json.ai).toBe('live');
+    const sent: string[] = [];
+    vi.stubGlobal('fetch', async (u: string, init: RequestInit) => {
+      sent.push(`${u} ${String(init.body)}`);
+      return new Response('', { status: 202 });
+    });
+    const created = await send('POST', '', { photoDataUrl: jpegUrl() });
+    expect(created.status).toBe(201);
+    expect((created.json.entry as DetailEntry).status).toBe('generating');
+    expect(sent).toHaveLength(1);
+    // The trigger carries ids only, never the key.
+    expect(sent[0]).not.toContain(FAKE_KEY);
+  });
+
+  it('non-production: DETAIL_AI_MOCK=1 still forces mock with a saved key (no client built)', async () => {
+    await send('PUT', '/ai-key', { apiKey: FAKE_KEY });
+    const r = await send('POST', '', { photoDataUrl: jpegUrl() });
+    expect(r.status).toBe(201);
+    expect(r.json.entry).toMatchObject({ status: 'ready', mock: true });
+    expect(sdk.built).toEqual([]);
+  });
+
+  it('generation uses the SAVED key when both exist, the env key after removal, and fails "AI not configured" with none', async () => {
+    // Local, live (no mock flag), inline: the run happens inside the request.
+    delete process.env.DETAIL_AI_MOCK;
+    liveReply();
+    process.env.ANTHROPIC_API_KEY = ENV_KEY;
+    await send('PUT', '/ai-key', { apiKey: FAKE_KEY });
+    const a = await send('POST', '', { photoDataUrl: jpegUrl() });
+    expect(a.json.entry).toMatchObject({ status: 'ready', mock: false });
+    expect(sdk.built.map((b) => b.apiKey)).toEqual([FAKE_KEY]);
+
+    await send('DELETE', '/ai-key');
+    const id = (a.json.entry as DetailEntry).id;
+    const b = await send('POST', `/${id}/regenerate`, {});
+    expect(b.json.entry).toMatchObject({ status: 'ready' });
+    expect(sdk.built.map((x) => x.apiKey)).toEqual([FAKE_KEY, ENV_KEY]);
+
+    // No key at all and mock not allowed: refused before anything is stored.
+    prodLike();
+    delete process.env.ANTHROPIC_API_KEY;
+    const c = await send('POST', `/${id}/regenerate`, {});
+    expect(c.status).toBe(503);
+    expect(c.json).toEqual({ error: 'AI not configured' });
+    expect(sdk.built).toHaveLength(2);
+  });
+
+  it('a tampered record reads as unreadable: status says so, generation falls back to env', async () => {
+    prodLike();
+    await send('PUT', '/ai-key', { apiKey: FAKE_KEY });
+    const rec = store.json<Record<string, string>>('details/ai-key')!;
+    const ct = Buffer.from(rec.ct, 'base64');
+    ct[0] ^= 1;
+    store.data.set('details/ai-key', { value: { ...rec, ct: ct.toString('base64') }, etag: 't' });
+    const st = await send('GET', '/ai-key');
+    expect(st.json).toMatchObject({ saved: true, unreadable: true, source: 'none', ai: 'off', updatedBy: 'Aboud Yousef' });
+    expect(st.json).not.toHaveProperty('last4');
+    process.env.ANTHROPIC_API_KEY = ENV_KEY;
+    expect((await send('GET', '/config')).json).toMatchObject({ ai: 'live', keySource: 'env' });
+    expect((await send('GET', '/ai-key')).json).toMatchObject({ saved: true, unreadable: true, source: 'env', ai: 'live' });
+  });
+
+  it('a blob read failure: status still answers (readFailed, no details), generation falls back to env or off', async () => {
+    prodLike();
+    await send('PUT', '/ai-key', { apiKey: FAKE_KEY });
+    const realGet = store.get.bind(store);
+    vi.spyOn(store, 'get').mockImplementation(async (k: string, o?: { type?: string }) => {
+      if (k === 'details/ai-key') throw new Error(`Blobs 500 while reading ${FAKE_KEY}`);
+      return realGet(k, o);
+    });
+    const st = await send('GET', '/ai-key');
+    expect(st.status).toBe(200);
+    expect(st.json).toEqual({ saved: false, source: 'none', ai: 'off', readFailed: true });
+    expect(st.text).not.toContain('Blobs 500');
+    expect((await send('POST', '', { photoDataUrl: jpegUrl() })).status).toBe(503);
+    process.env.ANTHROPIC_API_KEY = ENV_KEY;
+    expect((await send('GET', '/config')).json).toMatchObject({ ai: 'live', keySource: 'env' });
+    expect(errs).toHaveBeenCalled();
+  });
+
+  describe('POST /ai-key/test (mocked SDK, network stubbed to throw)', () => {
+    it('ok: tests the saved key with one models.list({ limit: 1 }), no retries, 8 s timeout', async () => {
+      const calls: unknown[] = [];
+      sdk.list = async (p) => void calls.push(p);
+      process.env.ANTHROPIC_API_KEY = ENV_KEY;
+      await send('PUT', '/ai-key', { apiKey: FAKE_KEY });
+      const r = await send('POST', '/ai-key/test');
+      expect(r.status).toBe(200);
+      expect(r.json).toEqual({ ok: true, source: 'saved' });
+      expect(sdk.built).toEqual([{ apiKey: FAKE_KEY, timeout: 8000, maxRetries: 0 }]);
+      expect(calls).toEqual([{ limit: 1 }]);
+    });
+    it('env key only: tests that one', async () => {
+      process.env.ANTHROPIC_API_KEY = ENV_KEY;
+      expect((await send('POST', '/ai-key/test')).json).toEqual({ ok: true, source: 'env' });
+      expect(sdk.built.map((b) => b.apiKey)).toEqual([ENV_KEY]);
+    });
+    it('401: a fixed sentence; the provider message (which quotes the key) is never echoed', async () => {
+      sdk.list = async () => {
+        throw Object.assign(new Error(`401 invalid x-api-key ${FAKE_KEY}`), { status: 401, headers: { 'x-api-key': FAKE_KEY } });
+      };
+      await send('PUT', '/ai-key', { apiKey: FAKE_KEY });
+      const r = await send('POST', '/ai-key/test');
+      expect(r.status).toBe(200);
+      expect(r.json).toEqual({ ok: false, error: 'Anthropic rejected this key.', source: 'saved' });
+    });
+    it('a network failure: could not reach Anthropic', async () => {
+      sdk.list = async () => {
+        throw Object.assign(new Error(`Connection error. ${FAKE_KEY}`), { name: 'APIConnectionError' });
+      };
+      await send('PUT', '/ai-key', { apiKey: FAKE_KEY });
+      expect((await send('POST', '/ai-key/test')).json).toEqual({ ok: false, error: 'Could not reach Anthropic. Try again.', source: 'saved' });
+    });
+    it('no key: ok false, "No key to test.", no client built', async () => {
+      const r = await send('POST', '/ai-key/test');
+      expect(r.json).toEqual({ ok: false, error: 'No key to test.', source: 'none' });
+      expect(sdk.built).toEqual([]);
+    });
   });
 });

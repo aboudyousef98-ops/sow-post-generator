@@ -6,7 +6,17 @@
 // numbers, faces), so reads are as private as writes.
 //
 //   GET    …/details                 list: non-deleted entries, newest first -> { entries }
-//   GET    …/details/config          { ai: 'live'|'mock'|'off', dailyCap, usedToday }  (never the key)
+//   GET    …/details/config          { ai: 'live'|'mock'|'off', keySource: 'saved'|'env'|'none', dailyCap, usedToday }
+//                                    ai/keySource come from resolveAi (a key saved from the website counts).
+//   GET    …/details/ai-key          the key status (KeyStatus in lib/detailKey.ts):
+//                                    { saved, last4?, source, ai, updatedAt?, updatedBy?, unreadable?, readFailed? }
+//   PUT|POST …/details/ai-key        Body { apiKey } -> validated, encrypted, saved -> 200 status.
+//                                    400 { error } bad value (the value is never echoed); 413 huge body;
+//                                    503 { error } when SESSION_SECRET is unusable or the write fails.
+//   DELETE …/details/ai-key          remove the saved key (idempotent) -> 200 status.
+//   POST   …/details/ai-key/test     test the key generation WOULD use (saved, else env) with one free
+//                                    models.list call -> 200 { ok, error?, source }. No key -> ok false.
+//                                    Saved key > env ANTHROPIC_API_KEY > none; see lib/detailKey.ts.
 //   POST   …/details                 create. Body { photoDataUrl, thumbDataUrl?, knownDimension?, description?, title? }
 //                                    -> 201 { entry } with status 'generating', generation started.
 //                                    503 { error: 'AI not configured' } (nothing stored) when mode is off;
@@ -25,8 +35,14 @@
 //                                    cap race leaves the entry exactly as it was.
 //   DELETE …/details/<id>            soft delete -> { ok: true }
 //
+// THE KEY: no response, error or log line from this file ever contains the
+// Anthropic key or a request body. Bad bodies answer fixed words, the key
+// test answers a fixed sentence picked from the HTTP status, and nothing here
+// console.logs a body, a key or a raw error.
+//
 // Ids are minted here (d_ + 16 hex) and matched against DETAIL_ID on every
-// route; anything else is 404 and never reaches a blob key.
+// route; anything else is 404 and never reaches a blob key. 'ai-key' is not a
+// DETAIL_ID, so its routes cannot collide with an entry.
 // Generation runs in details-generate-background.mts; see lib/detailGenerate.ts
 // for how it is triggered and why that cannot be forged.
 // A `generating` entry older than 12 minutes is reported as failed
@@ -39,7 +55,8 @@ import { DETAIL_CATEGORIES, SPEC_LIMITS, SpecError, validateSpec } from '../../s
 import type { DetailEntry, DetailSpec } from '../../src/lib/detail/spec';
 import { MAX_PHOTO_BYTES, MAX_PHOTO_EDGE, MAX_THUMB_BYTES, MAX_THUMB_EDGE, parseImageDataUrl, sniffImageType } from './lib/detailImage';
 import { fitsModelImage } from '../../src/lib/detail/imageSize';
-import { NOT_CONFIGURED, aiMode, cleanDescription, cleanKnownDimension } from './lib/detailAi';
+import { NOT_CONFIGURED, cleanDescription, cleanKnownDimension } from './lib/detailAi';
+import { deleteApiKey, keyStatus, resolveAi, saveApiKey, testApiKey, validateApiKey } from './lib/detailKey';
 import { startRun, triggerGeneration } from './lib/detailGenerate';
 import {
   type BlobStoreLike,
@@ -88,6 +105,9 @@ const UpdateSchema = z
     spec: z.unknown().optional(),
   })
   .strict();
+
+/** apiKey max 2000: an absurd body is a plain 400, the real limits are in validateApiKey. */
+const KeySchema = z.object({ apiKey: z.string().max(2000) }).strict();
 
 const RegenSchema = z.object({ knownDimension: z.string().max(2000).optional(), description: z.string().max(5000).optional() }).strict();
 
@@ -154,7 +174,23 @@ export default async (req: Request): Promise<Response> => {
 
   if (rest.length === 1 && rest[0] === 'config') {
     if (method !== 'GET') return jsonResponse(405, { error: 'method not allowed' }, cors);
-    return jsonResponse(200, { ai: aiMode(env), dailyCap: dailyCap(env), usedToday: await readUsage(store, now()) }, cors);
+    const ai = await resolveAi(store, env);
+    return jsonResponse(200, { ai: ai.mode, keySource: ai.source, dailyCap: dailyCap(env), usedToday: await readUsage(store, now()) }, cors);
+  }
+
+  // ---- the Anthropic key (admin only, like everything here) ----
+  if (rest[0] === 'ai-key') {
+    if (rest.length === 1) {
+      if (method === 'GET') return keyStatusResponse();
+      if (method === 'PUT' || method === 'POST') return saveKey();
+      if (method === 'DELETE') return removeKey();
+      return jsonResponse(405, { error: 'method not allowed' }, cors);
+    }
+    if (rest.length === 2 && rest[1] === 'test') {
+      if (method !== 'POST') return jsonResponse(405, { error: 'method not allowed' }, cors);
+      return testKey();
+    }
+    return jsonResponse(404, NOT_FOUND, cors);
   }
 
   // ---- one entry ----
@@ -187,6 +223,38 @@ export default async (req: Request): Promise<Response> => {
 
   // ---------------------------------------------------------------------------
 
+  async function keyStatusResponse(): Promise<Response> {
+    return jsonResponse(200, keyStatus(await resolveAi(store, env)), cors);
+  }
+
+  async function saveKey(): Promise<Response> {
+    // The body holds the key: it is parsed, validated and encrypted, never logged or echoed.
+    const body = await readJsonBody(req);
+    if (body === 'too-large') return jsonResponse(413, { error: 'payload too large' }, cors);
+    const parsed = KeySchema.safeParse(body);
+    if (!parsed.success) return jsonResponse(400, { error: 'Send the key as { apiKey } and nothing else.' }, cors);
+    const v = validateApiKey(parsed.data.apiKey);
+    if (!v.ok) return jsonResponse(400, { error: v.error }, cors);
+    const saved = await saveApiKey(store, env, v.key, author, now());
+    if (!saved.ok) {
+      const error = saved.reason === 'secret' ? 'The server cannot store a key: its session secret is not set up.' : 'Could not save the key. Try again.';
+      return jsonResponse(503, { error }, cors);
+    }
+    return keyStatusResponse();
+  }
+
+  async function removeKey(): Promise<Response> {
+    if (!(await deleteApiKey(store))) return jsonResponse(503, { error: 'Could not remove the key. Try again.' }, cors);
+    return keyStatusResponse();
+  }
+
+  async function testKey(): Promise<Response> {
+    const ai = await resolveAi(store, env);
+    if (!ai.apiKey) return jsonResponse(200, { ok: false, error: 'No key to test.', source: ai.source }, cors);
+    const r = await testApiKey(ai.apiKey);
+    return jsonResponse(200, { ...r, source: ai.source }, cors);
+  }
+
   async function start(entryId: string): Promise<boolean> {
     const runId = await startRun(store, entryId, now());
     const ok = await triggerGeneration({ store, env, origin: url.origin }, entryId, runId);
@@ -217,7 +285,7 @@ export default async (req: Request): Promise<Response> => {
       thumb = t.image;
     }
     // Nothing is stored (and no credit spent) unless generation can run.
-    if (aiMode(env) === 'off') return jsonResponse(503, { error: NOT_CONFIGURED }, cors);
+    if ((await resolveAi(store, env)).mode === 'off') return jsonResponse(503, { error: NOT_CONFIGURED }, cors);
     const cap = dailyCap(env);
     const slot = await reserveGeneration(store, cap, now());
     if (slot.ok === 'busy') return jsonResponse(503, { error: 'conflict, retry' }, cors);
@@ -267,7 +335,7 @@ export default async (req: Request): Promise<Response> => {
     const entry = await findLive(entryId);
     if (!entry) return jsonResponse(404, NOT_FOUND, cors);
     if (entry.status === 'generating') return jsonResponse(409, { error: 'Already generating.', code: 'busy', entry }, cors);
-    if (aiMode(env) === 'off') return jsonResponse(503, { error: NOT_CONFIGURED }, cors);
+    if ((await resolveAi(store, env)).mode === 'off') return jsonResponse(503, { error: NOT_CONFIGURED }, cors);
     if (!(await getBytes(store, keyPhoto(entryId)))) return jsonResponse(404, NOT_FOUND, cors);
     // The slot first (as create does): losing the cap race must leave the
     // entry exactly as it was, never turn a good drawing into `failed`.
