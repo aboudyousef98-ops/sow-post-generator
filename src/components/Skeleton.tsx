@@ -28,3 +28,20 @@ export function SkeletonStatus({
     </>
   );
 }
+
+/**
+ * Suspense fallback while the lazy Detail Library chunk downloads: rows the
+ * height of a library row (the loaded list shows its own, richer skeleton).
+ * Inline styles on purpose — the Detail Library CSS ships with that chunk.
+ */
+export function DetailLibraryFallback({ rows = 4 }: { rows?: number }) {
+  return (
+    <SkeletonStatus message="Loading the detail library…">
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+        {Array.from({ length: rows }, (_, i) => (
+          <Bone key={i} style={{ blockSize: 94, borderRadius: 12 }} />
+        ))}
+      </div>
+    </SkeletonStatus>
+  );
+}

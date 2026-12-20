@@ -28,3 +28,59 @@ export async function fileToDataUrl(file: File | Blob): Promise<string> {
   bitmap.close();
   return canvas.toDataURL('image/jpeg', 0.85);
 }
+
+// ---- Detail Library capture (photo -> CAD) ---------------------------------
+// Bigger than the extract path on purpose: the model reads small labels, so it
+// keeps up to 2576 px / ~3.75 MP. The server refuses > 4.5 MB (photo) and
+// > 300 KB (thumb), so quality, then size, step down until it fits.
+
+export const DETAIL_MAX_EDGE = 2576;
+export const DETAIL_MAX_PIXELS = 3_750_000;
+export const DETAIL_MAX_BYTES = 4_500_000;
+export const DETAIL_THUMB_EDGE = 400;
+const DETAIL_MAX_INPUT_BYTES = 40 * 1024 * 1024;
+
+/** Decoded size of a base64 data URL, in bytes. */
+export function dataUrlBytes(dataUrl: string): number {
+  const i = dataUrl.indexOf(',');
+  const b64 = dataUrl.slice(i + 1);
+  const pad = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0;
+  return Math.floor((b64.length * 3) / 4) - pad;
+}
+
+function drawJpeg(bitmap: ImageBitmap, scale: number, quality: number): string {
+  const w = Math.max(1, Math.round(bitmap.width * scale));
+  const h = Math.max(1, Math.round(bitmap.height * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas 2D context unavailable.');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(bitmap, 0, 0, w, h);
+  return canvas.toDataURL('image/jpeg', quality);
+}
+
+/** The photo (long edge <= 2576, <= ~3.75 MP, <= 4.5 MB) and a <= 400 px thumb, both JPEG data URLs. */
+export async function prepareDetailPhoto(file: File | Blob): Promise<{ photoDataUrl: string; thumbDataUrl: string }> {
+  if (file.size > DETAIL_MAX_INPUT_BYTES) throw new ImageTooLargeError();
+  const bitmap = await createImageBitmap(file);
+  try {
+    const long = Math.max(bitmap.width, bitmap.height);
+    let scale = Math.min(1, DETAIL_MAX_EDGE / long, Math.sqrt(DETAIL_MAX_PIXELS / (bitmap.width * bitmap.height)));
+    let photo = '';
+    for (let attempt = 0; attempt < 8; attempt++) {
+      for (const q of [0.88, 0.8, 0.7, 0.6]) {
+        photo = drawJpeg(bitmap, scale, q);
+        if (dataUrlBytes(photo) <= DETAIL_MAX_BYTES) break;
+      }
+      if (dataUrlBytes(photo) <= DETAIL_MAX_BYTES) break;
+      scale *= 0.85;
+    }
+    const thumb = drawJpeg(bitmap, Math.min(1, DETAIL_THUMB_EDGE / long), 0.7);
+    return { photoDataUrl: photo, thumbDataUrl: thumb };
+  } finally {
+    bitmap.close();
+  }
+}

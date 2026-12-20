@@ -1,0 +1,438 @@
+/* Admin › Detail Library — web tab AND phone screen (mobile/MobileDetails).
+   Every class is `dlib-*` and every rule sits under `.dlib` (specificity beats
+   theme.css's bare input/select rules whichever file the bundler puts first).
+   Logical properties only (RTL-safe), the app's own design tokens. The skeleton
+   pulses on the bones only (.skel-bone in theme.css); frames and cards hold
+   still. Phone-shell adjustments are scoped `.m-app .dlib …`, never a
+   max-width media query (the phone shell also renders at 844x390 / 820x1180). */
+
+.dlib {
+  display: block;
+  color: var(--dyn-text);
+}
+.dlib .dlib-h1 {
+  margin: 0 0 10px;
+  font-size: 20px;
+  color: var(--dyn-ink);
+}
+
+/* ---- notes, banners, hints ---- */
+.dlib .dlib-note {
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--dyn-teal-soft);
+  border: 1px solid var(--dyn-teal-line);
+  color: var(--dyn-ink);
+  font-size: 13.5px;
+}
+.dlib .dlib-note-warn {
+  background: var(--dyn-warn-bg);
+  border-color: var(--dyn-warn-bg);
+  color: var(--dyn-warn-ink);
+}
+.dlib .dlib-usage,
+.dlib .dlib-hint,
+.dlib .dlib-scale,
+.dlib .dlib-row-meta {
+  margin: 0 0 10px;
+  font-size: 12.5px;
+  color: var(--dyn-muted);
+}
+.dlib .dlib-empty {
+  padding-block: 18px;
+  text-align: center;
+  color: var(--dyn-muted);
+}
+
+/* ---- buttons ---- */
+.dlib .dlib-btn {
+  min-block-size: 36px;
+  padding-inline: 16px;
+  border: 1px solid var(--dyn-border);
+  border-radius: 100px;
+  background: var(--dyn-surface);
+  color: var(--dyn-navy);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.dlib .dlib-btn:hover:not(:disabled) {
+  border-color: var(--dyn-teal);
+}
+.dlib .dlib-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.dlib .dlib-btn-primary {
+  background: var(--dyn-orange);
+  border-color: var(--dyn-orange);
+  color: #fff;
+}
+.dlib .dlib-btn-primary:hover:not(:disabled) {
+  background: var(--dyn-orange-hover);
+  border-color: var(--dyn-orange-hover);
+}
+.dlib .dlib-btn-danger {
+  color: var(--dyn-danger);
+}
+.dlib .dlib-btn-ghost {
+  border-color: transparent;
+  background: none;
+  color: var(--dyn-teal-ink);
+  padding-inline: 8px;
+}
+
+/* ---- capture ---- */
+.dlib .dlib-capture {
+  border: 2px dashed transparent;
+}
+.dlib .dlib-capture.dlib-dragging {
+  border-color: var(--dyn-teal);
+  background: var(--dyn-teal-soft);
+}
+.dlib .dlib-drop {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-block-end: 10px;
+}
+.dlib .dlib-drop p {
+  margin: 0;
+}
+
+/* ---- search / filter ---- */
+.dlib .dlib-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-block-end: 10px;
+}
+.dlib .dlib-search {
+  flex: 1 1 220px;
+  min-inline-size: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--dyn-border-strong);
+  border-radius: 10px;
+  padding: 9px 12px;
+  background: var(--dyn-subtle);
+  font: inherit;
+  font-size: 16px;
+}
+.dlib .dlib-filters select {
+  flex: 0 1 200px;
+  min-block-size: 40px;
+}
+
+/* ---- list ---- */
+.dlib .dlib-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.dlib .dlib-row {
+  display: flex;
+  align-items: stretch;
+  gap: 12px;
+  inline-size: 100%;
+  box-sizing: border-box;
+  padding: 10px;
+  border: 1px solid var(--dyn-line);
+  border-radius: 12px;
+  background: var(--dyn-surface);
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.dlib .dlib-row-skel {
+  cursor: default;
+}
+.dlib .dlib-row:hover:not(.dlib-row-skel) {
+  border-color: var(--dyn-teal);
+}
+.dlib .dlib-thumb {
+  flex: 0 0 96px;
+  inline-size: 96px;
+  block-size: 72px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--dyn-bg);
+}
+.dlib .dlib-thumb-img {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+}
+.dlib .dlib-row-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-inline-size: 0;
+}
+.dlib .dlib-row-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.dlib .dlib-row-title {
+  font-weight: 700;
+  color: var(--dyn-ink);
+  overflow-wrap: anywhere;
+}
+.dlib .dlib-row-summary {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 13.5px;
+}
+.dlib .dlib-row-meta {
+  margin: 0;
+}
+.dlib .dlib-badges {
+  display: inline-flex;
+  gap: 4px;
+}
+.dlib .dlib-badge {
+  padding: 1px 8px;
+  border-radius: 100px;
+  background: var(--dyn-bg);
+  color: var(--dyn-muted);
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.dlib .dlib-badge-generating {
+  background: var(--dyn-warn-bg);
+  color: var(--dyn-warn-ink);
+}
+.dlib .dlib-badge-approved {
+  background: var(--dyn-teal-soft);
+  color: var(--dyn-teal-ink);
+}
+.dlib .dlib-badge-failed {
+  background: #fdecea;
+  color: var(--dyn-danger);
+}
+.dlib .dlib-badge-mock {
+  background: var(--dyn-highlight);
+  color: var(--dyn-ink);
+}
+
+/* ---- detail view ---- */
+.dlib .dlib-detail-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-block-end: 12px;
+}
+.dlib .dlib-detail-title {
+  flex: 1 1 200px;
+  margin: 0;
+  font-size: 18px;
+  color: var(--dyn-ink);
+  overflow-wrap: anywhere;
+}
+.dlib .dlib-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-block-end: 14px;
+}
+@media (max-width: 800px) {
+  .dlib .dlib-pair {
+    grid-template-columns: 1fr;
+  }
+}
+.dlib .dlib-photo,
+.dlib .dlib-preview {
+  margin: 0;
+  aspect-ratio: 4 / 3;
+  border: 1px solid var(--dyn-border);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--dyn-bg);
+}
+/* The drawing surface stays white in every theme. */
+.dlib .dlib-preview {
+  background: #fff;
+}
+.dlib .dlib-photo-solo {
+  max-inline-size: 420px;
+  margin-block-end: 12px;
+}
+.dlib .dlib-photo img,
+.dlib .dlib-preview .dpv {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+}
+.dlib .dlib-photo img {
+  object-fit: contain;
+}
+.dlib .dlib-preview .dpv-error {
+  padding: 12px;
+  color: #444;
+  font-size: 13px;
+}
+.dpv-lines * {
+  vector-effect: non-scaling-stroke;
+}
+.dpv .dpv-halo text {
+  paint-order: stroke;
+  stroke: #fff;
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+.dlib .dlib-skel-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* ---- fields ---- */
+.dlib .dlib-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-block-end: 12px;
+}
+.dlib .dlib-fields-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+@media (max-width: 700px) {
+  .dlib .dlib-fields-2 {
+    grid-template-columns: 1fr;
+  }
+}
+.dlib .dlib-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--dyn-navy);
+}
+.dlib .dlib-field input,
+.dlib .dlib-field select,
+.dlib .dlib-field textarea,
+.dlib .dlib-labels input {
+  inline-size: 100%;
+  box-sizing: border-box;
+  min-block-size: 40px;
+  font-size: 16px;
+  font-weight: 400;
+}
+.dlib .dlib-labels {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.dlib .dlib-labels legend {
+  padding: 0;
+  margin-block-end: 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--dyn-navy);
+}
+.dlib .dlib-questions {
+  margin-block-end: 10px;
+}
+.dlib .dlib-questions h3 {
+  margin: 0 0 4px;
+  font-size: 13px;
+  color: var(--dyn-navy);
+}
+.dlib .dlib-questions ul {
+  margin: 0;
+  padding-inline-start: 20px;
+  font-size: 13.5px;
+}
+.dlib .dlib-regen {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-block-end: 12px;
+}
+.dlib .dlib-regen .dlib-field {
+  flex: 1 1 240px;
+}
+.dlib .dlib-regen .dlib-hint {
+  flex-basis: 100%;
+  margin: 0;
+}
+.dlib .dlib-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.dlib .dlib-confirm {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 12px;
+  background: var(--dyn-warn-bg);
+  color: var(--dyn-warn-ink);
+}
+
+/* ---- phone shell: 44 px targets, one column ---- */
+.m-app .dlib {
+  padding-block-end: 24px;
+}
+.m-app .dlib .dlib-btn {
+  min-block-size: 44px;
+}
+.m-app .dlib .dlib-pair,
+.m-app .dlib .dlib-fields-2 {
+  grid-template-columns: 1fr;
+}
+.m-app .dlib .dlib-actions {
+  flex-direction: column;
+}
+.m-app .dlib .dlib-actions > .dlib-btn,
+.m-app .dlib .dlib-confirm {
+  inline-size: 100%;
+  box-sizing: border-box;
+  justify-content: center;
+}
+.m-app .dlib .dlib-row {
+  min-block-size: 88px;
+}
+.m-app .dlib .dlib-thumb {
+  flex-basis: 80px;
+  inline-size: 80px;
+}
+.m-app .dlib .dlib-capture-btns {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-block-end: 10px;
+}
+.m-app .dlib .dlib-capture-btns .dlib-btn {
+  inline-size: 100%;
+}
+.m-app .dlib .dlib-filters select {
+  flex: 1 1 100%;
+  min-block-size: 44px;
+}
+.m-app .dlib .dlib-search {
+  min-block-size: 44px;
+}

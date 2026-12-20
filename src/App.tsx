@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import BoardTab from './board/BoardTab';
 import BotsSettings from './components/BotsSettings';
 import NotificationBell from './components/NotificationBell';
@@ -12,6 +12,8 @@ import DraftsTab from './components/DraftsTab';
 import ExtraWorkTab from './components/ExtraWorkTab';
 import HistoryTab from './components/HistoryTab';
 import InsightsTab from './components/InsightsTab';
+import { DetailLibraryFallback } from './components/Skeleton';
+const DetailLibraryTab = lazy(() => import('./components/DetailLibraryTab'));
 import RotationTab from './components/RotationTab';
 import SettingsTab from './components/SettingsTab';
 import SowNotesTab from './components/SowNotesTab';
@@ -142,7 +144,8 @@ type Tab =
   | 'settings'
   | 'users'
   | 'progress'
-  | 'insights';
+  | 'insights'
+  | 'details';
 type MainTab = 'board' | 'compose' | 'ahj' | 'sownotes' | 'rotation' | 'extrawork' | 'admin';
 
 const MAIN_OF: Record<Tab, MainTab> = {
@@ -163,6 +166,8 @@ const MAIN_OF: Record<Tab, MainTab> = {
   // is what gates it: the main strip only offers 'admin' to an admin session,
   // and the view below is guarded again on the same test.
   insights: 'admin',
+  // Admin-only Detail Library (photo -> CAD). Same gate as insights.
+  details: 'admin',
 };
 
 /** Which requirement kind each board tab edits. */
@@ -2771,6 +2776,7 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
               ['users', 'Users'],
               ['progress', 'Daily Progress'],
               ['insights', 'Insights'],
+              ...((!session || session.role === 'admin' ? [['details', 'Detail Library']] : []) as [Tab, string][]),
             ] as [Tab, string][]
           ).map(([key, label]) => (
             <button key={key} className={tab === key ? 'active' : ''} onClick={() => setTab(key)}>
@@ -2941,6 +2947,13 @@ export default function App({ session, onLogout, onSessionChange }: AppProps = {
             roster={accountRoster}
             loading={syncStatus === 'checking' && boardState.projects.length === 0}
           />
+        )}
+        {/* Detail Library: admin only, guarded exactly like Insights (the server
+            refuses members too). Lazy: it carries the layout model. */}
+        {tab === 'details' && (!session || session.role === 'admin') && (
+          <Suspense fallback={<DetailLibraryFallback />}>
+            <DetailLibraryTab />
+          </Suspense>
         )}
         {tab === 'settings' && (
           <SettingsTab

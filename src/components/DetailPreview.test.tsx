@@ -1,0 +1,68 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it } from 'vitest';
+import { FIXTURE_BOS_WALL, FIXTURE_EXTERNAL_RUN } from '../lib/detail/fixtures';
+import type { DetailSpec } from '../lib/detail/spec';
+import { layoutDetail } from '../lib/detail/layout';
+import DetailPreview from './DetailPreview';
+
+afterEach(cleanup);
+
+describe('DetailPreview', () => {
+  it('is an image with an accessible name from the title', () => {
+    render(<DetailPreview spec={FIXTURE_BOS_WALL} />);
+    expect(screen.getByRole('img', { name: `${FIXTURE_BOS_WALL.title} drawing preview` })).toBeTruthy();
+    cleanup();
+    render(<DetailPreview spec={FIXTURE_BOS_WALL} title="My edit" />);
+    expect(screen.getByRole('img', { name: 'My edit drawing preview' })).toBeTruthy();
+  });
+
+  it('draws the layout model: viewBox from bounds (y flipped), white surface, entities per kind', () => {
+    const { container } = render(<DetailPreview spec={FIXTURE_BOS_WALL} />);
+    const drawing = layoutDetail(FIXTURE_BOS_WALL);
+    const svg = container.querySelector('svg')!;
+    const [x, y, w, h] = svg.getAttribute('viewBox')!.split(' ').map(Number);
+    expect(x).toBeCloseTo(drawing.bounds.x0 - 2);
+    expect(y).toBeCloseTo(-drawing.bounds.y1 - 2);
+    expect(w).toBeCloseTo(drawing.bounds.x1 - drawing.bounds.x0 + 4);
+    expect(h).toBeCloseTo(drawing.bounds.y1 - drawing.bounds.y0 + 4);
+    expect(svg.querySelector('rect')!.getAttribute('fill')).toBe('#ffffff');
+    const leaders = drawing.entities.filter((e) => e.kind === 'leader').length;
+    const dims = drawing.entities.filter((e) => e.kind === 'dim').length;
+    expect(leaders).toBeGreaterThan(0);
+    expect(svg.querySelectorAll('g[data-kind="leader"]')).toHaveLength(leaders);
+    expect(svg.querySelectorAll('g[data-kind="dim"]')).toHaveLength(dims);
+    // arrowheads are filled triangles
+    expect(svg.querySelectorAll('g[data-kind="leader"] polygon').length).toBe(leaders);
+  });
+
+  it('shows leader text, dimension text and the title block', () => {
+    const { container } = render(<DetailPreview spec={FIXTURE_BOS_WALL} />);
+    const text = container.textContent ?? '';
+    expect(text).toContain('200A Meter');
+    expect(text).toContain('Duracell Battery');
+    expect(text).toContain(FIXTURE_BOS_WALL.title);
+    expect(container.querySelector('g[data-kind="dim"] text')!.textContent).toMatch(/"$/);
+  });
+
+  it('dashes hidden-layer geometry and draws VERIFY marks in the review colour', () => {
+    const { container } = render(<DetailPreview spec={FIXTURE_BOS_WALL} />);
+    expect(container.querySelector('[stroke-dasharray]')).toBeTruthy();
+    const verify = Array.from(container.querySelectorAll('text')).filter((t) => (t.textContent ?? '').includes('VERIFY'));
+    expect(verify.length).toBeGreaterThan(0);
+    expect(verify[0].getAttribute('fill')).toBe('#d00000');
+  });
+
+  it('rotated dimension text turns with the model', () => {
+    const { container } = render(<DetailPreview spec={FIXTURE_EXTERNAL_RUN} />);
+    const rotated = Array.from(container.querySelectorAll('text')).some((t) => /rotate\(-90\)/.test(t.getAttribute('transform') ?? ''));
+    expect(rotated).toBe(true);
+  });
+
+  it('a spec the layout rejects shows a plain message instead of throwing', () => {
+    const bad = null as unknown as DetailSpec;
+    render(<DetailPreview spec={bad} title="Broken" />);
+    const el = screen.getByRole('img', { name: 'Broken drawing preview' });
+    expect(el.textContent).toContain('Preview unavailable');
+  });
+});

@@ -6,11 +6,13 @@
 
 import type { SyncIndicatorView } from '../lib/syncIndicator';
 import MobileAccountButton from './MobileAccount';
-import { useContext, useRef, useState } from 'react';
+import { lazy, Suspense, useContext, useRef, useState } from 'react';
 import type { BoardState } from '../board/types';
 import type { Ahj, PostRecord, Region, Session, Settings } from '../types';
 import DailyProgressTab from '../components/DailyProgressTab';
 import UsersTab from '../components/UsersTab';
+import { DetailLibraryFallback } from '../components/Skeleton';
+const MobileDetails = lazy(() => import('./MobileDetails'));
 import { downloadExport, readImportFile } from '../lib/dataio';
 import { defaultSettings } from '../lib/storage';
 import {
@@ -76,7 +78,7 @@ export default function MobileAdmin({
   sync,
   toast,
 }: Props) {
-  const [seg, setSeg] = useState<'settings' | 'users' | 'progress'>('settings');
+  const [seg, setSeg] = useState<'settings' | 'users' | 'progress' | 'details'>('settings');
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const [rosterInput, setRosterInput] = useState('');
   const [phraseInput, setPhraseInput] = useState('');
@@ -124,6 +126,11 @@ export default function MobileAdmin({
           <button className={seg === 'progress' ? 'on' : ''} onClick={() => setSeg('progress')}>
             Daily Progress
           </button>
+          {session.role === 'admin' && (
+            <button className={seg === 'details' ? 'on' : ''} onClick={() => setSeg('details')}>
+              Details
+            </button>
+          )}
         </div>
       </header>
 
@@ -324,6 +331,11 @@ export default function MobileAdmin({
 
         {seg === 'users' && <UsersTab session={session} toast={(t) => toast(t)} />}
         {seg === 'progress' && <DailyProgressTab board={board} records={records} toast={(t) => toast(t)} />}
+        {seg === 'details' && session.role === 'admin' && (
+          <Suspense fallback={<DetailLibraryFallback rows={3} />}>
+            <MobileDetails />
+          </Suspense>
+        )}
       </div>
 
       {sheet?.kind === 'roster' && (
