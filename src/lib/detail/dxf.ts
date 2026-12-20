@@ -17,7 +17,7 @@
 // last line of defence for every value written.
 
 import { DXF_SEED, SEED_BLOCK_RECORD_COUNT, SEED_HANDLES, SEED_HANDSEED } from './dxfSeed';
-import { LAYOUT_STYLE, layoutDetail, type Attach, type Box, type DetailDrawing, type DrawDim, type DrawLeader, type DrawText, type LayoutOptions, type Vec } from './layout';
+import { LAYOUT_STYLE, layoutDetail, type Attach, type Box, type DetailDrawing, type DrawArc, type DrawDim, type DrawHatch, type DrawLeader, type DrawText, type LayoutOptions, type Vec } from './layout';
 import { layerDef, type LayerName } from './layers';
 import { chunkMText, escapeMTextLine, mtextContent, MTEXT_CHUNK } from './mtext';
 import type { DetailSpec } from './spec';
@@ -116,13 +116,15 @@ interface Ctx {
   owner: string;
 }
 
-function head(c: Ctx, type: string, layer: LayerName, extra: { aci?: number } = {}): void {
+function head(c: Ctx, type: string, layer: LayerName, extra: { aci?: number; lineweight?: number } = {}): void {
   c.w.tag(0, type);
   c.w.tag(5, c.h.take());
   c.w.tag(330, c.owner);
   c.w.tag(100, 'AcDbEntity');
   c.w.tag(8, layer);
   if (extra.aci !== undefined) c.w.tag(62, extra.aci);
+  // Entity lineweight (1/100 mm) from an item's weight; absent = ByLayer (the layer table has the weight).
+  if (extra.lineweight !== undefined) c.w.tag(370, extra.lineweight);
   if (layerDef(layer).linetype === 'HIDDEN') c.w.tag(48, LAYOUT_STYLE.hiddenLtScale);
 }
 
@@ -133,8 +135,8 @@ function line(c: Ctx, layer: LayerName, a: Vec, b: Vec, aci?: number): void {
   c.w.pt(11, b);
 }
 
-function lwpolyline(c: Ctx, layer: LayerName, points: Vec[], closed: boolean): void {
-  head(c, 'LWPOLYLINE', layer);
+function lwpolyline(c: Ctx, layer: LayerName, points: Vec[], closed: boolean, lineweight?: number): void {
+  head(c, 'LWPOLYLINE', layer, { lineweight });
   c.w.tag(100, 'AcDbPolyline');
   c.w.tag(90, points.length);
   c.w.tag(70, closed ? 1 : 0);
@@ -145,11 +147,66 @@ function lwpolyline(c: Ctx, layer: LayerName, points: Vec[], closed: boolean): v
   }
 }
 
-function circle(c: Ctx, layer: LayerName, center: Vec, r: number): void {
-  head(c, 'CIRCLE', layer);
+function circle(c: Ctx, layer: LayerName, center: Vec, r: number, lineweight?: number): void {
+  head(c, 'CIRCLE', layer, { lineweight });
   c.w.tag(100, 'AcDbCircle');
   c.w.pt(10, center);
   c.w.tag(40, r);
+}
+
+function arc(c: Ctx, e: DrawArc): void {
+  head(c, 'ARC', e.layer, { lineweight: e.lineweight });
+  c.w.tag(100, 'AcDbCircle');
+  c.w.pt(10, e.center);
+  c.w.tag(40, e.r);
+  c.w.tag(100, 'AcDbArc');
+  c.w.tag(50, e.start);
+  c.w.tag(51, e.end);
+}
+
+/**
+ * HATCH with one closed polyline boundary path (not associative). 'solid' =
+ * SOLID fill; 'hatch' = predefined ANSI31 (45° lines, 0.125 apart at scale 1),
+ * pattern line written out so viewers need no .pat file.
+ */
+function hatch(c: Ctx, e: DrawHatch): void {
+  const { w } = c;
+  const solid = e.pattern === 'solid';
+  const sc = LAYOUT_STYLE.hatchScale;
+  head(c, 'HATCH', e.layer);
+  w.tag(100, 'AcDbHatch');
+  w.pt(10, [0, 0]);
+  w.tag(210, 0);
+  w.tag(220, 0);
+  w.tag(230, 1);
+  w.tag(2, solid ? 'SOLID' : 'ANSI31');
+  w.tag(70, solid ? 1 : 0);
+  w.tag(71, 0);
+  w.tag(91, 1);
+  w.tag(92, 3); // external | polyline
+  w.tag(72, 0); // no bulges
+  w.tag(73, 1); // closed
+  w.tag(93, e.boundary.length);
+  for (const p of e.boundary) {
+    w.tag(10, num(p[0]));
+    w.tag(20, num(p[1]));
+  }
+  w.tag(97, 0);
+  w.tag(75, 1); // outer style
+  w.tag(76, 1); // predefined
+  if (!solid) {
+    w.tag(52, 0);
+    w.tag(41, sc);
+    w.tag(77, 0);
+    w.tag(78, 1);
+    w.tag(53, 45);
+    w.tag(43, 0);
+    w.tag(44, 0);
+    w.tag(45, -0.0883883476 * sc);
+    w.tag(46, 0.0883883476 * sc);
+    w.tag(79, 0);
+  }
+  w.tag(98, 0);
 }
 
 function solidTriangle(c: Ctx, layer: LayerName, tri: Vec[], aci?: number): void {
@@ -387,10 +444,16 @@ export function drawingToDxf(drawing: DetailDrawing, opts: { leaders?: LeaderMod
         line(msp, e.layer, e.a, e.b);
         break;
       case 'polyline':
-        lwpolyline(msp, e.layer, e.points, e.closed);
+        lwpolyline(msp, e.layer, e.points, e.closed, e.lineweight);
         break;
       case 'circle':
-        circle(msp, e.layer, e.center, e.r);
+        circle(msp, e.layer, e.center, e.r, e.lineweight);
+        break;
+      case 'arc':
+        arc(msp, e);
+        break;
+      case 'hatch':
+        hatch(msp, e);
         break;
       case 'text':
         mtext(msp, e.layer, e.at, e.attach, e.height, textContent(e), e.angle);

@@ -6,13 +6,15 @@
 // a white background) in both light and dark app themes.
 
 import { useMemo } from 'react';
-import { layoutDetail, type DetailDrawing, type DrawDim, type DrawEntity, type DrawLeader, type DrawText, type Vec } from '../lib/detail/layout';
-import { previewStroke } from '../lib/detail/layers';
+import { LAYOUT_STYLE, layoutDetail, type DetailDrawing, type DrawDim, type DrawEntity, type DrawLeader, type DrawText, type Vec } from '../lib/detail/layout';
+import { layerDef, previewStroke } from '../lib/detail/layers';
 import { LINE_PITCH, textWidth, type FontName } from '../lib/detail/mtext';
 import type { DetailSpec } from '../lib/detail/spec';
 
 const EM_PER_HEIGHT = 1.4; // same em/height ratio the layout's width estimates assume
 const HIDDEN_LAYER = 'SOW-DETAIL-GEOM-HIDDEN';
+const HATCH_SCALE = LAYOUT_STYLE.hatchScale;
+const FILL_COLOR = layerDef('SOW-DETAIL-GEOM-FILL').previewRgb;
 
 const pt = (p: Vec): string => `${p[0]},${-p[1]}`;
 const points = (ps: Vec[]): string => ps.map(pt).join(' ');
@@ -100,7 +102,8 @@ function Entity({ e, drawing }: { e: DrawEntity; drawing: DetailDrawing }) {
   const layer = drawing.layers.find((l) => l.name === e.layer);
   const color = layer?.previewRgb ?? '#1a1a1a';
   // Per-layer weight (layers.ts lineweight, also in the DXF layer table).
-  const sw = previewStroke(layer?.lineweight ?? 25);
+  const sw = previewStroke(('lineweight' in e && e.lineweight) || layer?.lineweight || 25);
+  const dash = e.layer === HIDDEN_LAYER ? '6 3' : undefined;
   switch (e.kind) {
     case 'line':
       return <line x1={e.a[0]} y1={-e.a[1]} x2={e.b[0]} y2={-e.b[1]} stroke={color} strokeWidth={sw} strokeDasharray={e.layer === HIDDEN_LAYER ? '6 3' : undefined} />;
@@ -108,6 +111,22 @@ function Entity({ e, drawing }: { e: DrawEntity; drawing: DetailDrawing }) {
       return <Poly ps={e.points} closed={e.closed} color={color} sw={sw} dash={e.layer === HIDDEN_LAYER} />;
     case 'circle':
       return <circle cx={e.center[0]} cy={-e.center[1]} r={e.r} fill="none" stroke={color} strokeWidth={sw} strokeDasharray={e.layer === HIDDEN_LAYER ? '6 3' : undefined} />;
+    case 'arc': {
+      // y up CCW in the model = CCW on screen after the y flip: SVG sweep-flag 0.
+      const a0 = (e.start * Math.PI) / 180;
+      const a1 = (e.end * Math.PI) / 180;
+      let sweep = e.end - e.start;
+      while (sweep <= 0) sweep += 360;
+      const p0: Vec = [e.center[0] + e.r * Math.cos(a0), e.center[1] + e.r * Math.sin(a0)];
+      const p1: Vec = [e.center[0] + e.r * Math.cos(a1), e.center[1] + e.r * Math.sin(a1)];
+      const d =
+        sweep >= 359.999
+          ? `M ${pt(p0)} A ${e.r} ${e.r} 0 1 0 ${pt([2 * e.center[0] - p0[0], 2 * e.center[1] - p0[1]])} A ${e.r} ${e.r} 0 1 0 ${pt(p0)}`
+          : `M ${pt(p0)} A ${e.r} ${e.r} 0 ${sweep > 180 ? 1 : 0} 0 ${pt(p1)}`;
+      return <path data-kind="arc" d={d} fill="none" stroke={color} strokeWidth={sw} strokeDasharray={dash} />;
+    }
+    case 'hatch':
+      return <polygon data-kind="fill" points={points(e.boundary)} fill={e.pattern === 'solid' ? color : 'url(#dpv-hatch)'} stroke="none" />;
     case 'text': {
       const t: DrawText = e;
       return <TextBlock at={t.at} attach={t.attach} height={t.height} lines={t.lines} angle={t.angle} color={color} font={t.font} bold={t.role === 'title'} />;
@@ -153,6 +172,11 @@ export default function DetailPreview({ spec, title, date, className }: Props) {
       preserveAspectRatio="xMidYMid meet"
       xmlns="http://www.w3.org/2000/svg"
     >
+      <defs>
+        <pattern id="dpv-hatch" patternUnits="userSpaceOnUse" width={1} height={1} patternTransform={`rotate(-45) scale(${0.125 * HATCH_SCALE})`}>
+          <line x1={0} y1={0} x2={0} y2={1} stroke={FILL_COLOR} strokeWidth={0.15} />
+        </pattern>
+      </defs>
       <rect x={b.x0 - pad} y={-b.y1 - pad} width={w} height={h} fill="#ffffff" />
       <g strokeWidth={1.4} strokeLinejoin="round" strokeLinecap="round" className="dpv-lines">
         {drawing.entities.map((e, i) => (

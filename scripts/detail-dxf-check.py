@@ -24,6 +24,7 @@ LAYERS = {
     'SOW-DETAIL-GEOM-CONDUIT': (30, 'Continuous', True),
     'SOW-DETAIL-GEOM-WALL': (8, 'Continuous', True),
     'SOW-DETAIL-GEOM-HIDDEN': (9, 'HIDDEN', True),
+    'SOW-DETAIL-GEOM-FILL': (253, 'Continuous', True),
     'SOW-DETAIL-LEADER': (2, 'Continuous', True),
     'SOW-DETAIL-TEXT': (7, 'Continuous', True),
     'SOW-DETAIL-DIM': (3, 'Continuous', True),

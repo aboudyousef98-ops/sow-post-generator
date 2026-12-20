@@ -48,6 +48,7 @@ LAYERS = [
     ('SOW-DETAIL-GEOM-CONDUIT', 30, 'Continuous', True, 50, 'Conduit runs and fittings'),
     ('SOW-DETAIL-GEOM-WALL', 8, 'Continuous', True, 25, 'Wall, ground line, pad and other context'),
     ('SOW-DETAIL-GEOM-HIDDEN', 9, 'HIDDEN', True, 18, 'Inferred or hidden edges'),
+    ('SOW-DETAIL-GEOM-FILL', 253, 'Continuous', True, 9, 'Solid and hatch fills of closed shapes'),
     ('SOW-DETAIL-LEADER', 2, 'Continuous', True, 18, 'Multileaders'),
     ('SOW-DETAIL-TEXT', 7, 'Continuous', True, 18, 'Notes'),
     ('SOW-DETAIL-DIM', 3, 'Continuous', True, 18, 'Dimensions'),
@@ -90,7 +91,7 @@ def build() -> ezdxf.document.Drawing:
     std.dxf.oblique = 0.0
     std.set_extended_font_data('Arial', italic=False, bold=False)
 
-    # ezdxf.new() adds 'Defpoints'; the tool's files carry only '0' and the ten
+    # ezdxf.new() adds 'Defpoints'; the tool's files carry only '0' and the
     # SOW-DETAIL-* layers (AutoCAD adds Defpoints itself if it ever needs it).
     doc.layers.remove('Defpoints')
 
@@ -305,7 +306,7 @@ def main() -> None:
 // Regenerate: /workspace/sow/autocad_styles/.venv/bin/python scripts/detail-dxf-seed.py
 //
 // An empty AutoCAD 2018 (AC1032) DXF in inches with the locked styles
-// (Standard = Arial, SECTIONS, MLEADERSTYLE Standard) and the ten SOW-DETAIL-*
+// (Standard = Arial, SECTIONS, MLEADERSTYLE Standard) and the SOW-DETAIL-*
 // layers. src/lib/detail/dxf.ts fills the @@...@@ placeholders. Lazy-load only:
 // this module is ~{len(body) // 1024} KB of text.
 

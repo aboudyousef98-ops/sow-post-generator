@@ -28,6 +28,7 @@ export const DETAIL_LAYERS = [
   { name: 'SOW-DETAIL-GEOM-CONDUIT', aci: 30, rgb: '#ff7f00', previewRgb: '#e06c00', linetype: 'Continuous', plot: true, lineweight: 50, holds: 'Conduit runs and fittings' },
   { name: 'SOW-DETAIL-GEOM-WALL', aci: 8, rgb: '#808080', previewRgb: '#808080', linetype: 'Continuous', plot: true, lineweight: 25, holds: 'Wall, ground line, pad and other context' },
   { name: 'SOW-DETAIL-GEOM-HIDDEN', aci: 9, rgb: '#c0c0c0', previewRgb: '#9a9a9a', linetype: 'HIDDEN', plot: true, lineweight: 18, holds: 'Inferred or hidden edges' },
+  { name: 'SOW-DETAIL-GEOM-FILL', aci: 253, rgb: '#adadad', previewRgb: '#c8c8c8', linetype: 'Continuous', plot: true, lineweight: 9, holds: 'Solid and hatch fills of closed shapes' },
   { name: 'SOW-DETAIL-LEADER', aci: 2, rgb: '#ffff00', previewRgb: '#a68b00', linetype: 'Continuous', plot: true, lineweight: 18, holds: 'Multileaders' },
   { name: 'SOW-DETAIL-TEXT', aci: 7, rgb: '#ffffff', previewRgb: '#1a1a1a', linetype: 'Continuous', plot: true, lineweight: 18, holds: 'Notes' },
   { name: 'SOW-DETAIL-DIM', aci: 3, rgb: '#00ff00', previewRgb: '#008f00', linetype: 'Continuous', plot: true, lineweight: 18, holds: 'Dimensions' },

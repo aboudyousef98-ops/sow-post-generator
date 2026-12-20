@@ -104,3 +104,23 @@ describe('DetailPreview', () => {
     expect([...sw('#9a9a9a')].every((v) => Number(v) < 1.4)).toBe(true);
   });
 });
+
+describe('DetailPreview — new shapes', () => {
+  it('draws arcs as SVG arcs and fills (solid and hatch pattern) under the outlines', () => {
+    const spec = {
+      ...FIXTURE_BOS_WALL,
+      items: [
+        ...FIXTURE_BOS_WALL.items,
+        { id: 'arc1', kind: 'equipment', type: 'other', shape: { kind: 'arc', cx: 300, cy: 300, r: 40, start: 0, end: 180 }, label: '', confidence: 0.9, hidden: false },
+        { id: 'cab1', kind: 'conduit', type: 'conduit', shape: { kind: 'cable', points: [[100, 100], [150, 300], [120, 500]], width: 20, smooth: true, fill: 'hatch' }, label: '', confidence: 0.9, hidden: false },
+        { id: 'sq1', kind: 'equipment', type: 'other', shape: { kind: 'rect', x: 600, y: 100, w: 50, h: 50, fill: 'solid' }, label: '', confidence: 0.9, hidden: false },
+      ],
+    } as DetailSpec;
+    const { container } = render(<DetailPreview spec={spec} />);
+    const arc = container.querySelector('path[data-kind="arc"]')!;
+    expect(arc.getAttribute('d')).toMatch(/^M .* A 4 4 0 0 0 /);
+    const fills = Array.from(container.querySelectorAll('polygon[data-kind="fill"]'));
+    expect(fills.map((f) => f.getAttribute('fill'))).toEqual(['url(#dpv-hatch)', '#c8c8c8']);
+    expect(container.querySelector('pattern#dpv-hatch')).toBeTruthy();
+  });
+});

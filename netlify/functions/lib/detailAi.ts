@@ -25,7 +25,7 @@
 // / 'live').
 // The same gate guards DETAIL_GENERATE_INLINE (detailGenerate.ts).
 
-import { DETAIL_CATEGORIES, ITEM_KINDS, ITEM_TYPES, SCALE_SOURCES, DIM_SOURCES, validateSpec } from '../../../src/lib/detail/spec';
+import { DETAIL_CATEGORIES, FILLS, ITEM_KINDS, ITEM_TYPES, LEADER_SIDES, SCALE_SOURCES, DIM_SOURCES, WEIGHTS, validateSpec } from '../../../src/lib/detail/spec';
 import type { DetailSpec } from '../../../src/lib/detail/spec';
 import { MOCK_SPEC } from '../../../src/lib/detail/fixtures';
 import type { ImageType } from './detailImage';
@@ -91,9 +91,12 @@ export function mockSpec(width: number, height: number, knownDimension: string):
       shape:
         it.shape.kind === 'rect'
           ? { ...it.shape, x: it.shape.x * s, y: it.shape.y * s, w: it.shape.w * s, h: it.shape.h * s }
-          : it.shape.kind === 'circle'
+          : it.shape.kind === 'circle' || it.shape.kind === 'arc'
             ? { ...it.shape, cx: it.shape.cx * s, cy: it.shape.cy * s, r: it.shape.r * s }
-            : { ...it.shape, points: it.shape.points.map(p) },
+            : it.shape.kind === 'cable'
+              ? { ...it.shape, points: it.shape.points.map(p), width: it.shape.width * s }
+              : { ...it.shape, points: it.shape.points.map(p) },
+      ...(it.repeat ? { repeat: { ...it.repeat, dx: it.repeat.dx * s, dy: it.repeat.dy * s } } : {}),
     })),
     leaders: base.leaders.map((l) => ({ ...l, at: p(l.at) })),
     dims: base.dims.map((d) => ({ ...d, from: p(d.from), to: p(d.to) })),
@@ -120,7 +123,7 @@ Work in this order:
 
 LEVEL OF DETAIL
 - Aim for 20 to 60 items for a close-up, 10 to 30 for a wall.
-- Draw the features that make a part recognisable: the set screw on a lug, the row of screws on a terminal bar, the handle on a breaker, the thickness of a cable (its two edges), a tape band. A part drawn as a bare rectangle is a failure unless the part really is a plain box.
+- Draw the features that make a part recognisable: the set screw on a lug, the row of screws on a terminal bar, the handle on a breaker, the thickness of a cable (a cable shape with its width), a tape band. A part drawn as a bare rectangle is a failure unless the part really is a plain box.
 - Ignore everything that is not the installation: phone-screen status and navigation bars, arrows, icons, hands, tools, background wiring that is not the subject.
 - Use the photo for arrangement and proportion, then clean it up: straight edges straight, equal parts equal, rows evenly spaced.
 
@@ -132,7 +135,15 @@ COORDINATES
 SHAPES (item.shape; pick the most specific one that fits)
 - rect: x, y (top-left corner), w, h, in pixels, axis-aligned. Boxes, enclosures, bars, breakers, handles, tape bands.
 - circle: cx, cy, r. Screws, set screws, knockouts, meter faces, conduit ends.
-- polyline: points, closed true/false. Conduit runs, walls, lug bodies, cable edges (one open polyline per edge), and any outline that is not a rectangle.
+- polyline: points, closed true/false, smooth true/false. Conduit runs, walls, lug bodies, and any outline that is not a rectangle. smooth true draws a fitted curve through the points (bent wires, rounded outlines); smooth false keeps straight segments, which code squares up and joins to the boxes they touch (conduit, walls).
+- cable: points (the CENTRE line), width (the cable's thickness in pixels), smooth true/false. Code draws the two edges and closes the ends. Use it for every cable and conductor, and for conduit you want drawn double-line. Cables are never squared up or pulled onto box edges, so follow the real path.
+- arc: cx, cy, r, start, end (degrees). Angles are measured on the image: 0 points right, 90 points DOWN (y grows down), and the arc runs from start to end clockwise as seen on the photo. start 0, end 180 is the lower half of a circle. Bends, rounded handles, cable loops.
+
+SHAPE OPTIONS
+- fill (rect, circle, closed polyline, cable): "none", "solid" or "hatch". solid for cable insulation and dark solid parts, hatch for cut metal or a section; otherwise "none". fill on an open polyline is ignored.
+- weight (every item): "default", "thin", "medium" or "heavy". default uses the layer's weight (equipment medium, conduit and cable heavy); thin for small inner detail such as screws and tape bands.
+- repeat (every item): count, dx, dy in pixels. count 1 = just this item. For a row of equal parts (breakers, screws on a bar) give the first one with count = how many in all and dx/dy = the step between them, instead of one item per part. At most 40.
+- leaders: side is "left", "right", "top" or "auto" (where the label text should go). Use "auto" unless a side clearly reads better.
 
 ITEMS
 - kind is one of: ${ITEM_KINDS.join(', ')}.
@@ -166,11 +177,12 @@ TEXT FIELDS
 - notes: short drafting notes for the engineer reading the detail, may be empty. Notes and summary describe the installation only: never describe the photo file, the screenshot, pixel positions or bands of the image.
 
 EXAMPLES (fragments; ids, numbers and labels are illustrative)
-1. Close-up of a neutral lug on a terminal bar inside a panel. Good: the lug body as a closed polyline, its set screw as a circle, the bar as a rect with each screw as its own circle at even spacing, each cable as two open polylines.
-  {"id":"i4","kind":"fitting","type":"other","shape":{"kind":"polyline","points":[[455,860],[595,860],[595,990],[455,990],[455,860]],"closed":true},"label":"Neutral Lug","confidence":0.8,"hidden":false}
-  {"id":"i5","kind":"fitting","type":"other","shape":{"kind":"circle","cx":525,"cy":895,"r":18},"label":"Set Screw","confidence":0.8,"hidden":false}
-  {"id":"i6","kind":"equipment","type":"other","shape":{"kind":"rect","x":200,"y":790,"w":50,"h":460},"label":"Terminal Bar","confidence":0.85,"hidden":false}
-  {"id":"i7","kind":"fitting","type":"other","shape":{"kind":"circle","cx":225,"cy":820,"r":12},"label":"","confidence":0.85,"hidden":false}  (and i8, i9 ... one per screw, 50 px apart)
+1. Close-up of a neutral lug on a terminal bar inside a panel. Good: the lug body as a closed polyline, its set screw as a circle, the bar as a rect with its screws as one repeated circle, each cable as a cable shape with its width.
+  {"id":"i4","kind":"fitting","type":"other","shape":{"kind":"polyline","points":[[455,860],[595,860],[595,990],[455,990],[455,860]],"closed":true,"smooth":false,"fill":"none"},"label":"Neutral Lug","confidence":0.8,"hidden":false,"weight":"default","repeat":{"count":1,"dx":0,"dy":0}}
+  {"id":"i5","kind":"fitting","type":"other","shape":{"kind":"circle","cx":525,"cy":895,"r":18,"fill":"none"},"label":"Set Screw","confidence":0.8,"hidden":false,"weight":"thin","repeat":{"count":1,"dx":0,"dy":0}}
+  {"id":"i6","kind":"equipment","type":"other","shape":{"kind":"rect","x":200,"y":790,"w":50,"h":460,"fill":"none"},"label":"Terminal Bar","confidence":0.85,"hidden":false,"weight":"default","repeat":{"count":1,"dx":0,"dy":0}}
+  {"id":"i7","kind":"fitting","type":"other","shape":{"kind":"circle","cx":225,"cy":820,"r":12,"fill":"none"},"label":"","confidence":0.85,"hidden":false,"weight":"thin","repeat":{"count":9,"dx":0,"dy":50}}
+  {"id":"i8","kind":"conduit","type":"other","shape":{"kind":"cable","points":[[400,165],[470,350],[525,600],[535,820]],"width":90,"smooth":true,"fill":"solid"},"label":"Service Neutral Conductor","confidence":0.8,"hidden":false,"weight":"default","repeat":{"count":1,"dx":0,"dy":0}}
 2. Wall with a disconnect beside a gutter box. Good: the disconnect as a rect plus its handle as a smaller rect on its side; the gutter box as a rect; the conduit between them as a polyline; the wall and ground line as polylines. Bad: three bare boxes and nothing else.
 
 THE ADMIN'S DATA
@@ -182,24 +194,40 @@ const num = { type: 'number' };
 const str = { type: 'string' };
 const point = { type: 'array', items: num, description: 'exactly two numbers: [x, y] in pixels' };
 
+const fill = { type: 'string', enum: [...FILLS] };
+const bool = { type: 'boolean' };
 const rect = {
   type: 'object',
   additionalProperties: false,
-  properties: { kind: { type: 'string', enum: ['rect'] }, x: num, y: num, w: num, h: num },
-  required: ['kind', 'x', 'y', 'w', 'h'],
+  properties: { kind: { type: 'string', enum: ['rect'] }, x: num, y: num, w: num, h: num, fill },
+  required: ['kind', 'x', 'y', 'w', 'h', 'fill'],
 };
 const polyline = {
   type: 'object',
   additionalProperties: false,
-  properties: { kind: { type: 'string', enum: ['polyline'] }, points: { type: 'array', items: point }, closed: { type: 'boolean' } },
-  required: ['kind', 'points', 'closed'],
+  properties: { kind: { type: 'string', enum: ['polyline'] }, points: { type: 'array', items: point }, closed: bool, smooth: bool, fill },
+  required: ['kind', 'points', 'closed', 'smooth', 'fill'],
 };
 const circle = {
   type: 'object',
   additionalProperties: false,
-  properties: { kind: { type: 'string', enum: ['circle'] }, cx: num, cy: num, r: num },
-  required: ['kind', 'cx', 'cy', 'r'],
+  properties: { kind: { type: 'string', enum: ['circle'] }, cx: num, cy: num, r: num, fill },
+  required: ['kind', 'cx', 'cy', 'r', 'fill'],
 };
+const cable = {
+  type: 'object',
+  additionalProperties: false,
+  properties: { kind: { type: 'string', enum: ['cable'] }, points: { type: 'array', items: point }, width: num, smooth: bool, fill },
+  required: ['kind', 'points', 'width', 'smooth', 'fill'],
+};
+const arc = {
+  type: 'object',
+  additionalProperties: false,
+  properties: { kind: { type: 'string', enum: ['arc'] }, cx: num, cy: num, r: num, start: num, end: num },
+  required: ['kind', 'cx', 'cy', 'r', 'start', 'end'],
+};
+/** count 1 = no repeat; 'default' weight = the layer's (validateSpec drops both). */
+const repeat = { type: 'object', additionalProperties: false, properties: { count: num, dx: num, dy: num }, required: ['count', 'dx', 'dy'] };
 
 /**
  * Structured-output schema. Kept inside the supported subset: every object is
@@ -231,17 +259,19 @@ export const DETAIL_OUTPUT_SCHEMA = {
           id: str,
           kind: { type: 'string', enum: [...ITEM_KINDS] },
           type: { type: 'string', enum: [...ITEM_TYPES] },
-          shape: { anyOf: [rect, polyline, circle] },
+          shape: { anyOf: [rect, polyline, circle, cable, arc] },
           label: str,
           confidence: num,
           hidden: { type: 'boolean' },
+          weight: { type: 'string', enum: ['default', ...WEIGHTS] },
+          repeat,
         },
-        required: ['id', 'kind', 'type', 'shape', 'label', 'confidence', 'hidden'],
+        required: ['id', 'kind', 'type', 'shape', 'label', 'confidence', 'hidden', 'weight', 'repeat'],
       },
     },
     leaders: {
       type: 'array',
-      items: { type: 'object', additionalProperties: false, properties: { text: str, at: point }, required: ['text', 'at'] },
+      items: { type: 'object', additionalProperties: false, properties: { text: str, at: point, side: { type: 'string', enum: [...LEADER_SIDES] } }, required: ['text', 'at', 'side'] },
     },
     dims: {
       type: 'array',

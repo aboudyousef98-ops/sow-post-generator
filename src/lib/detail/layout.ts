@@ -29,7 +29,7 @@
 import { catalogueSize } from './catalogue';
 import { DETAIL_LAYERS, type LayerDef, type LayerName } from './layers';
 import { blockHeight, plainLine, textWidth, wrapText, type FontName } from './mtext';
-import { LOW_CONFIDENCE, validateSpec, type DetailItem, type DetailSpec, type DimSource, type ScaleSource } from './spec';
+import { LOW_CONFIDENCE, validateSpec, type DetailItem, type DetailShape, type DetailSpec, type DimSource, type LeaderSide, type ScaleSource } from './spec';
 
 // ---- model types --------------------------------------------------------------
 
@@ -63,12 +63,34 @@ export interface DrawPolyline extends OnLayer {
   closed: boolean;
   /** The spec item this outline draws, if any. */
   itemId?: string;
+  /** Entity lineweight (1/100 mm, DXF 370) from the item's `weight`; absent = ByLayer. */
+  lineweight?: number;
 }
 
 export interface DrawCircle extends OnLayer {
   kind: 'circle';
   center: Vec;
   r: number;
+  itemId?: string;
+  lineweight?: number;
+}
+
+/** A circular arc, y up: counter-clockwise from `start` to `end` (degrees), like a DXF ARC. */
+export interface DrawArc extends OnLayer {
+  kind: 'arc';
+  center: Vec;
+  r: number;
+  start: number;
+  end: number;
+  itemId?: string;
+  lineweight?: number;
+}
+
+/** A filled closed boundary (DXF HATCH on SOW-DETAIL-GEOM-FILL): solid, or the ANSI31 pattern. */
+export interface DrawHatch extends OnLayer {
+  kind: 'hatch';
+  boundary: Vec[];
+  pattern: 'solid' | 'hatch';
   itemId?: string;
 }
 
@@ -157,11 +179,11 @@ export interface DrawDim extends OnLayer {
   aci: number;
 }
 
-export type DrawEntity = DrawLine | DrawPolyline | DrawCircle | DrawText | DrawLeader | DrawDim;
+export type DrawEntity = DrawLine | DrawPolyline | DrawCircle | DrawArc | DrawHatch | DrawText | DrawLeader | DrawDim;
 
 export interface DetailDrawing {
   units: 'in';
-  /** The ten SOW-DETAIL-* layers (colours for DXF and for a light preview). */
+  /** The SOW-DETAIL-* layers (colours for DXF and for a light preview). */
   layers: readonly LayerDef[];
   /** In drawing order: photo frame, geometry, dimensions, leaders, title, review marks. */
   entities: DrawEntity[];
@@ -252,6 +274,12 @@ export const LAYOUT_STYLE = {
   leaderCap: 40,
   /** Linetype scale for the HIDDEN layer (pattern is 0.375 long). */
   hiddenLtScale: 8,
+  /** Item `weight` → entity lineweight (1/100 mm). */
+  weights: { thin: 13, medium: 35, heavy: 70 },
+  /** Catmull-Rom samples per segment for smooth polylines and cables. */
+  smoothSamples: 8,
+  /** Pattern scale of the 'hatch' fill (ANSI31: 0.125 spacing × scale). */
+  hatchScale: 8,
 } as const;
 
 const S = LAYOUT_STYLE;
@@ -273,11 +301,15 @@ export function subjectPxBox(spec: DetailSpec): Box {
     if (s.kind === 'rect') {
       addPt(b, [s.x, s.y]);
       addPt(b, [s.x + s.w, s.y + s.h]);
-    } else if (s.kind === 'circle') {
+    } else if (s.kind === 'circle' || s.kind === 'arc') {
       addPt(b, [s.cx - s.r, s.cy - s.r]);
       addPt(b, [s.cx + s.r, s.cy + s.r]);
     } else {
-      for (const p of s.points) addPt(b, p);
+      const hw = s.kind === 'cable' ? s.width / 2 : 0;
+      for (const p of s.points) {
+        addPt(b, [p[0] - hw, p[1] - hw]);
+        addPt(b, [p[0] + hw, p[1] + hw]);
+      }
     }
   }
   if (!Number.isFinite(b.x0) || Math.max(b.x1 - b.x0, b.y1 - b.y0) < 1) return { x0: 0, y0: 0, x1: spec.image.width, y1: spec.image.height };
@@ -422,6 +454,93 @@ function makeText(
   return { kind: 'text', layer, role, at, attach, height, lines, font, angle, box: textBox(at, attach, width, blockHeight(lines.length, height), angle) };
 }
 
+// ---- curves, offsets, repeats ---------------------------------------------------
+
+/** Uniform Catmull-Rom through the points, sampled densely (ends kept exactly). */
+export function catmullRom(pts: Vec[], closed = false, n: number = S.smoothSamples): Vec[] {
+  if (pts.length < 3 && !closed) return pts.map((p) => [clean(p[0]), clean(p[1])]);
+  const N = pts.length;
+  const at = (i: number): Vec => (closed ? pts[((i % N) + N) % N] : pts[clamp(i, 0, N - 1)]);
+  const out: Vec[] = [];
+  const segs = closed ? N : N - 1;
+  for (let i = 0; i < segs; i++) {
+    const p0 = at(i - 1);
+    const p1 = at(i);
+    const p2 = at(i + 1);
+    const p3 = at(i + 2);
+    for (let k = 0; k < n; k++) {
+      const t = k / n;
+      const t2 = t * t;
+      const t3 = t2 * t;
+      const f = (a: number, b: number, c: number, d: number) => 0.5 * (2 * b + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (-a + 3 * b - 3 * c + d) * t3);
+      out.push([clean(f(p0[0], p1[0], p2[0], p3[0])), clean(f(p0[1], p1[1], p2[1], p3[1]))]);
+    }
+  }
+  if (!closed) out.push([clean(pts[N - 1][0]), clean(pts[N - 1][1])]);
+  return out;
+}
+
+/** The two edges of a centre line offset by ±hw (normals from the averaged tangent). */
+export function offsetEdges(c: Vec[], hw: number): { left: Vec[]; right: Vec[] } {
+  const left: Vec[] = [];
+  const right: Vec[] = [];
+  for (let i = 0; i < c.length; i++) {
+    const a = c[Math.max(0, i - 1)];
+    const b = c[Math.min(c.length - 1, i + 1)];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+    const nx = -(b[1] - a[1]) / len;
+    const ny = (b[0] - a[0]) / len;
+    left.push([clean(c[i][0] + nx * hw), clean(c[i][1] + ny * hw)]);
+    right.push([clean(c[i][0] - nx * hw), clean(c[i][1] - ny * hw)]);
+  }
+  return { left, right };
+}
+
+/** Points along an arc (y up, CCW from start to end, degrees). */
+export function arcPoints(center: Vec, r: number, start: number, end: number, step = 6): Vec[] {
+  let sweep = end - start;
+  while (sweep <= 0) sweep += 360;
+  const n = Math.max(2, Math.ceil(sweep / step));
+  const out: Vec[] = [];
+  for (let k = 0; k <= n; k++) {
+    const a = ((start + (sweep * k) / n) * Math.PI) / 180;
+    out.push([clean(center[0] + r * Math.cos(a)), clean(center[1] + r * Math.sin(a))]);
+  }
+  return out;
+}
+
+function moveShape(s: DetailShape, dx: number, dy: number): DetailShape {
+  const mv = (p: readonly [number, number]): [number, number] => [p[0] + dx, p[1] + dy];
+  switch (s.kind) {
+    case 'rect':
+      return { ...s, x: s.x + dx, y: s.y + dy };
+    case 'circle':
+    case 'arc':
+      return { ...s, cx: s.cx + dx, cy: s.cy + dy };
+    case 'polyline':
+    case 'cable':
+      return { ...s, points: s.points.map(mv) };
+  }
+}
+
+/** Items with `repeat` expanded into copies (ids `<id>~2`, `<id>~3`, ...). Copy ids are added to `copies`. */
+export function expandRepeats(items: DetailItem[], copies: Set<string>): DetailItem[] {
+  const taken = new Set(items.map((i) => i.id));
+  const out: DetailItem[] = [];
+  for (const it of items) {
+    out.push(it);
+    if (!it.repeat) continue;
+    for (let k = 1; k < it.repeat.count; k++) {
+      let id = `${it.id}~${k + 1}`;
+      while (taken.has(id)) id = `${id}_`;
+      taken.add(id);
+      copies.add(id);
+      out.push({ ...it, id, repeat: undefined, shape: moveShape(it.shape, it.repeat.dx * k, it.repeat.dy * k) });
+    }
+  }
+  return out;
+}
+
 // ---- layout ---------------------------------------------------------------------
 
 interface RectMap {
@@ -467,7 +586,10 @@ export function defaultPhotoFileName(title: string): string {
  * so anything that reaches the DXF writer has passed validateSpec.
  */
 export function layoutDetail(input: DetailSpec, opts: LayoutOptions = {}): DetailDrawing {
-  const spec = validateSpec(input);
+  const valid = validateSpec(input);
+  // Repeats become real items (copies) before anything else sees them.
+  const copies = new Set<string>();
+  const spec: DetailSpec = { ...valid, items: expandRepeats(valid.items, copies) };
   const { pxPerInch: ppi, nts } = effectiveScale(spec);
   const H = spec.image.height;
   const toIn = (p: readonly [number, number]): Vec => [p[0] / ppi, (H - p[1]) / ppi];
@@ -563,9 +685,54 @@ export function layoutDetail(input: DetailSpec, opts: LayoutOptions = {}): Detai
   const segments: [Vec, Vec][] = []; // every geometry segment
   const geomBox = emptyBox();
 
+  const fills: DrawHatch[] = [];
+  const addFill = (item: DetailItem, boundary: Vec[]) => {
+    const f = 'fill' in item.shape ? item.shape.fill : undefined;
+    if (f === 'solid' || f === 'hatch') fills.push({ kind: 'hatch', layer: 'SOW-DETAIL-GEOM-FILL', boundary, pattern: f, itemId: item.id });
+  };
   for (const item of spec.items) {
     const layer = layerFor(item);
     const s = item.shape;
+    const lw = item.weight ? { lineweight: S.weights[item.weight] } : {};
+    if (s.kind === 'arc') {
+      const c: Vec = [clean(s.cx / ppi), clean((H - s.cy) / ppi)];
+      const r = clean(s.r / ppi);
+      // Image angles run clockwise on the photo (y down); flipped to y up they
+      // run counter-clockwise from -end to -start.
+      const start = clean((360 - s.end) % 360);
+      const end = clean((360 - s.start) % 360);
+      geom.push({ kind: 'arc', layer, center: c, r, start, end, itemId: item.id, ...lw });
+      const pts = arcPoints(c, r, start, end);
+      for (let i = 0; i + 1 < pts.length; i++) segments.push([pts[i], pts[i + 1]]);
+      addBox(geomBox, polyBox(pts));
+      continue;
+    }
+    if (s.kind === 'cable' || (s.kind === 'polyline' && s.smooth)) {
+      // Free-form: never squared up or snapped to box edges (cables kinked and
+      // were pulled off their tape bands when they were).
+      const raw = s.points.map((p) => toIn(p));
+      const closedLine = s.kind === 'polyline' && s.closed && raw.length > 2;
+      const smooth = s.kind === 'cable' ? s.smooth : true;
+      const centre = smooth ? catmullRom(raw, closedLine) : raw.map((p): Vec => [clean(p[0]), clean(p[1])]);
+      let outline: Vec[];
+      let closed: boolean;
+      if (s.kind === 'cable') {
+        const { left, right } = offsetEdges(centre, s.width / ppi / 2);
+        outline = [...left, ...right.reverse()]; // closed: the ends are the caps
+        closed = true;
+      } else {
+        outline = centre;
+        closed = closedLine;
+      }
+      geom.push({ kind: 'polyline', layer, points: outline, closed, itemId: item.id, ...lw });
+      for (let i = 0; i + 1 < outline.length; i++) segments.push([outline[i], outline[i + 1]]);
+      if (closed) {
+        segments.push([outline[outline.length - 1], outline[0]]);
+        addFill(item, outline);
+      }
+      addBox(geomBox, polyBox(outline));
+      continue;
+    }
     if (s.kind === 'rect') {
       const r = rectById.get(item.id);
       const b: Box = r
@@ -580,14 +747,16 @@ export function layoutDetail(input: DetailSpec, opts: LayoutOptions = {}): Detai
         [b.x1, b.y1],
         [b.x0, b.y1],
       ];
-      geom.push({ kind: 'polyline', layer, points: pts, closed: true, itemId: item.id });
+      geom.push({ kind: 'polyline', layer, points: pts, closed: true, itemId: item.id, ...lw });
+      addFill(item, pts);
       if (item.kind === 'equipment' || item.kind === 'fitting') obstacleBoxes.push(b);
       for (let i = 0; i < 4; i++) segments.push([pts[i], pts[(i + 1) % 4]]);
       addBox(geomBox, b);
     } else if (s.kind === 'circle') {
       const c = snapV(toIn([s.cx, s.cy]));
       const r = Math.max(S.snap, snap(s.r / ppi));
-      geom.push({ kind: 'circle', layer, center: c, r, itemId: item.id });
+      geom.push({ kind: 'circle', layer, center: c, r, itemId: item.id, ...lw });
+      addFill(item, arcPoints(c, r, 0, 360, 5).slice(0, -1));
       const b = { x0: c[0] - r, y0: c[1] - r, x1: c[0] + r, y1: c[1] + r };
       if (item.kind === 'equipment' || item.kind === 'fitting') obstacleBoxes.push(b);
       addBox(geomBox, b);
@@ -614,7 +783,8 @@ export function layoutDetail(input: DetailSpec, opts: LayoutOptions = {}): Detai
         continue;
       }
       const closed = s.closed && dedup.length > 2;
-      geom.push({ kind: 'polyline', layer, points: dedup, closed, itemId: item.id });
+      geom.push({ kind: 'polyline', layer, points: dedup, closed, itemId: item.id, ...lw });
+      if (closed) addFill(item, dedup);
       for (let i = 0; i + 1 < dedup.length; i++) segments.push([dedup[i], dedup[i + 1]]);
       if (closed) segments.push([dedup[dedup.length - 1], dedup[0]]);
       addBox(geomBox, polyBox(dedup));
@@ -686,7 +856,7 @@ export function layoutDetail(input: DetailSpec, opts: LayoutOptions = {}): Detai
   const runs = geom.filter((g): g is DrawPolyline => g.kind === 'polyline' && !g.closed && g.layer !== 'SOW-DETAIL-GEOM-WALL').map((g) => g.points);
   const dimSegs: [Vec, Vec][] = dims.flatMap((d) => [...d.dimLines, ...d.extLines]);
   const leaders = placeLeaders(
-    spec.leaders.map((l) => ({ text: l.text, arrow: remap(toIn(l.at), false).p })),
+    spec.leaders.map((l) => ({ text: l.text, arrow: remap(toIn(l.at), false).p, side: l.side })),
     inner,
     [...obstacleBoxes, ...dims.map((d) => d.textBox)],
     runs,
@@ -774,12 +944,12 @@ export function layoutDetail(input: DetailSpec, opts: LayoutOptions = {}): Detai
     return out;
   };
   for (const item of spec.items) {
-    if (item.confidence >= LOW_CONFIDENCE) continue;
-    const e = geom.find((g) => (g.kind === 'polyline' || g.kind === 'circle') && g.itemId === item.id);
+    if (item.confidence >= LOW_CONFIDENCE || copies.has(item.id)) continue;
+    const e = geom.find((g) => (g.kind === 'polyline' || g.kind === 'circle' || g.kind === 'arc') && g.itemId === item.id);
     if (!e) continue;
     const what = item.label || item.type.replace(/_/g, ' ');
-    if (e.kind === 'polyline' && !e.closed) {
-      // A run: beside the middle of its longest segment, off to either side.
+    if (e.kind === 'polyline' && (!e.closed || spec.items.find((i) => i.id === item.id)?.shape.kind === 'cable')) {
+      // A run (or a cable outline): beside the middle of its longest segment, off to either side.
       let best: [Vec, Vec] = [e.points[0], e.points[1]];
       for (let k = 0; k + 1 < e.points.length; k++) {
         const sg: [Vec, Vec] = [e.points[k], e.points[k + 1]];
@@ -858,7 +1028,7 @@ export function layoutDetail(input: DetailSpec, opts: LayoutOptions = {}): Detai
 
   const photo: DrawEntity[] = [{ kind: 'polyline', layer: 'SOW-DETAIL-PHOTO', points: boxPoints(photoFrame), closed: true }];
 
-  const entities: DrawEntity[] = [...photo, ...geom, ...dims, ...leaders, ...titleBlock, ...review];
+  const entities: DrawEntity[] = [...photo, ...fills, ...geom, ...dims, ...leaders, ...titleBlock, ...review];
   const bounds = emptyBox();
   for (const e of entities) addBox(bounds, entityBox(e));
 
@@ -892,6 +1062,10 @@ export function entityBox(e: DrawEntity): Box {
       return polyBox(e.points);
     case 'circle':
       return { x0: e.center[0] - e.r, y0: e.center[1] - e.r, x1: e.center[0] + e.r, y1: e.center[1] + e.r };
+    case 'arc':
+      return polyBox(arcPoints(e.center, e.r, e.start, e.end));
+    case 'hatch':
+      return polyBox(e.boundary);
     case 'text':
       return e.box;
     case 'leader': {
@@ -1067,6 +1241,8 @@ function parallelOverlap(a: Vec, b: Vec, p: Vec, q: Vec, dist: number): boolean 
 interface LeaderIn {
   text: string;
   arrow: Vec;
+  /** Optional slot hint: preferred (costs extra to leave), never forced. */
+  side?: LeaderSide;
 }
 
 type LeaderSlot = 'left' | 'right' | 'top';
@@ -1195,6 +1371,9 @@ function placeLeaders(input: LeaderIn[], inner: Box, boxes: Box[], runs: Vec[][]
       const ink = textInk(l.textBox);
       for (const b of boxes) if (boxesOverlap(ink, b)) c += 1000;
       for (const b of dimTexts) if (textsOverlap(l.textBox, b)) c += 1000;
+      // A side hint from the spec: honoured unless it costs a crossing or an overlap.
+      const hint = labels[i].side;
+      if (hint && hint !== 'auto' && hint !== l.slot) c += 50;
       // Dimension lines: a leader crossing one is hard to read; text on one is unreadable.
       for (const [p, q] of dimSegs) {
         if (segmentsCross(l.arrow, l.elbow, p, q) || segmentsCross(l.elbow, l.landingEnd, p, q)) c += 300;
@@ -1205,7 +1384,7 @@ function placeLeaders(input: LeaderIn[], inner: Box, boxes: Box[], runs: Vec[][]
   };
 
   // First guess: the nearer column. Then greedy moves to another slot while the cost drops.
-  const assign: LeaderSlot[] = labels.map((l) => (l.arrow[0] - inner.x0 < inner.x1 - l.arrow[0] ? 'left' : 'right'));
+  const assign: LeaderSlot[] = labels.map((l) => (l.side && l.side !== 'auto' ? l.side : l.arrow[0] - inner.x0 < inner.x1 - l.arrow[0] ? 'left' : 'right'));
   let best = place(assign);
   let bestCost = cost(best);
   const SLOTS: LeaderSlot[] = ['left', 'right', 'top'];

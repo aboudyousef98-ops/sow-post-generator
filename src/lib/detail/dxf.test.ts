@@ -140,7 +140,7 @@ describe('buildDetailDxf — locked styles', () => {
   const recs = records(tags(buildDetailDxf(FIXTURE_BOS_WALL)));
   const table = (type: string, name: string) => recs.find((r) => r.type === type && get(r, 2) === name)!;
 
-  it('has exactly layer 0 plus the ten SOW-DETAIL- layers with the planned colours, linetypes and plot flags', () => {
+  it('has exactly layer 0 plus the SOW-DETAIL- layers with the planned colours, linetypes and plot flags', () => {
     const layers = recs.filter((r) => r.type === 'LAYER');
     expect(layers.map((l) => get(l, 2)).sort()).toEqual(['0', ...DETAIL_LAYERS.map((l) => l.name)].sort());
     for (const def of DETAIL_LAYERS) {

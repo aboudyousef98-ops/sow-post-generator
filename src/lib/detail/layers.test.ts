@@ -4,12 +4,13 @@ import { DXF_SEED } from './dxfSeed';
 import { DETAIL_LAYERS, LAYER_PREFIX, previewStroke } from './layers';
 
 describe('SOW-DETAIL layers', () => {
-  it('are the ten planned layers', () => {
+  it('are the eleven planned layers', () => {
     expect(DETAIL_LAYERS.map((l) => [l.name, l.aci, l.linetype, l.plot])).toEqual([
       ['SOW-DETAIL-GEOM-EQUIP', 7, 'Continuous', true],
       ['SOW-DETAIL-GEOM-CONDUIT', 30, 'Continuous', true],
       ['SOW-DETAIL-GEOM-WALL', 8, 'Continuous', true],
       ['SOW-DETAIL-GEOM-HIDDEN', 9, 'HIDDEN', true],
+      ['SOW-DETAIL-GEOM-FILL', 253, 'Continuous', true],
       ['SOW-DETAIL-LEADER', 2, 'Continuous', true],
       ['SOW-DETAIL-TEXT', 7, 'Continuous', true],
       ['SOW-DETAIL-DIM', 3, 'Continuous', true],

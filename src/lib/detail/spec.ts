@@ -38,10 +38,43 @@ export type ItemType = (typeof ITEM_TYPES)[number];
 
 export type Pt = [number, number];
 
+export const FILLS = ['none', 'solid', 'hatch'] as const;
+/** Fill of a closed shape: written as a DXF HATCH on SOW-DETAIL-GEOM-FILL. */
+export type Fill = (typeof FILLS)[number];
+
+/**
+ * Shapes, in image pixels (origin top-left, y DOWN).
+ *
+ * - rect / circle / polyline: as before (stored specs keep drawing the same).
+ *   `fill` applies to rect, circle, closed polyline and cable.
+ * - polyline `smooth: true`: drawn as a fitted curve (Catmull-Rom through the
+ *   points), never squared up or snapped to box edges.
+ * - cable: a centre line plus a width; code draws the two parallel edges
+ *   (smooth by default) and closes the ends. Also for double-line conduit.
+ *   Never squared up or snapped.
+ * - arc: centre, radius and two angles in DEGREES, measured on the IMAGE:
+ *   0 = pointing right (+x), 90 = pointing DOWN (+y, image y is down), and the
+ *   arc runs from `start` to `end` in increasing angle, i.e. CLOCKWISE as seen
+ *   on the photo. (In the y-up DXF this becomes a counter-clockwise ARC from
+ *   -end to -start.) start 0, end 180 = the lower half of a circle.
+ */
 export type DetailShape =
-  | { kind: 'rect'; x: number; y: number; w: number; h: number }
-  | { kind: 'polyline'; points: Pt[]; closed: boolean }
-  | { kind: 'circle'; cx: number; cy: number; r: number };
+  | { kind: 'rect'; x: number; y: number; w: number; h: number; fill?: Fill }
+  | { kind: 'polyline'; points: Pt[]; closed: boolean; smooth?: boolean; fill?: Fill }
+  | { kind: 'circle'; cx: number; cy: number; r: number; fill?: Fill }
+  | { kind: 'cable'; points: Pt[]; width: number; smooth: boolean; fill?: Fill }
+  | { kind: 'arc'; cx: number; cy: number; r: number; start: number; end: number };
+
+export const WEIGHTS = ['thin', 'medium', 'heavy'] as const;
+/** Per-item line weight; default = the layer's. */
+export type Weight = (typeof WEIGHTS)[number];
+
+/** Draw `count` copies in all (the item itself first), each offset by dx/dy pixels from the previous. */
+export interface Repeat {
+  count: number;
+  dx: number;
+  dy: number;
+}
 
 export interface DetailItem {
   id: string;
@@ -54,13 +87,22 @@ export interface DetailItem {
   confidence: number;
   /** Inferred / not visible in the photo → drawn on the HIDDEN layer. */
   hidden: boolean;
+  /** Optional line weight (thin / medium / heavy); default = the layer's. */
+  weight?: Weight;
+  /** Optional repeat, e.g. a row of breakers or screws. */
+  repeat?: Repeat;
 }
 
 export interface DetailLeader {
   text: string;
   /** The point the arrow touches (pixels). Code decides where the text sits. */
   at: Pt;
+  /** Optional hint where the label should go; 'auto' (default) lets the layout choose. */
+  side?: LeaderSide;
 }
+
+export const LEADER_SIDES = ['left', 'right', 'top', 'auto'] as const;
+export type LeaderSide = (typeof LEADER_SIDES)[number];
 
 export const DIM_SOURCES = ['catalogue', 'user', 'estimated'] as const;
 export type DimSource = (typeof DIM_SOURCES)[number];
@@ -135,12 +177,13 @@ export interface DetailEntry {
 // ---- limits + validation ----------------------------------------------------
 
 export const SPEC_LIMITS = {
-  items: 80,
+  items: 200,
   leaders: 60,
   dims: 40,
   notes: 20,
   questions: 20,
-  points: 60,
+  points: 200,
+  repeat: 40,
   title: 120,
   summary: 600,
   text: 200,
@@ -169,6 +212,8 @@ function oneOf<T extends string>(v: unknown, list: readonly T[], fallback: T): T
 }
 
 function pt(v: unknown, what: string): Pt {
+  // Tolerant: {x, y} objects are accepted too (hand-written specs).
+  if (isObj(v) && 'x' in v && 'y' in v) return [num(v.x, what), num(v.y, what)];
   if (!Array.isArray(v) || v.length !== 2) throw new SpecError(`${what} is not a point`);
   return [num(v[0], what), num(v[1], what)];
 }
@@ -177,25 +222,80 @@ function arr(v: unknown, max: number): unknown[] {
   return Array.isArray(v) ? v.slice(0, max) : [];
 }
 
+/** Optional fill: only kept when it is a real fill (absent = none, as before). */
+function withFill<T extends object>(base: T, v: Record<string, unknown>): T & { fill?: Fill } {
+  const fill = oneOf(v.fill, FILLS, 'none');
+  return fill === 'none' ? base : { ...base, fill };
+}
+
+/** Degrees, normalised to [0, 360). */
+function deg(v: unknown, what: string): number {
+  const d = num(v, what) % 360;
+  return d < 0 ? d + 360 : d;
+}
+
 function shape(v: unknown, what: string): DetailShape {
   if (!isObj(v)) throw new SpecError(`${what} has no shape`);
-  if (v.kind === 'rect') {
+  // Tolerant: a missing kind is inferred from the fields that are there.
+  const kind =
+    typeof v.kind === 'string'
+      ? v.kind
+      : 'w' in v && 'h' in v
+        ? 'rect'
+        : 'start' in v && 'end' in v
+          ? 'arc'
+          : 'r' in v
+            ? 'circle'
+            : 'width' in v && 'points' in v
+              ? 'cable'
+              : 'points' in v
+                ? 'polyline'
+                : '';
+  if (kind === 'rect') {
     const w = num(v.w, what);
     const h = num(v.h, what);
     if (w <= 0 || h <= 0) throw new SpecError(`${what} has an empty rectangle`);
-    return { kind: 'rect', x: num(v.x, what), y: num(v.y, what), w, h };
+    return withFill({ kind: 'rect' as const, x: num(v.x, what), y: num(v.y, what), w, h }, v);
   }
-  if (v.kind === 'circle') {
+  if (kind === 'circle') {
     const r = num(v.r, what);
     if (r <= 0) throw new SpecError(`${what} has an empty circle`);
-    return { kind: 'circle', cx: num(v.cx, what), cy: num(v.cy, what), r };
+    return withFill({ kind: 'circle' as const, cx: num(v.cx, what), cy: num(v.cy, what), r }, v);
   }
-  if (v.kind === 'polyline') {
+  if (kind === 'polyline') {
     const points = arr(v.points, SPEC_LIMITS.points).map((p) => pt(p, what));
     if (points.length < 2) throw new SpecError(`${what} polyline needs two points`);
-    return { kind: 'polyline', points, closed: v.closed === true };
+    const closed = v.closed === true;
+    const out: DetailShape = { kind: 'polyline', points, closed };
+    if (v.smooth === true) out.smooth = true;
+    return closed ? withFill(out, v) : out;
+  }
+  if (kind === 'cable') {
+    const points = arr(v.points, SPEC_LIMITS.points).map((p) => pt(p, what));
+    if (points.length < 2) throw new SpecError(`${what} cable needs two points`);
+    const width = num(v.width, what);
+    if (width <= 0) throw new SpecError(`${what} has a cable with no width`);
+    return withFill({ kind: 'cable' as const, points, width, smooth: v.smooth !== false }, v);
+  }
+  if (kind === 'arc') {
+    const r = num(v.r, what);
+    if (r <= 0) throw new SpecError(`${what} has an empty arc`);
+    const start = deg(v.start, what);
+    const end = deg(v.end, what);
+    if (Math.abs(start - end) < 1e-9) throw new SpecError(`${what} has an empty arc (start = end)`);
+    return { kind: 'arc', cx: num(v.cx, what), cy: num(v.cy, what), r, start, end };
   }
   throw new SpecError(`${what} has an unknown shape`);
+}
+
+function repeat(v: unknown, what: string): Repeat | undefined {
+  if (!isObj(v)) return undefined;
+  const count = typeof v.count === 'number' && Number.isFinite(v.count) ? Math.min(SPEC_LIMITS.repeat, Math.floor(v.count)) : 0;
+  if (count < 2) return undefined;
+  const dx = typeof v.dx === 'number' ? num(v.dx, what) : 0;
+  const dy = typeof v.dy === 'number' ? num(v.dy, what) : 0;
+  if (dx === 0 && dy === 0) return undefined;
+  return { count, dx, dy };
 }
 
 /**
@@ -225,7 +325,7 @@ export function validateSpec(raw: unknown): DetailSpec {
     while (seen.has(id)) id = `${id}_${i + 1}`;
     seen.add(id);
     const confidence = typeof v.confidence === 'number' && Number.isFinite(v.confidence) ? v.confidence : 0.5;
-    return {
+    const item: DetailItem = {
       id,
       kind: oneOf(v.kind, ITEM_KINDS, 'equipment'),
       type: oneOf(v.type, ITEM_TYPES, 'other'),
@@ -234,12 +334,20 @@ export function validateSpec(raw: unknown): DetailSpec {
       confidence: Math.min(1, Math.max(0, confidence)),
       hidden: v.hidden === true,
     };
+    // Optional fields only when set, so stored specs round-trip unchanged.
+    if (typeof v.weight === 'string' && (WEIGHTS as readonly string[]).includes(v.weight)) item.weight = v.weight as Weight;
+    const rep = repeat(v.repeat, `item ${i + 1} repeat`);
+    if (rep) item.repeat = rep;
+    return item;
   });
 
   const leaders = arr(raw.leaders, SPEC_LIMITS.leaders)
     .map((v, i): DetailLeader => {
       if (!isObj(v)) throw new SpecError(`leader ${i + 1} is not an object`);
-      return { text: str(v.text, SPEC_LIMITS.text), at: pt(v.at, `leader ${i + 1}`) };
+      const l: DetailLeader = { text: str(v.text, SPEC_LIMITS.text), at: pt(v.at, `leader ${i + 1}`) };
+      const side = oneOf(v.side, LEADER_SIDES, 'auto');
+      if (side !== 'auto') l.side = side;
+      return l;
     })
     .filter((l) => l.text);
 
