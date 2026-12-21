@@ -25,7 +25,7 @@
 // API's PATCH ignores names it does not know.
 
 import { z } from 'zod';
-import { BridgePathError, scrubSecrets } from './mcpBridge';
+import { BridgePathError, scrubLog } from './mcpBridge';
 import { PAGE_LIMITS, capAnswer, runGuarded, secureTool } from './mcpSafety';
 import { DESTRUCTIVE_TOOLS, WRITE_TOOLS } from './mcpWriteTools';
 import {
@@ -75,7 +75,7 @@ export async function runTool(tool: SowTool, args: unknown, ctx: ToolContext): P
     return capAnswer(await runGuarded(safe, args, ctx));
   } catch (e) {
     if (e instanceof BridgePathError) return capAnswer(errorResult(`${tool.name}: ${e.message}`));
-    console.log(JSON.stringify({ at: new Date().toISOString(), endpoint: 'mcp', tool: tool.name, error: scrubSecrets(String(e)) }));
+    console.log(JSON.stringify({ at: new Date().toISOString(), endpoint: 'mcp', tool: tool.name, error: scrubLog(String(e)) }));
     return errorResult(`${tool.name} failed with an internal error`);
   }
 }
@@ -227,7 +227,8 @@ const listChanges = defineTool({
   kind: 'read',
   description: withDataNote(
     'The board activity log (newest 5,000 entries kept), filtered. Every write has a batchId (undo unit) and, when ' +
-      'the writer sent one, a runId.',
+      'the writer sent one, a runId. Entries come OLDEST FIRST and the answer is paged: for recent activity pass `since` ' +
+      '(e.g. the start of today), or use the `page.total` of a first call to ask for the last page with `offset`.',
   ),
   inputSchema: z.strictObject({
     projectId: id.optional().describe('Only entries for this project.'),

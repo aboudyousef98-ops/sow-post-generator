@@ -157,9 +157,10 @@ async function api(method: string, path: string, body?: unknown, token = BOT_TOK
 /** The whole store, serialized — equal before and after means nothing was written.
  *  The `tokens` blob is left out: every authenticated request touches the token's
  *  lastUsedAt (fire-and-forget, bot.mts), which is not a write the tool made. So is
- *  `mcp-ratelimit` (Phase 3): a real write the API then refuses still counts toward
+ *  `mcp-ratelimit/<account>` (Phase 3): a real write the API then refuses still counts toward
  *  the write limit — that bookkeeping is the limiter's, not board data. */
-const BOOKKEEPING = new Set(['tokens', 'mcp-ratelimit']);
+const isBookkeeping = (k: string) => k === 'tokens' || k.startsWith('mcp-ratelimit');
+const BOOKKEEPING = { has: isBookkeeping };
 const snapshot = () => JSON.stringify([...store.data.entries()].filter(([k]) => !BOOKKEEPING.has(k)));
 /** Board data only: also without the API's idempotency memory (Phase 3 sends automatic keys). */
 const dataOnly = () => [...store.data.entries()].filter(([k]) => !BOOKKEEPING.has(k) && k !== 'idempotency');

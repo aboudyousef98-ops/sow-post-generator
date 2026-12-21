@@ -38,8 +38,16 @@ export const WRITE_LIMIT_PER_MINUTE = 30;
 export const WRITE_LIMIT_PER_DAY = 500;
 export const MINUTE_MS = 60_000;
 export const DAY_MS = 24 * 60 * 60_000;
-/** The blob the limiter keeps its counters in (same store as run-sow-bot's limiter). */
+/**
+ * The limiter's counters live in the site store (as run-sow-bot's do), ONE blob
+ * PER ACCOUNT — `mcp-ratelimit/<username>` — so one client's burst of writes
+ * never makes another client's write lose the compare-and-swap (review finding 4).
+ */
 export const RATE_LIMIT_BLOB = 'mcp-ratelimit';
+export const rateLimitKey = (username: string) => `${RATE_LIMIT_BLOB}/${encodeURIComponent(username)}`;
+/** Compare-and-swap attempts before a write is refused as "busy" (with a short random wait between them). */
+const RESERVE_ATTEMPTS = 12;
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** How long an automatic idempotency key stays the same for an identical call (see idempotencyKeyFor). */
 export const IDEMPOTENCY_WINDOW_MS = 10 * 60_000;
@@ -185,7 +193,8 @@ const idempotencyKeyArg = z
   .optional()
   .describe(
     'Optional. Without it an automatic key makes an identical retry within 10 minutes a no-op. Pass your own key to control ' +
-      'that yourself: the same key + same arguments within 24 hours is a no-op; a new key always writes.',
+      'that yourself: the same key + same arguments within 24 hours is a no-op; a new key always writes; the same key with ' +
+      'DIFFERENT arguments is refused (422).',
   );
 
 const offsetArg = z.number().int().min(0).max(1_000_000).optional().describe('Rows to skip (for the next page). Default 0.');
@@ -344,19 +353,28 @@ export function capAnswer(res: ToolResult): ToolResult {
   const total = content.reduce((n, c) => n + c.text.length, 0);
   if (total <= MAX_ANSWER_CHARS) return { ...res, content };
   const rest = content.slice(1).reduce((n, c) => n + c.text.length, 0);
-  const keep = Math.max(1000, MAX_ANSWER_CHARS - rest - 1500);
   const first = content[0]?.text ?? '';
-  const envelope = {
-    truncated: true,
-    totalChars: first.length,
-    shownChars: Math.min(keep, first.length),
-    note:
-      `TRUNCATED: this answer was ${first.length} characters; the hard cap is ${MAX_ANSWER_CHARS}. Only the first ` +
-      `${Math.min(keep, first.length)} characters are shown in "partial" (not valid JSON on their own). Narrow the request ` +
-      '(filters, a smaller limit, fewer ids) to get it whole.',
-    partial: first.slice(0, keep),
-  };
-  return { ...res, content: [{ type: 'text', text: JSON.stringify(envelope) }, ...content.slice(1)] };
+  // The cap is on what is SENT: `partial` is JSON-escaped inside the envelope
+  // (every quote and backslash doubles), so measure the serialized envelope and
+  // shrink until the whole answer fits.
+  const build = (keep: number) =>
+    JSON.stringify({
+      truncated: true,
+      totalChars: first.length,
+      shownChars: Math.min(keep, first.length),
+      note:
+        `TRUNCATED: this answer was ${first.length} characters; the hard cap is ${MAX_ANSWER_CHARS}. Only the first ` +
+        `${Math.min(keep, first.length)} characters are shown in "partial" (not valid JSON on their own). Narrow the request ` +
+        '(filters, a smaller limit, fewer ids) to get it whole.',
+      partial: first.slice(0, keep),
+    });
+  let keep = Math.max(0, Math.min(first.length, MAX_ANSWER_CHARS - rest - 1500));
+  let envelope = build(keep);
+  while (keep > 0 && envelope.length + rest > MAX_ANSWER_CHARS) {
+    keep = Math.max(0, Math.floor(keep * 0.9) - 100);
+    envelope = build(keep);
+  }
+  return { ...res, content: [{ type: 'text', text: envelope }, ...content.slice(1)] };
 }
 
 // ---- the write rate limiter ----------------------------------------------------
@@ -375,7 +393,8 @@ const stampMs = (s: string) => Date.parse(s.split('|')[0]);
  * Reserve one write for `username` at `nowMs`, or refuse with how long to
  * wait. The pattern of run-sow-bot.mts's limiter: counters persisted in the
  * site store (so they hold across cold starts and concurrent instances), a
- * compare-and-swap write on the blob's etag, 5 attempts.
+ * compare-and-swap write on the blob's etag, up to RESERVE_ATTEMPTS tries with
+ * a short random wait between them. One blob per account (rateLimitKey).
  *
  * WHAT COUNTS (decided here, once): every call that is SENT to the bot API as
  * a real write — reserved before the call goes out, never refunded, so a call
@@ -396,14 +415,17 @@ const stampMs = (s: string) => Date.parse(s.split('|')[0]);
  * uniquely-stamped reservation is really in the blob; otherwise it retries.
  * Two writers can still interleave so that both see their stamp and the later
  * blob drops one — narrowing, not closing, the hole on an etag-less store.
- * After 5 failed attempts it refuses ('busy') rather than let an unrecorded
+ * After RESERVE_ATTEMPTS failed attempts it refuses ('busy') rather than let an unrecorded
  * write through; a store that throws fails the call before anything reaches
  * the API.
  */
 export async function reserveWrite(username: string, nowMs: number, store: Store = getSowpostStoreStrong()): Promise<RateVerdict> {
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const existing = (await store.getWithMetadata(RATE_LIMIT_BLOB, { type: 'json' })) as { data: RateState | null; etag?: string } | null;
-    // Prune everyone to the last 24 hours, so the blob cannot grow forever.
+  const key = rateLimitKey(username);
+  for (let attempt = 0; attempt < RESERVE_ATTEMPTS; attempt++) {
+    // Lost the swap to a parallel write of the SAME account: wait a little, at random, and re-read.
+    if (attempt > 0) await pause(5 + Math.random() * 15 * attempt);
+    const existing = (await store.getWithMetadata(key, { type: 'json' })) as { data: RateState | null; etag?: string } | null;
+    // Prune to the last 24 hours, so the blob cannot grow forever.
     const pruned: RateState = {};
     for (const [user, entry] of Object.entries(existing?.data ?? {})) {
       const kept = (entry?.writes ?? []).filter((s) => nowMs - stampMs(s) < DAY_MS);
@@ -432,10 +454,10 @@ export async function reserveWrite(username: string, nowMs: number, store: Store
     const stamp = `${new Date(nowMs).toISOString()}|${randomUUID().slice(0, 8)}`;
     const next: RateState = { ...pruned, [username]: { writes: [...mine, stamp] } };
     const cond = existing ? (existing.etag ? { onlyIfMatch: existing.etag } : {}) : { onlyIfNew: true };
-    const res = await store.setJSON(RATE_LIMIT_BLOB, next, cond);
+    const res = await store.setJSON(key, next, cond);
     if (res.modified && (!existing || existing.etag)) return { ok: true };
     if (existing && !existing.etag) {
-      const check = (await store.get(RATE_LIMIT_BLOB, { type: 'json' })) as RateState | null;
+      const check = (await store.get(key, { type: 'json' })) as RateState | null;
       if (check?.[username]?.writes?.includes(stamp)) return { ok: true };
     }
   }
@@ -485,7 +507,8 @@ export async function runGuarded(tool: SowTool, rawArgs: unknown, ctx: ToolConte
   const { confirm, runId, idempotencyKey, limit, offset } = safety;
 
   if (tool.kind === 'read') {
-    const res = await tool.run(args as never, ctx);
+    // A read tool gets a bridge that cannot write, whatever its `run` does.
+    const res = await tool.run(args as never, { ...ctx, bot: readOnlyBridge(ctx.bot) });
     return pageResult(tool, res, limit as number | undefined, offset as number | undefined);
   }
 

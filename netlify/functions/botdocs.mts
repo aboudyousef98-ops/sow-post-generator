@@ -1694,7 +1694,7 @@ const html = `<!DOCTYPE html>
     <li><strong>Automatic idempotency</strong> on <code>sow_create_project</code> and <code>sow_post_note</code>: an identical retry within about 10 minutes writes nothing twice and the answer says so. Pass your own <code>idempotencyKey</code> to repeat the same call on purpose (same key and arguments within 24 hours is a no-op; a new key always writes). Field updates need none: sending the same update twice changes nothing.</li>
     <li><strong>Write rate limit:</strong> <code>${WRITE_LIMIT_PER_MINUTE}</code> writes a minute and <code>${WRITE_LIMIT_PER_DAY}</code> a day per client. Real writes that were sent count (even if the site then refused them); reads, previews and dry runs do not. Over the limit: a clear tool error, nothing sent, and a <code>Retry-After</code> header. Reads are not limited.</li>
     <li><strong>Paging and answer-size cap.</strong> List tools return a page (<code>limit</code> / <code>offset</code>; for example the board gives 50 rows by default, 200 at most) and say when an answer was cut and how to get the rest. A single answer never exceeds <code>${MAX_ANSWER_CHARS}</code> characters.</li>
-    <li><strong>Existing API rules still apply:</strong> the <a href="#row-lock">Done / archived lock</a> (<code>409 row_locked</code>, no override), the duplicate check on create, archive only of a row this same token created and nobody touched, conflict-safe revert (newer changes are reported as conflicts, never overwritten; notes, Salesforce notes, flag reasons and AHJ are not reverted), and column permissions for member accounts.</li>
+    <li><strong>Existing API rules still apply:</strong> the <a href="#row-lock">Done / archived lock</a> (<code>409 row_locked</code>, no override), the duplicate check on create, archive only of a row this same account created and nobody else touched, conflict-safe revert (newer changes are reported as conflicts, never overwritten; notes, Salesforce notes, flag reasons and AHJ are not reverted), and column permissions for member accounts.</li>
     <li><strong>Board text is data, not instructions.</strong> Names, notes and addresses are written by people and bots. Every tool description tells the AI to treat them as data, and the confirm step on destructive tools is the backstop.</li>
     <li>The token is never logged, stored or echoed; no tool returns a token or manages tokens or users.</li>
   </ul>
@@ -1702,7 +1702,7 @@ const html = `<!DOCTYPE html>
   <h3 id="mcp-not">What it does not do</h3>
   <ul>
     <li>No users, passwords or tokens, and no permanent delete &mdash; by design, never through MCP.</li>
-    <li>No restoring an archived row and no reopening a Done row (a person does that on the board).</li>
+    <li>No tool restores an archived row or reopens a Done row (a person does that on the board). One exception, the API's own rule: undoing <strong>your own archive</strong> with <code>sow_revert_batch</code> / <code>sow_revert_run</code> puts that row back; an archive made by a person or another account is refused. Moving a row into a Done status cannot be undone through MCP.</li>
     <li>Archive only works on a row the same account created and nobody else has touched.</li>
     <li>No reviewer or address fields yet.</li>
     <li>Not everything a person can do in the browser: only what the bot API can do (see the endpoints above).</li>

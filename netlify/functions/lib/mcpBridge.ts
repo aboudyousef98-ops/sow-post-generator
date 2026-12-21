@@ -55,7 +55,10 @@ export const BOT_API_PREFIX = '/api/bot/v1';
  */
 export function encodeSegment(seg: string): string {
   if (seg === '' || seg === '.' || seg === '..') throw new BridgePathError(seg);
-  return encodeURIComponent(seg);
+  // ':' stays as it is: it is legal in a path segment, run ids may contain it,
+  // and the bot router does not percent-decode segments (a `%3A` would never
+  // match the run id it stands for).
+  return encodeURIComponent(seg).replace(/%3A/gi, ':');
 }
 
 export class BridgePathError extends Error {
@@ -108,16 +111,30 @@ export function makeBridge(incoming: Request, handler: Handler = botHandler): Bo
 
 // ---- secret scrubbing --------------------------------------------------------
 
-const TOKEN_SHAPE = /sow_live_[A-Za-z0-9_-]+/g;
-const BEARER_SHAPE = /\bBearer\s+[^\s"',;]+/gi;
+// A real token is `sow_live_` + 43 base64url characters (botAuth
+// generateTokenValue); 20+ catches it and leaves short look-alikes alone.
+const TOKEN_SHAPE = /sow_live_[A-Za-z0-9_-]{20,}/g;
+const BEARER_SHAPE = /\bBearer\s+[^\s"',;\\]+/gi;
 
 /**
- * `text` with anything token-shaped replaced: the exact caller token (when
- * given), every `sow_live_<chars>` value and every `Bearer <value>`. The display
- * prefix `sow_live_…ab4c` survives on purpose — it is not usable.
+ * `text` with the caller's exact token (when given) and anything shaped like a
+ * real SOW token replaced. Safe to run over serialized JSON: a token is made
+ * only of `[A-Za-z0-9_-]`, so a replacement can never cut through a JSON
+ * escape or a quote. It does NOT touch the word "Bearer": answers carry board
+ * text written by people ("the bearer of this permit…"), and rewriting that
+ * would corrupt data — and once broke the JSON itself (review finding 1).
  */
 export function scrubSecrets(text: string, token?: string | null): string {
   let out = text;
   if (token && token.length >= 8) out = out.split(token).join('[redacted]');
-  return out.replace(TOKEN_SHAPE, 'sow_live_[redacted]').replace(BEARER_SHAPE, 'Bearer [redacted]');
+  return out.replace(TOKEN_SHAPE, 'sow_live_[redacted]');
+}
+
+/**
+ * For LOG LINES and thrown-error text only (never for answers that carry board
+ * data): scrubSecrets plus any `Bearer <value>`, in case an error message
+ * quotes a request header.
+ */
+export function scrubLog(text: string, token?: string | null): string {
+  return scrubSecrets(text, token).replace(BEARER_SHAPE, 'Bearer [redacted]');
 }

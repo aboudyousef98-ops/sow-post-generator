@@ -103,7 +103,7 @@ the header.
 - An unknown field name is refused by name (nothing is silently ignored).
 - Archiving, undoing, and `force` on create do nothing until the AI shows you a
   preview and calls again with `confirm: true`. Read the preview before agreeing.
-- Every write is tagged with a **run id** (by default one per AI per day, like
+- Every write is tagged with a **run id** (by default one per AI per day, where the day changes at midnight UTC, like
   `mcp-2026-12-21-claude-code-1a2b3c4d`) and reported in the answer.
 - A retry of a create or note will not make a duplicate.
 - At most 30 writes a minute and 500 a day per AI.
@@ -125,14 +125,17 @@ It first shows a preview of what would be undone; if it looks right, agree and
 it repeats the call with `confirm: true`. Notes it posted are not removed by an
 undo (edit them instead). Rows it created are archived, not deleted. Changes
 someone else made afterwards are skipped and reported, never overwritten. Done
-and archived rows cannot be changed by an undo. The activity log keeps the
-newest 5,000 entries, so undo a bad run soon.
+and archived rows cannot be changed by an undo, with one exception: if the AI
+archived a row itself, undoing that archive puts the row back. Moving a row to
+a Done status cannot be undone by the AI at all (reopen it on the board). The
+activity log keeps the newest 5,000 entries, so undo a bad run soon.
 
 ## What is not supported yet
 
 - **claude.ai in the browser or on a phone, and ChatGPT connectors.** They only
   connect to servers with an OAuth sign-in page, and this release has none.
 - Users, passwords, tokens and permanent delete: never through MCP, by design.
-- Restoring archived rows and reopening Done rows (do it on the board).
+- Restoring archived rows and reopening Done rows (do it on the board). The one
+  exception: an AI can undo its own archive of a row it created itself.
 - Reviewer and address fields (not in the site's API yet).
 - A real read-only token (only the seat-belt address above).

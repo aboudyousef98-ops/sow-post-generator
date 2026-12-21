@@ -104,14 +104,16 @@ describe('scan', () => {
     mkdirSync(join(root, 'src'));
     const copy = join(root, 'scripts', 'check-no-secrets.mjs');
     writeFileSync(copy, execFileSync('cat', [SCRIPT]));
-    const clean = spawnSync('node', [copy], { encoding: 'utf8' });
+    // No dist/: the acceptance check FAILS (the bundle was not scanned) unless told --source-only.
+    const noDist = spawnSync('node', [copy], { encoding: 'utf8' });
+    expect(noDist.status).toBe(1);
+    expect(noDist.stderr).toContain('dist/ not found');
+    const clean = spawnSync('node', [copy, '--source-only'], { encoding: 'utf8' });
     expect(clean.status).toBe(0);
     expect(clean.stdout).toContain('source only');
-    expect(clean.stderr).toContain('dist/ not found');
-    expect(spawnSync('node', [copy, '--require-dist'], { encoding: 'utf8' }).status).toBe(1);
 
     writeFileSync(join(root, 'src', 'leak.ts'), `const t = '${token}';`);
-    const bad = spawnSync('node', [copy], { encoding: 'utf8' });
+    const bad = spawnSync('node', [copy, '--source-only'], { encoding: 'utf8' });
     expect(bad.status).toBe(1);
     expect(bad.stderr).toContain('leak.ts:1');
     expect(bad.stderr + bad.stdout).not.toContain(token.slice(10, 30));

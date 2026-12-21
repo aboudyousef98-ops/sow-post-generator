@@ -19,10 +19,16 @@
 // at the one choke point `runTool` in mcpTools.ts, which also adds the
 // `confirm` / `runId` / `idempotencyKey` arguments to the schemas.
 //
-// Not offered, on purpose (owner decisions): restoring an archived row,
-// reopening a Done row, archiving a row this account did not create, users,
-// passwords, tokens, permanent delete. No tool or flag here loosens any of the
-// API's refusals; the destructive tools are exactly the API's own routes.
+// Not offered, on purpose (owner decisions): a tool to restore an archived
+// row, reopening a Done row, archiving a row this account did not create,
+// users, passwords, tokens, permanent delete. No tool or flag here loosens any
+// of the API's refusals; the destructive tools are exactly the API's own routes.
+//
+// One thing to know (review finding 3): the API's revert undoes this account's
+// OWN archive, which puts that row back on the board — "the way back out of a
+// mistaken DELETE" (bot.mts revertBatch). So an AI can bring back a row that it
+// created AND it archived, and nothing else: an archive by a person or another
+// account is refused (not_own_action). The MCP neither adds nor blocks this.
 
 import { z } from 'zod';
 import { AHJ_FLOOD_ZONE_MAX, AHJ_NAME_MAX, AHJ_SOURCE_MAX, AHJ_SOURCE_URL_MAX, AHJ_TYPES } from './botAhj';
@@ -163,7 +169,9 @@ const updateProject = defineTool({
       'or the call is refused with the close matches. A Done or archived row refuses field changes (409 row_locked) — ' +
       'a person reopens it on the board. A member account is also held to the board\'s column permissions (403). ' +
       'sfNotes FILLS EMPTY SECTIONS ONLY and never overwrites or clears; the answer lists sfNotesFilled / sfNotesSkipped. ' +
-      'Every change is logged and can be reverted. Use dryRun to see `wouldChange` without writing.',
+      'Every change is logged and can be reverted — EXCEPT a move into a Done status: a Done row is locked, so neither this ' +
+      'account nor a revert can change it afterwards; only a person can reopen it on the board. Ask the human before ' +
+      'setting a Done status. Use dryRun to see `wouldChange` without writing.',
   ),
   inputSchema: z.strictObject({
     id: projectId,
@@ -381,10 +389,12 @@ async function revertBatchPreview({ batchId }: { batchId: string }, ctx: ToolCon
       'WILL BE REFUSED (404): this batch has no reversible changes' + (ignored.length ? ' (notes and mention answers are never reverted).' : '.'),
     ]);
   }
-  const ids = [...new Set(reversible.map((e) => e.projectId))].slice(0, 100);
-  const projRes = await ctx.bot({ method: 'GET', path: ['projects'], query: { ids: ids.join(',') } });
+  // GET /projects?ids= takes 100 ids a call; a batch written by a run revert can touch up to 200 rows.
+  const ids = [...new Set(reversible.map((e) => e.projectId))];
   const payloads = new Map<string, { project: RowLike; activity?: Activity[]; updates?: UpdateLike[] }>();
-  if (projRes.ok) {
+  for (let i = 0; i < ids.length; i += 100) {
+    const projRes = await ctx.bot({ method: 'GET', path: ['projects'], query: { ids: ids.slice(i, i + 100).join(',') } });
+    if (!projRes.ok) return fromBot(projRes);
     for (const p of ((projRes.body as { projects?: { project: RowLike }[] } | null)?.projects ?? []) as { project: RowLike; activity?: Activity[]; updates?: UpdateLike[] }[]) {
       payloads.set(p.project.id, p);
     }
@@ -502,7 +512,8 @@ const revertRun = defineTool({
       'e.g. "undo everything this AI did today": every write answer reports its run id (by default one per client per UTC ' +
       'day). Only this account\'s own entries are reverted; other accounts\' writes under the same id are left alone. Rows ' +
       'the run created are archived; field changes are put back unless changed since (conflicts are skipped, never ' +
-      'overwritten); Done or archived rows are refused (row_locked). Notes are never reverted. At most 200 entries per run. ' +
+      'overwritten); Done or archived rows are refused (row_locked), except that this account\'s OWN archive made in the run ' +
+      'is undone (the row comes back). Notes are never reverted. At most 200 entries per run. ' +
       'Without confirm: true it shows the site\'s own dry run of exactly this revert.',
   ),
   inputSchema: z.strictObject({

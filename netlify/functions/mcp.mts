@@ -40,7 +40,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { authenticate, parseBearer, type TokenRecord } from './lib/botAuth';
 import { getSowpostStoreStrong } from './lib/store';
-import { makeBridge, scrubSecrets } from './lib/mcpBridge';
+import { makeBridge, scrubLog, scrubSecrets } from './lib/mcpBridge';
 import { secureTool } from './lib/mcpSafety';
 import {
   type ClientIdentity,
@@ -165,7 +165,7 @@ export function makeMcpHandler(allTools: readonly SowTool[], opts: { botHandler?
       if (retryAfter > 0) headers.set('Retry-After', String(retryAfter));
       return new Response(body, { status: res.status, headers });
     } catch (e) {
-      console.log(JSON.stringify({ at: new Date().toISOString(), endpoint: 'mcp', error: scrubSecrets(String(e), token) }));
+      console.log(JSON.stringify({ at: new Date().toISOString(), endpoint: 'mcp', error: scrubLog(String(e), token) }));
       return plain(500, 'internal error', 'internal_error');
     } finally {
       await server.close().catch(() => {});

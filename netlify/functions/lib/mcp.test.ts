@@ -10,7 +10,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { z } from 'zod';
 import { generateTokenValue, newTokenRecord } from './botAuth';
 import { TOOLS, defineTool, fromBot, toolsForLane } from './mcpTools';
-import { scrubSecrets } from './mcpBridge';
+import { scrubLog, scrubSecrets } from './mcpBridge';
 import botHandler from '../bot.mts';
 import mcpHandler, { makeMcpHandler } from '../mcp.mts';
 
@@ -502,10 +502,18 @@ describe('mcp: the token is never echoed', () => {
     expect(r.text).not.toContain(MEMBER_TOKEN);
   });
 
-  it('scrubSecrets removes token shapes and Bearer values but keeps the display prefix', () => {
-    const s = scrubSecrets(`a ${BOT_TOKEN} b Bearer xyz.abc c sow_live_…ab4c`);
+  it('scrubSecrets removes token shapes but keeps the display prefix and never rewrites the word Bearer; scrubLog also drops Bearer values', () => {
+    const line = `a ${BOT_TOKEN} b Bearer xyz.abc c sow_live_…ab4c`;
+    const s = scrubSecrets(line);
     expect(s).not.toContain(BOT_TOKEN);
-    expect(s).not.toContain('xyz.abc');
     expect(s).toContain('sow_live_…ab4c');
+    expect(s).toContain('Bearer xyz.abc'); // answers carry board text: left as written
+    const l = scrubLog(line);
+    expect(l).not.toContain(BOT_TOKEN);
+    expect(l).not.toContain('xyz.abc');
+    // Safe over serialized JSON: the result still parses, whatever surrounds a token.
+    const json = JSON.stringify({ note: `x "${BOT_TOKEN}" \\ Bearer "y"` });
+    expect(() => JSON.parse(scrubSecrets(json, BOT_TOKEN))).not.toThrow();
+    expect(scrubSecrets(json, BOT_TOKEN)).not.toContain(BOT_TOKEN);
   });
 });

@@ -15,6 +15,7 @@ import {
   MAX_ANSWER_CHARS,
   PAGE_LIMITS,
   RATE_LIMIT_BLOB,
+  rateLimitKey,
   WRITE_LIMIT_PER_DAY,
   WRITE_LIMIT_PER_MINUTE,
   autoRunId,
@@ -175,12 +176,12 @@ async function call(name: string, args: unknown, opts: { token?: string; path?: 
 /** The store without the tokens blob (every authenticated call touches lastUsedAt). Equal = nothing written. */
 const snapshot = () => JSON.stringify([...store.data.entries()].filter(([k]) => k !== 'tokens'));
 /** …and without the limiter's own counters (a refused real write still counts). */
-const dataSnapshot = () => JSON.stringify([...store.data.entries()].filter(([k]) => k !== 'tokens' && k !== RATE_LIMIT_BLOB));
+const dataSnapshot = () => JSON.stringify([...store.data.entries()].filter(([k]) => k !== 'tokens' && !k.startsWith(RATE_LIMIT_BLOB)));
 
 const boardOf = () => store.data.get('board') as { projects: any[]; updates: any[]; activity: any[] }; // eslint-disable-line @typescript-eslint/no-explicit-any
 const project = (id: string) => boardOf().projects.find((p) => p.id === id);
 const writesCounted = (username: string) =>
-  ((store.data.get(RATE_LIMIT_BLOB) as Record<string, { writes: string[] }> | undefined)?.[username]?.writes ?? []).length;
+  ((store.data.get(rateLimitKey(username)) as Record<string, { writes: string[] }> | undefined)?.[username]?.writes ?? []).length;
 
 beforeAll(() => {
   for (const level of ['log', 'info', 'warn', 'error', 'debug'] as const) {
@@ -334,6 +335,19 @@ describe('mcp safety: confirm and preview', () => {
     expect(done.isError, done.text).toBe(false);
     expect(done.data.reverted).toEqual(['p1']);
     expect(project('p1').rating).toBeNull();
+  });
+
+  it('revert_batch preview covers a batch of more than 100 rows (review finding 6)', async () => {
+    const b = boardOf();
+    for (let i = 0; i < 105; i++) {
+      const id = `wide-${String(i).padStart(3, '0')}`;
+      b.projects.push({ id, name: `Wide ${i}`, coordinator: '', statusId: 's-design', stars: 2, updatedAt: NOW });
+      b.activity.push({ id: `aw${i}`, projectId: id, actor: 'SOW Bot - Aboud', action: 'update', batchId: 'b-wide', source: 'api', at: NOW, changes: { stars: { old: '1', new: '2' } } });
+    }
+    const out = await call('sow_revert_batch', { batchId: 'b-wide' });
+    expect(out.isError, out.text).toBe(false);
+    expect(out.data.wouldDo.entries).toHaveLength(105);
+    expect(out.all).not.toContain('no longer exists');
   });
 
   it('revert_batch preview of an unknown batch says the real call would be refused', async () => {
@@ -583,11 +597,29 @@ describe('mcp safety: the write rate limiter', () => {
     expect((await reserveWrite('sow_bot', T0, keeps as never)).ok).toBe(true);
   });
 
+  it('parallel writes are not refused as "busy": a burst from one client, and two clients at once (review finding 4)', async () => {
+    const results = await Promise.all([
+      ...Array.from({ length: 20 }, () => reserveWrite('sow_bot', T0)),
+      ...Array.from({ length: 20 }, () => reserveWrite('claude_code', T0)),
+    ]);
+    expect(results.filter((r) => !r.ok)).toEqual([]);
+    expect(writesCounted('sow_bot')).toBe(20);
+    expect(writesCounted('claude_code')).toBe(20);
+    // …and a burst over the limit lets exactly the limit through, never more.
+    const burst = await Promise.all(Array.from({ length: 20 }, () => reserveWrite('sow_bot', T0)));
+    expect(burst.filter((r) => r.ok)).toHaveLength(WRITE_LIMIT_PER_MINUTE - 20);
+    expect(burst.filter((r) => !r.ok).every((r) => !r.ok && r.reason === 'minute')).toBe(true);
+    expect(writesCounted('sow_bot')).toBe(WRITE_LIMIT_PER_MINUTE);
+  });
+
   it('the limiter state holds usernames and times only — no token, no token hash', async () => {
     await write(1);
     await write(2, MEMBER_TOKEN);
-    const state = JSON.stringify(store.data.get(RATE_LIMIT_BLOB));
-    expect(Object.keys(JSON.parse(state)).sort()).toEqual(['claude_code', 'sow_bot']);
+    // One blob per account, so one client's burst never contends with another's.
+    const blobs = [...store.data.entries()].filter(([k]) => k.startsWith(RATE_LIMIT_BLOB));
+    expect(blobs.map(([k]) => k).sort()).toEqual([rateLimitKey('claude_code'), rateLimitKey('sow_bot')]);
+    const state = JSON.stringify(blobs);
+    expect(Object.keys(store.data.get(rateLimitKey('sow_bot')) as object)).toEqual(['sow_bot']);
     for (const t of ALL_TOKENS) {
       expect(state).not.toContain(t);
       expect(state).not.toContain(hashToken(t));
@@ -635,6 +667,18 @@ describe('mcp safety: run ids', () => {
     expect((await call('sow_post_note', { projectId: 'p2', text: 'x', idempotencyKey: BOT_TOKEN })).isError).toBe(true);
     expect((await call('sow_revert_run', { targetRunId: BOT_TOKEN })).isError).toBe(true);
     expect(reached).toEqual([]);
+  });
+
+  it('a run id with ":" (allowed by the API) can be stamped AND reverted (review finding 2)', async () => {
+    const w = await call('sow_update_project', { id: 'p2', stars: 4, runId: 'daily:r1' });
+    expect(w.isError).toBe(false);
+    expect(w.meta.runId).toBe('daily:r1');
+    const preview = await call('sow_revert_run', { targetRunId: 'daily:r1' });
+    expect(preview.isError, preview.text).toBe(false);
+    expect(preview.data.wouldDo.reverted).toEqual(['p2']);
+    const done = await call('sow_revert_run', { targetRunId: 'daily:r1', confirm: true });
+    expect(done.isError, done.text).toBe(false);
+    expect(project('p2').stars ?? null).not.toBe(4);
   });
 
   it('the run-id rule agrees with the API (80 characters accepted, 81 refused)', async () => {
@@ -752,6 +796,26 @@ describe('mcp safety: result size caps', () => {
     expect(out.data).toMatchObject({ truncated: true });
     expect(out.data.totalChars).toBeGreaterThan(MAX_ANSWER_CHARS);
     expect(out.data.note).toMatch(/^TRUNCATED/);
+  });
+
+  it('the hard cap is on what is SENT: text full of quotes and backslashes still fits once escaped (review finding 5)', async () => {
+    boardOf().updates.push({ id: 'u-esc', projectId: 'p2', text: '"\\'.repeat(60_000), by: 'Omar Rajab', at: NOW, kind: 'note', updatedAt: NOW });
+    const out = await call('sow_get_project', { id: 'p2' });
+    expect(out.data).toMatchObject({ truncated: true });
+    expect(out.all.length).toBeLessThanOrEqual(MAX_ANSWER_CHARS);
+    expect(out.data.partial.length).toBe(out.data.shownChars);
+  });
+
+  it('board text is never rewritten: "Bearer" in a note stays as written and the answer stays valid JSON (review finding 1)', async () => {
+    const texts = ['send header "Authorization: Bearer abc"', 'The Bearer of this permit must sign', 'a \\ Bearer \\"x\\" b'];
+    texts.forEach((text, i) => boardOf().updates.push({ id: `u-b${i}`, projectId: 'p2', text, by: 'Omar Rajab', at: NOW, kind: 'note', updatedAt: NOW }));
+    boardOf().projects.push({ id: 'p-bearer', name: 'Bearer "x" Residence', coordinator: '', statusId: 's-design', updatedAt: NOW });
+    const out = await call('sow_get_project', { id: 'p2' });
+    expect(out.isError).toBe(false);
+    const got = (out.data.updates as { id: string; text: string }[]).filter((u) => u.id.startsWith('u-b')).map((u) => u.text);
+    expect(got.sort()).toEqual([...texts].sort());
+    const board = await call('sow_list_board', {});
+    expect(board.data.projects.find((p: { id: string }) => p.id === 'p-bearer').name).toBe('Bearer "x" Residence');
   });
 });
 

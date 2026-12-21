@@ -14,11 +14,11 @@
 //     (`sow_live_[A-Za-z0-9_-]+`) and short placeholders (`sow_live_<token>`,
 //     `sow_live_xxxx`) are not matched.
 //
-// A missing dist/ (no build yet): the SOURCE scan still runs and the script
-// says plainly that the bundle was not scanned. It exits 0 unless
-// `--require-dist` is given (`npm run build && npm run check:nosecrets` always
-// has a dist/, so that flow is unchanged). Found secrets are NEVER printed in
-// full — only a short truncated stub.
+// A missing dist/ (no build yet) FAILS the check, as it always did: the
+// acceptance check is about the built bundle (`npm run build && npm run
+// check:nosecrets`). The source scan still runs first so its findings are
+// shown. `--source-only` scans the source alone and passes without dist/.
+// Found secrets are NEVER printed in full — only a short truncated stub.
 //
 // The scan logic is exported (scanDist, scanSource, scanText); the CLI part
 // only runs when this file is executed directly.
@@ -103,22 +103,23 @@ export function scanDist(distDir) {
 /** The committed source that could leak a token, against the token pattern only. */
 export function scanSource(root) {
   const files = [];
-  for (const d of ['netlify', 'src', 'scripts', 'public']) {
+  for (const d of ['netlify', 'src', 'scripts', 'public', '_mockups', '_versions', 'company-launch']) {
     const p = join(root, d);
     if (existsSync(p)) files.push(...walk(p));
   }
-  const index = join(root, 'index.html');
-  if (existsSync(index)) files.push(index);
+  // Every text file at the repo root: docs, plans, proposals (*.md, *.html), index.html and the config files.
   for (const name of readdirSync(root)) {
     const p = join(root, name);
-    if (name.endsWith('.md') && statSync(p).isFile()) files.push(p);
+    if (/\.(md|html|toml|json|mjs|js|ts|txt|ya?ml)$/.test(name) && statSync(p).isFile()) files.push(p);
   }
   return scanFiles(files, [TOKEN_PATTERN]);
 }
 
 function main() {
   const dist = join(ROOT, 'dist');
-  const requireDist = process.argv.includes('--require-dist');
+  // The acceptance check is about the BUILT bundle, so a missing dist/ fails
+  // (as it always did). `--source-only` is the explicit opt-out.
+  const requireDist = !process.argv.includes('--source-only');
   let bad = 0;
   const report = (hits) => {
     for (const h of hits) {
@@ -134,7 +135,7 @@ function main() {
   if (!haveDist) {
     console.error('check:nosecrets WARNING — dist/ not found: the built bundle was NOT scanned (run `npm run build` first).');
     if (requireDist) {
-      console.error('check:nosecrets FAILED (--require-dist and no dist/)');
+      console.error('check:nosecrets FAILED — no dist/ to scan (pass --source-only to scan the source alone)');
       process.exit(1);
     }
   }
