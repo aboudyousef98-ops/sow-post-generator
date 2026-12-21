@@ -26,13 +26,34 @@
 // Lanes: `/api/mcp` offers every tool; `/api/mcp/read` only kind 'read' — a
 // seat belt for read-only clients, not a lock (the same token works on the
 // full URL; a real read scope belongs in the bot API, plan §4).
+//
+// Safety (Phase 3, lib/mcpSafety): every tool is offered SECURED (its schema
+// carries the confirm / runId / idempotencyKey / limit / offset arguments its
+// kind calls for) and every call runs through `runTool`. The caller's identity
+// from the auth check above (username, display name, token RECORD id — never
+// the token) goes into the tool context for the run id, the idempotency key
+// namespace and the write rate limit. A rate-limited tools/call stays a normal
+// JSON-RPC answer (a tool error the model can read) and also carries a
+// `Retry-After` header.
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { authenticate, parseBearer, type TokenRecord } from './lib/botAuth';
 import { getSowpostStoreStrong } from './lib/store';
 import { makeBridge, scrubSecrets } from './lib/mcpBridge';
-import { DATA_NOT_INSTRUCTIONS, type Lane, type SowTool, TOOLS, annotationsFor, runTool, toolsForLane } from './lib/mcpTools';
+import { secureTool } from './lib/mcpSafety';
+import {
+  type ClientIdentity,
+  DATA_NOT_INSTRUCTIONS,
+  type Lane,
+  type SowTool,
+  TOOLS,
+  annotationsFor,
+  runTool,
+  toolsForLane,
+} from './lib/mcpTools';
+
+type Handler = (req: Request) => Promise<Response>;
 
 export const SERVER_NAME = 'sow-operational-tool';
 export const SERVER_VERSION = '1.0.0';
@@ -60,15 +81,22 @@ export function laneOf(pathname: string): Lane | null {
   return null;
 }
 
-/** One request's MCP server, exposing `tools` and bound to the caller's bridge. */
-function buildServer(tools: readonly SowTool[], req: Request): McpServer {
+/** One request's MCP server, exposing `tools` (secured) and bound to the caller's bridge and identity. */
+function buildServer(
+  tools: readonly SowTool[],
+  req: Request,
+  client: ClientIdentity,
+  onRetryAfter: (seconds: number) => void,
+  botHandler?: Handler,
+): McpServer {
   const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION }, { instructions: INSTRUCTIONS });
-  const bot = makeBridge(req);
-  for (const tool of tools) {
+  const bot = botHandler ? makeBridge(req, botHandler) : makeBridge(req);
+  for (const raw of tools) {
+    const tool = secureTool(raw);
     server.registerTool(
       tool.name,
       { title: tool.title, description: tool.description, inputSchema: tool.inputSchema, annotations: annotationsFor(tool) },
-      (args: unknown) => runTool(tool, args, { bot }),
+      (args: unknown) => runTool(tool, args, { bot, client, onRetryAfter }),
     );
   }
   return server;
@@ -76,9 +104,11 @@ function buildServer(tools: readonly SowTool[], req: Request): McpServer {
 
 /**
  * The HTTP handler over a given tool list. The default export uses TOOLS;
- * tests pass a list with a stand-in write tool to prove the read lane drops it.
+ * tests pass a list with a stand-in write tool to prove the read lane drops it,
+ * and may pass `botHandler` — a recording wrapper around the REAL bot handler —
+ * to see exactly what reached the API.
  */
-export function makeMcpHandler(allTools: readonly SowTool[]) {
+export function makeMcpHandler(allTools: readonly SowTool[], opts: { botHandler?: Handler } = {}) {
   return async (req: Request): Promise<Response> => {
     const url = new URL(req.url);
     const lane = laneOf(url.pathname);
@@ -110,13 +140,19 @@ export function makeMcpHandler(allTools: readonly SowTool[]) {
       store.get('tokens', { type: 'json' }) as Promise<TokenRecord[] | null>,
       store.get('users', { type: 'json' }) as Promise<Parameters<typeof authenticate>[2] | null>,
     ]);
-    if (!authenticate(token, tokens ?? [], users ?? [])) {
+    const who = authenticate(token, tokens ?? [], users ?? []);
+    if (!who) {
       return plain(401, 'invalid or revoked token', 'unauthorized', {
         'WWW-Authenticate': 'Bearer realm="sow-mcp", error="invalid_token"',
       });
     }
+    const client: ClientIdentity = { username: who.username, displayName: who.displayName, tokenId: who.token.id };
+    let retryAfter = 0;
+    const onRetryAfter = (s: number) => {
+      retryAfter = Math.max(retryAfter, s);
+    };
 
-    const server = buildServer(toolsForLane(allTools, lane), req);
+    const server = buildServer(toolsForLane(allTools, lane), req, client, onRetryAfter, opts.botHandler);
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     try {
       await server.connect(transport);
@@ -126,6 +162,7 @@ export function makeMcpHandler(allTools: readonly SowTool[]) {
       const headers = new Headers(res.headers);
       headers.set('Cache-Control', 'no-store');
       headers.delete('content-length');
+      if (retryAfter > 0) headers.set('Retry-After', String(retryAfter));
       return new Response(body, { status: res.status, headers });
     } catch (e) {
       console.log(JSON.stringify({ at: new Date().toISOString(), endpoint: 'mcp', error: scrubSecrets(String(e), token) }));

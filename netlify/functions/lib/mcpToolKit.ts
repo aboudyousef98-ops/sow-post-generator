@@ -11,9 +11,47 @@ import { scrubSecrets } from './mcpBridge';
 export type ToolKind = 'read' | 'write' | 'destructive';
 export type Lane = 'full' | 'read';
 
+/**
+ * Who is calling, as the MCP front door authenticated them (lib/botAuth).
+ * `tokenId` is the token RECORD id — itself a SHA-256 of the token, never the
+ * token — and is only ever hashed again (mcpSafety.clientTag), never output.
+ */
+export interface ClientIdentity {
+  username: string;
+  displayName: string;
+  tokenId: string;
+}
+
 /** What a tool may touch while it runs — the bridge, bound to the caller. */
 export interface ToolContext {
   bot: BotBridge;
+  client: ClientIdentity;
+  /** Called when the safety layer refused a call for a rate limit (mcp.mts sets Retry-After). */
+  onRetryAfter?: (seconds: number) => void;
+}
+
+/**
+ * Per-tool safety flags, read ONLY by the safety layer (lib/mcpSafety) at the
+ * `runTool` choke point. The kind already decides most of it: every non-read
+ * call gets a run id and counts toward the write limit; every 'destructive'
+ * call needs `confirm: true`.
+ */
+export interface ToolSafety<A = never> {
+  /** For a 'write' tool: does THIS call need `confirm: true` (e.g. create with force)? Destructive always does. */
+  needsConfirm?: (args: A) => boolean;
+  /** What would happen, read-only (GET or dryRun calls only — enforced). Required for anything that can need confirm. */
+  preview?: (args: A, ctx: ToolContext) => Promise<ToolResult>;
+  /** Stamp an automatic Idempotency-Key on the call (create / note post). */
+  autoIdempotency?: boolean;
+  /** A run id this call must NOT be stamped with (sow_revert_run: the run being reverted). */
+  avoidRunId?: (args: A) => string | undefined;
+}
+
+/** A list-style read tool: `key` is the array in the answer the safety layer pages over. */
+export interface PageSpec {
+  key: string;
+  defaultLimit: number;
+  maxLimit: number;
 }
 
 /** The MCP CallToolResult shape this server answers with. */
@@ -41,6 +79,8 @@ export interface SowTool<S extends AnyObjectSchema = AnyObjectSchema> {
   inputSchema: S;
   /** Overrides on top of the kind's defaults (annotationsFor). */
   annotations?: Partial<ToolAnnotations>;
+  safety?: ToolSafety<z.output<S>>;
+  page?: PageSpec;
   run(args: z.output<S>, ctx: ToolContext): Promise<ToolResult>;
 }
 

@@ -14,8 +14,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { z } from 'zod';
 import { generateTokenValue, newTokenRecord } from './botAuth';
 import { TOOLS, type SowTool } from './mcpTools';
+import { safetyArgsOf } from './mcpSafety';
 import botHandler from '../bot.mts';
-import mcpHandler from '../mcp.mts';
+import mcpHandler, { makeMcpHandler } from '../mcp.mts';
 
 class FakeStore {
   data = new Map<string, unknown>();
@@ -47,6 +48,7 @@ const MEMBER_TOKEN = generateTokenValue(); // member-role AI client account (cla
 const ALL_TOKENS = [BOT_TOKEN, MEMBER_TOKEN];
 
 const WRITE_TOOLS = TOOLS.filter((t) => t.kind === 'write');
+const DESTRUCTIVE_TOOLS = TOOLS.filter((t) => t.kind === 'destructive');
 
 function seed() {
   store.data.clear();
@@ -121,6 +123,7 @@ async function rpc(method: string, params: unknown, opts: { token?: string; path
 interface ToolOut {
   isError: boolean;
   text: string;
+  meta?: any; // eslint-disable-line @typescript-eslint/no-explicit-any
   /** The parsed JSON answer (success) — or null on an error. */
   data: any; // eslint-disable-line @typescript-eslint/no-explicit-any
 }
@@ -131,7 +134,9 @@ async function call(name: string, args: unknown, opts: { token?: string; path?: 
   const result = r.json.result as { content: { text: string }[]; isError?: boolean };
   expect(result, r.text).toBeDefined();
   const text = result.content[0].text;
-  return { isError: !!result.isError, text, data: result.isError ? null : JSON.parse(text) };
+  // Block 2 (Phase 3) is the safety layer's own report: run id, counted, preview…
+  const meta = result.content[1] ? JSON.parse(result.content[1].text).mcp : undefined;
+  return { isError: !!result.isError, text, data: result.isError ? null : JSON.parse(text), meta };
 }
 
 interface ApiOut {
@@ -140,8 +145,8 @@ interface ApiOut {
 }
 
 /** Straight to the bot API — the source of truth the tool answers are compared to. */
-async function api(method: string, path: string, body?: unknown, token = BOT_TOKEN): Promise<ApiOut> {
-  const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
+async function api(method: string, path: string, body?: unknown, token = BOT_TOKEN, extraHeaders: Record<string, string> = {}): Promise<ApiOut> {
+  const headers: Record<string, string> = { Authorization: `Bearer ${token}`, ...extraHeaders };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   const res = await botHandler(new Request(`${SITE}/api/bot/v1${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) }));
   const text = await res.text();
@@ -151,8 +156,13 @@ async function api(method: string, path: string, body?: unknown, token = BOT_TOK
 
 /** The whole store, serialized — equal before and after means nothing was written.
  *  The `tokens` blob is left out: every authenticated request touches the token's
- *  lastUsedAt (fire-and-forget, bot.mts), which is not a write the tool made. */
-const snapshot = () => JSON.stringify([...store.data.entries()].filter(([k]) => k !== 'tokens'));
+ *  lastUsedAt (fire-and-forget, bot.mts), which is not a write the tool made. So is
+ *  `mcp-ratelimit` (Phase 3): a real write the API then refuses still counts toward
+ *  the write limit — that bookkeeping is the limiter's, not board data. */
+const BOOKKEEPING = new Set(['tokens', 'mcp-ratelimit']);
+const snapshot = () => JSON.stringify([...store.data.entries()].filter(([k]) => !BOOKKEEPING.has(k)));
+/** Board data only: also without the API's idempotency memory (Phase 3 sends automatic keys). */
+const dataOnly = () => [...store.data.entries()].filter(([k]) => !BOOKKEEPING.has(k) && k !== 'idempotency');
 
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
 const ISO_TIME = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/g;
@@ -208,20 +218,37 @@ const PHASE2_ADVERTISED = {
   sow_answer_mention: ['updateId', 'dryRun'],
 } as Record<string, string[]>;
 
+/** Phase 3 additions to the write tools: `force` on create (an API field), and the safety layer's own arguments. */
+const PHASE3_SAFETY = {
+  sow_create_project: ['force', 'runId', 'confirm', 'idempotencyKey'],
+  sow_update_project: ['runId'],
+  sow_post_note: ['runId', 'idempotencyKey'],
+  sow_edit_note: ['runId'],
+  sow_answer_mention: ['runId'],
+} as Record<string, string[]>;
+
+const PHASE3_DESTRUCTIVE = {
+  sow_archive_project: ['id', 'runId', 'confirm'],
+  sow_revert_batch: ['batchId', 'runId', 'confirm'],
+  sow_revert_run: ['targetRunId', 'runId', 'confirm'],
+} as Record<string, string[]>;
+
 describe('mcp write tools: tools/list', () => {
-  it('lists exactly the five write tools after the reads, with exactly the fields the API on this branch understands', async () => {
+  it('lists exactly the five write tools then the three destructive tools after the reads, with exactly the fields the API on this branch understands plus the safety arguments', async () => {
     const r = await rpc('tools/list', {});
     const tools = r.json.result.tools as { name: string; description: string; annotations: Record<string, boolean>; inputSchema: any }[]; // eslint-disable-line @typescript-eslint/no-explicit-any
     const writes = tools.filter((t) => !TOOLS.find((x) => x.name === t.name && x.kind === 'read'));
-    expect(writes.map((t) => t.name)).toEqual(Object.keys(PHASE2_ADVERTISED));
+    expect(writes.map((t) => t.name)).toEqual([...Object.keys(PHASE2_ADVERTISED), ...Object.keys(PHASE3_DESTRUCTIVE)]);
     for (const t of writes) {
-      expect(Object.keys(t.inputSchema.properties).sort(), t.name).toEqual([...PHASE2_ADVERTISED[t.name]].sort());
-      expect(t.annotations, t.name).toMatchObject({ readOnlyHint: false, destructiveHint: false });
+      const destructive = t.name in PHASE3_DESTRUCTIVE;
+      const fields = destructive ? PHASE3_DESTRUCTIVE[t.name] : [...PHASE2_ADVERTISED[t.name], ...(PHASE3_SAFETY[t.name] ?? [])];
+      expect(Object.keys(t.inputSchema.properties).sort(), t.name).toEqual([...fields].sort());
+      expect(t.annotations, t.name).toMatchObject({ readOnlyHint: false, destructiveHint: destructive });
       expect(t.description, t.name).toMatch(/data written by people and bots/);
     }
-    // No field of the unmerged reviewer/address branch, and no `force` yet, anywhere in any schema.
+    // No field of the unmerged reviewer/address branch anywhere in any schema.
     const everyKey = JSON.stringify(writes.map((t) => t.inputSchema));
-    for (const banned of ['reviewer', 'address"', 'overwriteAddress', 'force']) expect(everyKey, banned).not.toContain(`"${banned.replace('"', '')}":`);
+    for (const banned of ['reviewer', 'address"', 'overwriteAddress']) expect(everyKey, banned).not.toContain(`"${banned.replace('"', '')}":`);
   });
 
   it('additionalProperties is false at EVERY object level, and no zod field is silently missing from the JSON schema', async () => {
@@ -261,17 +288,22 @@ describe('mcp write tools: tools/list', () => {
  * be the same (ids and timestamps masked).
  */
 async function parity(tool: string, args: unknown, apiCall: { method: string; path: string; body?: unknown }, token = BOT_TOKEN) {
-  seed();
-  const viaApi = await api(apiCall.method, apiCall.path, apiCall.body, token);
-  const apiStore = norm([...store.data.entries()].filter(([k]) => k !== 'tokens'));
+  // Tool first (Phase 3): its answer reports the run id it stamped, which the
+  // direct API call then sends too, so the two activity logs compare equal.
   seed();
   const viaTool = await call(tool, args, { token });
-  const toolStore = norm([...store.data.entries()].filter(([k]) => k !== 'tokens'));
+  const toolStore = norm(dataOnly());
+  expect(viaTool.meta?.runId, 'a write answer reports its run id').toMatch(/^mcp-\d{4}-\d{2}-\d{2}-/);
+  seed();
+  const viaApi = await api(apiCall.method, apiCall.path, apiCall.body, token, { 'X-Bot-Run-Id': viaTool.meta.runId });
+  const apiStore = norm(dataOnly());
   expect(viaApi.status).toBeLessThan(300);
   expect(viaTool.isError, viaTool.text).toBe(false);
   expect(norm(viaTool.data)).toBe(norm(viaApi.body));
   expect(toolStore).toBe(apiStore);
-  return viaTool.data;
+  // Leave the store as the TOOL left it, for the caller's own checks.
+  seed();
+  return (await call(tool, args, { token })).data;
 }
 
 describe('mcp write tools: each one writes, and answers what the API answers', () => {
@@ -408,11 +440,16 @@ describe('mcp write tools: refusals', () => {
     expect(snapshot()).toBe(before);
   });
 
-  it('`force` is not offered on sow_create_project in this phase: a duplicate cannot be forced', async () => {
+  it('`force` (Phase 3) does nothing without confirm: true — a preview, no row; with confirm the duplicate is created', async () => {
+    const before = snapshot();
     const out = await call('sow_create_project', { name: 'Smith Residence', force: true });
-    expect(out.isError).toBe(true);
-    expect(out.text).toContain('force');
+    expect(out.isError).toBe(false);
+    expect(out.data).toMatchObject({ preview: true, nothingWasDone: true });
     expect(boardOf().projects).toHaveLength(4);
+    expect(snapshot()).toBe(before);
+    const done = await call('sow_create_project', { name: 'Smith Residence', force: true, confirm: true });
+    expect(done.isError, done.text).toBe(false);
+    expect(boardOf().projects).toHaveLength(5);
   });
 
   it('row_locked: a Done row and an archived row refuse field changes (and an archived row refuses notes)', async () => {
@@ -592,8 +629,12 @@ const SPECS: Record<string, ToolSpec> = {
   sow_create_project: {
     route: (a) => ({ method: 'POST', path: '/projects', body: a }),
     base: { name: 'Brand New Roof Job' },
-    routing: ['dryRun'],
+    // confirm / runId / idempotencyKey are the safety layer's: never in the body (proved explicitly below).
+    routing: ['dryRun', 'confirm', 'runId', 'idempotencyKey'],
     fields: {
+      // Phase 3. On a name the duplicate check flags, a dry run WITH force answers 200 and the would-be row; without it,
+      // 409. The API reads only `force === true`, so there is no value it refuses with a 400 (no `invalid`).
+      force: { field: 'force', sample: true, base: { name: 'Smith Residence' }, shows: (a) => a.project.name === 'Smith Residence' },
       name: { field: 'name', sample: 'Another Fresh Job', baseline: 'Brand New Roof Job', invalid: '', names: 'name', shows: (a) => a.project.name === 'Another Fresh Job' },
       status: { field: 'status', sample: 'Pre-Design', invalid: 'Nonexistent', names: 'status', shows: (a) => a.project.status === 'Pre-Design' },
       preDesignStatus: { field: 'preDesignStatus', sample: 'SVT Done', invalid: 'Nonexistent', names: 'pre-design', shows: (a) => a.project.preDesignStatus === 'SVT Done' },
@@ -624,7 +665,7 @@ const SPECS: Record<string, ToolSpec> = {
   sow_update_project: {
     route: ({ id, ...body }) => ({ method: 'PATCH', path: `/projects/${String(id)}`, body }),
     base: { id: 'p1', designedDate: '2026-01-15' },
-    routing: ['id', 'dryRun'],
+    routing: ['id', 'dryRun', 'runId'],
     fields: {
       status: { field: 'status', sample: 'Pre-Design', invalid: 'Nonexistent', names: 'status', shows: (a) => a.project.status === 'Pre-Design' },
       preDesignStatus: { field: 'preDesignStatus', sample: 'SVT Done', invalid: 'Nonexistent', names: 'pre-design', shows: (a) => a.project.preDesignStatus === 'SVT Done' },
@@ -664,7 +705,7 @@ const SPECS: Record<string, ToolSpec> = {
     route: ({ projectId, ...body }) => ({ method: 'POST', path: `/projects/${String(projectId)}/updates`, body }),
     // p2 has no note of the bot's: the dry run is a would-be CREATE. upsert is sent explicitly, as the tool does.
     base: { projectId: 'p2', text: 'a note', upsert: true },
-    routing: ['projectId', 'dryRun'],
+    routing: ['projectId', 'dryRun', 'runId', 'idempotencyKey'],
     fields: {
       text: { field: 'text', sample: 'different note text', baseline: 'a note', invalid: '', names: 'text', shows: (a) => a.update.text === 'different note text' },
       headline: { field: 'headline', sample: 'Utility pending', invalid: 'a\nb', names: 'headline', shows: (a) => a.update.headline === 'Utility pending' },
@@ -695,7 +736,7 @@ const SPECS: Record<string, ToolSpec> = {
   sow_edit_note: {
     route: ({ projectId, updateId, ...body }) => ({ method: 'PATCH', path: `/projects/${String(projectId)}/updates/${String(updateId)}`, body }),
     base: { projectId: 'p1', updateId: 'u-bot', headline: 'baseline headline' },
-    routing: ['projectId', 'updateId', 'dryRun'],
+    routing: ['projectId', 'updateId', 'dryRun', 'runId'],
     fields: {
       text: { field: 'text', sample: 'edited note text', invalid: '', names: 'text', shows: (a) => a.update.text === 'edited note text' },
       headline: { field: 'headline', sample: 'A new headline', baseline: 'baseline headline', invalid: 'a\nb', names: 'headline', shows: (a) => a.update.headline === 'A new headline' },
@@ -719,10 +760,31 @@ const SPECS: Record<string, ToolSpec> = {
     },
   },
 
+  // Phase 3: the destructive tools have NO body fields — every argument routes (a path segment) or is the safety
+  // layer's. Listed so the walk above covers them, and a body field added later fails until it gets a sample.
+  sow_archive_project: {
+    route: ({ id }) => ({ method: 'DELETE', path: `/projects/${String(id)}`, body: {} }),
+    base: { id: 'p1' },
+    routing: ['id', 'runId', 'confirm'],
+    fields: {},
+  },
+  sow_revert_batch: {
+    route: ({ batchId }) => ({ method: 'POST', path: `/changes/${String(batchId)}/revert`, body: {} }),
+    base: { batchId: 'b1' },
+    routing: ['batchId', 'runId', 'confirm'],
+    fields: {},
+  },
+  sow_revert_run: {
+    route: ({ targetRunId }) => ({ method: 'POST', path: `/changes/runs/${String(targetRunId)}/revert`, body: {} }),
+    base: { targetRunId: 'r1' },
+    routing: ['targetRunId', 'runId', 'confirm'],
+    fields: {},
+  },
+
   sow_answer_mention: {
     route: ({ updateId, ...body }) => ({ method: 'POST', path: `/mentions/${String(updateId)}/answer`, body }),
     base: { updateId: 'u-ask' },
-    routing: ['updateId', 'dryRun'], // the route has no other body field
+    routing: ['updateId', 'dryRun', 'runId'], // the route has no other body field
     fields: {},
   },
 };
@@ -787,7 +849,7 @@ async function apiUnderstood(spec: ToolSpec, f: FieldSpec): Promise<string[]> {
 }
 
 describe('mcp write tools: the contract test — the API understands every field a tool advertises', () => {
-  for (const tool of WRITE_TOOLS) {
+  for (const tool of [...WRITE_TOOLS, ...DESTRUCTIVE_TOOLS]) {
     describe(tool.name, () => {
       const spec = SPECS[tool.name];
 
@@ -845,8 +907,63 @@ describe('mcp write tools: the contract test — the API understands every field
     expect(open).not.toContain('u-ask-arch');
     // dryRun never reaches a write — covered per tool above; here: it is accepted as a boolean only.
     expect((await call('sow_update_project', { id: 'p1', stars: 1, dryRun: 'yes' })).isError).toBe(true);
-    // answer_mention has no body field besides dryRun.
-    expect(Object.keys(WRITE_TOOLS.find((t) => t.name === 'sow_answer_mention')!.inputSchema.shape).sort()).toEqual(['dryRun', 'updateId']);
+    // answer_mention has no body field besides dryRun (runId is the safety layer's, a header).
+    expect(Object.keys(WRITE_TOOLS.find((t) => t.name === 'sow_answer_mention')!.inputSchema.shape).sort()).toEqual(['dryRun', 'runId', 'updateId']);
+  });
+
+  it('safety arguments (confirm / runId / idempotencyKey) route the call and NEVER reach the API body; force does', async () => {
+    // A recording wrapper around the REAL bot handler: what actually reached the API.
+    const seenReqs: { method: string; path: string; body: any; runId: string | null; idem: string | null }[] = []; // eslint-disable-line @typescript-eslint/no-explicit-any
+    const recording = async (req: Request) => {
+      const text = req.method === 'GET' ? '' : await req.clone().text();
+      seenReqs.push({
+        method: req.method,
+        path: new URL(req.url).pathname,
+        body: text ? JSON.parse(text) : null,
+        runId: req.headers.get('x-bot-run-id'),
+        idem: req.headers.get('idempotency-key'),
+      });
+      return botHandler(req);
+    };
+    const handler = makeMcpHandler(TOOLS, { botHandler: recording });
+    const via = async (name: string, args: Record<string, unknown>) => {
+      const res = await handler(
+        new Request(`${SITE}/api/mcp`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${BOT_TOKEN}` },
+          body: JSON.stringify({ jsonrpc: '2.0', id: nextId++, method: 'tools/call', params: { name, arguments: args } }),
+        }),
+      );
+      const text = await res.text();
+      seen.push(text);
+      return JSON.parse(text).result as { isError?: boolean; content: { text: string }[] };
+    };
+    const cases: [string, Record<string, unknown>][] = [
+      ['sow_create_project', { name: 'Routing Probe Row', force: true, confirm: true, runId: 'probe-run-1', idempotencyKey: 'probe-key-1' }],
+      ['sow_update_project', { id: 'p2', stars: 2, runId: 'probe-run-1' }],
+      ['sow_post_note', { projectId: 'p2', text: 'probe', runId: 'probe-run-1', idempotencyKey: 'probe-key-2' }],
+      ['sow_edit_note', { projectId: 'p2', updateId: 'u-mem', text: 'x', runId: 'probe-run-1' }],
+      ['sow_answer_mention', { updateId: 'u-ask', runId: 'probe-run-1' }],
+    ];
+    for (const [name, args] of cases) {
+      seenReqs.length = 0;
+      await via(name, args);
+      const writes = seenReqs.filter((r) => r.method !== 'GET');
+      expect(writes.length, name).toBe(1);
+      for (const k of safetyArgsOf(TOOLS.find((t) => t.name === name)!)) expect(Object.keys(writes[0].body ?? {}), `${name} sent ${k} in the body`).not.toContain(k);
+      expect(writes[0].runId, name).toBe('probe-run-1');
+      if ('idempotencyKey' in args) expect(writes[0].idem, name).toContain(String(args.idempotencyKey));
+    }
+    // `force` is an API field: it IS in the create body.
+    seenReqs.length = 0;
+    await via('sow_create_project', { name: 'Another Probe Row', force: true, confirm: true });
+    expect(seenReqs.find((r) => r.method === 'POST')!.body.force).toBe(true);
+    // confirm: true on a NON-forced create is harmless: created, and confirm is not in the body.
+    seenReqs.length = 0;
+    const plainConfirm = await via('sow_create_project', { name: 'Plain Confirmed Row', confirm: true });
+    expect(plainConfirm.isError).toBeUndefined();
+    expect(seenReqs.find((r) => r.method === 'POST')!.body).not.toHaveProperty('confirm');
+    expect(boardOf().projects.some((p) => p.name === 'Plain Confirmed Row')).toBe(true);
   });
 
   it('has teeth: a made-up field and `reviewer` FAIL the same check when sent straight to the API', async () => {

@@ -242,7 +242,7 @@ describe('mcp: handshake and tool list', () => {
     expect(r.json.result).toEqual({});
   });
 
-  it('tools/list on /api/mcp lists the 8 read tools then the 5 write tools, strict schemas, right annotations, data-not-instructions note', async () => {
+  it('tools/list on /api/mcp lists the 8 read tools, the 5 write tools, then the 3 destructive tools, strict schemas, right annotations, data-not-instructions note', async () => {
     const r = await rpc('tools/list', {});
     const tools = r.json.result.tools as {
       name: string;
@@ -264,11 +264,14 @@ describe('mcp: handshake and tool list', () => {
       'sow_post_note',
       'sow_edit_note',
       'sow_answer_mention',
+      'sow_archive_project',
+      'sow_revert_batch',
+      'sow_revert_run',
     ]);
     for (const t of tools) {
-      const isRead = TOOLS.find((x) => x.name === t.name)!.kind === 'read';
-      expect(t.annotations.readOnlyHint, t.name).toBe(isRead);
-      expect(t.annotations.destructiveHint, t.name).toBe(false);
+      const kind = TOOLS.find((x) => x.name === t.name)!.kind;
+      expect(t.annotations.readOnlyHint, t.name).toBe(kind === 'read');
+      expect(t.annotations.destructiveHint, t.name).toBe(kind === 'destructive');
       expect(t.inputSchema.additionalProperties, t.name).toBe(false);
       expect(t.description, t.name).toMatch(/data written by people and bots/);
     }
@@ -294,7 +297,13 @@ describe('mcp: /api/mcp/read', () => {
       return { content: [{ type: 'text', text: '{"wrote":true}' }] };
     },
   });
-  const fakeDestroy = defineTool({ ...fakeWrite, name: 'sow_test_destroy', kind: 'destructive' } as never);
+  // A destructive tool must have a preview (secureTool refuses one without).
+  const fakeDestroy = defineTool({
+    ...fakeWrite,
+    name: 'sow_test_destroy',
+    kind: 'destructive',
+    safety: { preview: async () => ({ content: [{ type: 'text', text: '{"preview":true}' }] }) },
+  } as never);
   const handler = makeMcpHandler([...TOOLS, fakeWrite, fakeDestroy]);
 
   it('toolsForLane keeps only reads on the read lane', () => {

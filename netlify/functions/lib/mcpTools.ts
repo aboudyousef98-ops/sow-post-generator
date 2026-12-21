@@ -10,12 +10,15 @@
 //     only (toolsForLane);
 //   - the standard MCP annotations clients use to decide when to ask the
 //     human first (annotationsFor);
-//   - Phase 3's safety layer, which will wrap every non-read call at the ONE
-//     choke point `runTool` below (confirm/preview, run id, idempotency key,
-//     rate limit, result size cap). Read tools pass straight through.
+//   - the safety layer (lib/mcpSafety), applied at the ONE choke point
+//     `runTool` below: confirm + preview for destructive calls (and create
+//     with force), a run id on every real write, automatic idempotency keys,
+//     the write rate limit, paging of list answers and the answer-size cap.
 //
 // Adding a tool: write a `defineTool({...})` with kind 'write' or
-// 'destructive' and add it to TOOLS. Nothing else needs touching.
+// 'destructive' (a destructive one also needs `safety.preview`) and add it to
+// TOOLS. Nothing else needs touching: `secureTool` adds the safety arguments
+// to its schema and `runTool` applies the rules by kind.
 //
 // Strict schemas: every input object is `z.strictObject`, so an unknown field
 // is an error that names the field — never silently ignored the way the bot
@@ -23,7 +26,8 @@
 
 import { z } from 'zod';
 import { BridgePathError, scrubSecrets } from './mcpBridge';
-import { WRITE_TOOLS } from './mcpWriteTools';
+import { PAGE_LIMITS, capAnswer, runGuarded, secureTool } from './mcpSafety';
+import { DESTRUCTIVE_TOOLS, WRITE_TOOLS } from './mcpWriteTools';
 import {
   type Lane,
   type SowTool,
@@ -59,15 +63,18 @@ export function toolsForLane(tools: readonly SowTool[], lane: Lane): SowTool[] {
 
 /**
  * THE choke point every tool call passes through, after the MCP layer has
- * validated the arguments against `tool.inputSchema`. Phase 3 wraps non-read
- * kinds here (mcpSafety). An unexpected throw never leaks its message: it is
- * logged scrubbed and answered with a generic tool error.
+ * validated the arguments against the SECURED schema (secureTool). The safety
+ * layer (mcpSafety.runGuarded) applies the rules by kind; every answer —
+ * success, API error, preview, rate-limit refusal, internal error — then
+ * leaves through capAnswer (scrubbed, size-capped). An unexpected throw never
+ * leaks its message: it is logged scrubbed and answered with a generic error.
  */
 export async function runTool(tool: SowTool, args: unknown, ctx: ToolContext): Promise<ToolResult> {
+  const safe = secureTool(tool);
   try {
-    return await tool.run(args as never, ctx);
+    return capAnswer(await runGuarded(safe, args, ctx));
   } catch (e) {
-    if (e instanceof BridgePathError) return errorResult(`${tool.name}: ${e.message}`);
+    if (e instanceof BridgePathError) return capAnswer(errorResult(`${tool.name}: ${e.message}`));
     console.log(JSON.stringify({ at: new Date().toISOString(), endpoint: 'mcp', tool: tool.name, error: scrubSecrets(String(e)) }));
     return errorResult(`${tool.name} failed with an internal error`);
   }
@@ -113,6 +120,7 @@ const listBoard = defineTool({
       'For notes, activity and Salesforce notes of one project use sow_get_project.',
   ),
   inputSchema: z.strictObject(BOARD_FILTERS),
+  page: { key: 'projects', ...PAGE_LIMITS.board },
   run: async (args, { bot }) => fromBot(await bot({ method: 'GET', path: ['board'], query: args })),
 });
 
@@ -135,13 +143,15 @@ const findProject = defineTool({
   kind: 'read',
   description: withDataNote(
     'Find live board rows whose name, address or Salesforce address contains the query (case-insensitive), or ' +
-      'whose id equals it. Returns the matching light rows (same shape as sow_list_board), best matches first.',
+      'whose id equals it. Returns the matching light rows (same shape as sow_list_board), best matches first; `total` ' +
+      'is how many matched.',
   ),
   inputSchema: z.strictObject({
     query: z.string().trim().min(2).max(200).describe('Part of the project name or address, or a project id.'),
-    limit: z.number().int().min(1).max(50).default(10).describe('Most rows to return (default 10, max 50).'),
   }),
-  run: async ({ query, limit }, { bot }) => {
+  // `limit` / `offset` come from the safety layer's paging (default 10, max 50).
+  page: { key: 'projects', ...PAGE_LIMITS.find },
+  run: async ({ query }, { bot }) => {
     const res = await bot({ method: 'GET', path: ['board'] });
     if (!res.ok) return fromBot(res);
     const rows = ((res.body as { projects?: BoardRowLike[] } | null)?.projects ?? []) as BoardRowLike[];
@@ -157,7 +167,7 @@ const findProject = defineTool({
       if (score) scored.push({ row, score });
     }
     scored.sort((a, b) => b.score - a.score);
-    return okResult({ query, total: scored.length, projects: scored.slice(0, limit).map((s) => s.row) });
+    return okResult({ query, total: scored.length, projects: scored.map((s) => s.row) });
   },
 });
 
@@ -188,6 +198,7 @@ const getProjects = defineTool({
       .max(100)
       .describe('Project ids, 1 to 100.'),
   }),
+  page: { key: 'projects', ...PAGE_LIMITS.getProjects },
   run: async ({ ids }, { bot }) => fromBot(await bot({ method: 'GET', path: ['projects'], query: { ids: ids.join(',') } })),
 });
 
@@ -197,6 +208,7 @@ const listRequirements = defineTool({
   kind: 'read',
   description: withDataNote('The AHJ (jurisdiction / utility) requirement boards, read only.'),
   inputSchema: z.strictObject({}),
+  page: { key: 'requirements', ...PAGE_LIMITS.requirements },
   run: async (_args, { bot }) => fromBot(await bot({ method: 'GET', path: ['requirements'] })),
 });
 
@@ -230,6 +242,8 @@ const listChanges = defineTool({
       .optional()
       .describe('Only entries with one of these actions, e.g. ["create", "update"].'),
   }),
+  // In the API's order (oldest first); use `since` to start from recent entries.
+  page: { key: 'changes', ...PAGE_LIMITS.changes },
   run: async ({ action, ...rest }, { bot }) =>
     fromBot(await bot({ method: 'GET', path: ['changes'], query: { ...rest, action: action?.join(',') } })),
 });
@@ -246,10 +260,14 @@ const listMentions = defineTool({
     status: z.enum(['open', 'answered', 'all']).default('open').describe('Which requests (default open).'),
     since: isoTime.optional().describe('Only requests at or after this ISO 8601 time.'),
   }),
+  page: { key: 'mentions', ...PAGE_LIMITS.mentions },
   run: async (args, { bot }) => fromBot(await bot({ method: 'GET', path: ['mentions'], query: args })),
 });
 
-/** Every tool the server knows, in the order tools/list shows them. */
+/**
+ * Every tool the server knows, in the order tools/list shows them — SECURED:
+ * each schema already carries the safety arguments its kind calls for.
+ */
 export const TOOLS: readonly SowTool[] = [
   listBoard,
   findProject,
@@ -261,4 +279,6 @@ export const TOOLS: readonly SowTool[] = [
   listMentions,
   // Phase 2: the five write tools (lib/mcpWriteTools).
   ...WRITE_TOOLS,
-];
+  // Phase 3: the three destructive tools (lib/mcpWriteTools), confirm-gated.
+  ...DESTRUCTIVE_TOOLS,
+].map(secureTool);
