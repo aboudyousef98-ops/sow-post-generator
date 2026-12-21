@@ -242,7 +242,7 @@ describe('mcp: handshake and tool list', () => {
     expect(r.json.result).toEqual({});
   });
 
-  it('tools/list on /api/mcp lists the 8 read tools, strict schemas, read-only annotations, data-not-instructions note', async () => {
+  it('tools/list on /api/mcp lists the 8 read tools then the 5 write tools, strict schemas, right annotations, data-not-instructions note', async () => {
     const r = await rpc('tools/list', {});
     const tools = r.json.result.tools as {
       name: string;
@@ -259,9 +259,15 @@ describe('mcp: handshake and tool list', () => {
       'sow_match_report',
       'sow_list_changes',
       'sow_list_mentions',
+      'sow_create_project',
+      'sow_update_project',
+      'sow_post_note',
+      'sow_edit_note',
+      'sow_answer_mention',
     ]);
     for (const t of tools) {
-      expect(t.annotations.readOnlyHint, t.name).toBe(true);
+      const isRead = TOOLS.find((x) => x.name === t.name)!.kind === 'read';
+      expect(t.annotations.readOnlyHint, t.name).toBe(isRead);
       expect(t.annotations.destructiveHint, t.name).toBe(false);
       expect(t.inputSchema.additionalProperties, t.name).toBe(false);
       expect(t.description, t.name).toMatch(/data written by people and bots/);
@@ -292,7 +298,9 @@ describe('mcp: /api/mcp/read', () => {
   const handler = makeMcpHandler([...TOOLS, fakeWrite, fakeDestroy]);
 
   it('toolsForLane keeps only reads on the read lane', () => {
-    expect(toolsForLane([...TOOLS, fakeWrite, fakeDestroy], 'read').map((t) => t.kind)).toEqual(TOOLS.map(() => 'read'));
+    expect(toolsForLane([...TOOLS, fakeWrite, fakeDestroy], 'read').map((t) => t.name)).toEqual(
+      TOOLS.filter((t) => t.kind === 'read').map((t) => t.name),
+    );
   });
 
   it('the full URL offers the write and destructive tools, with the right annotations', async () => {
