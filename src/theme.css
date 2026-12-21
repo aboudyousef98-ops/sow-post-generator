@@ -2779,6 +2779,23 @@ table.list tr.row:hover {
 .board-name:hover {
   outline: 1px dashed var(--dyn-dash);
 }
+/* Flood zone AE (2026-12-21): 🌊 after the name, display only. The name text
+   keeps its own ellipsis so the wave stays visible on a long name. */
+.board-name-ae {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.board-name-ae .board-name-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.flood-wave {
+  flex: none;
+  line-height: 1;
+}
 .board-name-input {
   font: inherit;
   width: 100%;
@@ -11327,6 +11344,28 @@ button.m-detail-row {
 
 .m-cell-name:has(.m-req-dot) .m-cell-name-text {
   max-inline-size: calc(100% - 54px);
+}
+/* Flood zone AE 🌊 after the name (2026-12-21) — the name gives up room for
+   it the same way it does for the request count. */
+.m-cell-name .flood-wave {
+  margin-inline-start: 4px;
+}
+.m-cell-name:has(.flood-wave) .m-cell-name-text {
+  max-inline-size: calc(100% - 36px);
+}
+.m-cell-name:has(.m-req-dot):has(.flood-wave) .m-cell-name-text {
+  max-inline-size: calc(100% - 78px);
+}
+.m-done-name:has(> .flood-wave) {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.m-done-name-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .m-req-dot {

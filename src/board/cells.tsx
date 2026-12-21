@@ -10,6 +10,8 @@ import type { BoardLabel, BoardProject, LabelColumnKey } from './types';
 import { initialsOf } from './initials';
 import PersonPicker, { personPickerFocus } from './PersonPicker';
 import Popover from './Popover';
+import FloodWave from './FloodWave';
+import { projectIsFloodZoneAE } from '../lib/floodZoneAE';
 
 // `canEdit` (2026-12-08, the SVT collab) — every editor below takes it, and
 // every one DEFAULTS TO TRUE, so nothing about the board changes for the
@@ -59,10 +61,23 @@ export function NameCell({
     if (next && next !== project.name) onRename(next);
   };
 
+  // Flood zone AE: 🌊 after the name, display only — the edit input below is
+  // seeded from project.name alone, so a save can never write the emoji.
+  const ae = projectIsFloodZoneAE(project);
+  const nameClass = ae ? 'board-name board-name-ae' : 'board-name';
+  const nameContent = ae ? (
+    <>
+      <span className="board-name-text">{project.name}</span>
+      <FloodWave project={project} />
+    </>
+  ) : (
+    project.name
+  );
+
   if (!canEdit) {
     return (
-      <span className="board-name" title={project.name}>
-        {project.name}
+      <span className={nameClass} title={project.name}>
+        {nameContent}
       </span>
     );
   }
@@ -85,14 +100,14 @@ export function NameCell({
   return (
     <button
       type="button"
-      className="board-name"
+      className={nameClass}
       onClick={() => {
         setValue(project.name);
         setEditing(true);
       }}
       title={project.name}
     >
-      {project.name}
+      {nameContent}
     </button>
   );
 }
