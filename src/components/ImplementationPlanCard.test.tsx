@@ -45,7 +45,7 @@ const baseRecord = () =>
     },
   });
 
-const expand = () => fireEvent.click(screen.getByRole('button', { name: /Show/ }));
+const expand = () => fireEvent.click(screen.getByRole('button', { name: 'Expand the implementation plan' }));
 
 beforeEach(() => {
   latest = undefined;

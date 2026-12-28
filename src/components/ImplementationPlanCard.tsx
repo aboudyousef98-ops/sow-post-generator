@@ -172,6 +172,7 @@ export default function ImplementationPlanCard({ record, settings, update }: Pro
           className="ahj-banner-toggle"
           aria-expanded={open}
           aria-controls="implplan-body"
+          aria-label={open ? 'Collapse the implementation plan' : 'Expand the implementation plan'}
           onClick={() => setOpen((o) => !o)}
         >
           <span className="chev" aria-hidden="true">
