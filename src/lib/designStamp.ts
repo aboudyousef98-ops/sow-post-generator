@@ -12,6 +12,7 @@
 import type { BoardState } from '../board/types';
 import type { PostRecord } from '../types';
 import { activityForPatch, patchProject } from './board';
+import { humanSiteAddress } from './botAddress';
 import { hasContent } from './record';
 
 /**
@@ -32,7 +33,9 @@ export function designStamp(
   // A record whose only content is the prefilled customer name is not design
   // work: openFromBoard commits exactly that shape (and the 500 ms autosave
   // echoes it), and a mere "Open in Compose" click must not write a date.
-  if (!hasContent({ ...rec, sf: { ...rec.sf, customerName: '' } })) return null;
+  // The same goes for a Site address adopted from the bot (2026-12-20,
+  // lib/botAddress): the prefill now carries it, and it is not design work.
+  if (!hasContent({ ...rec, sf: { ...rec.sf, customerName: '', siteAddress: humanSiteAddress(rec) } })) return null;
   const project = board.projects.find((p) => p.id === rec.projectId);
   if (!project || project.archivedAt || project.deletedAt) return null;
   if (project.designedDate) return null; // manual always wins — fill only when blank

@@ -676,6 +676,14 @@ export interface PostRecord {
    * schemaVersion stays 1.
    */
   projectId?: string;
+  /**
+   * The bot-written card address (BoardProject.address) this record last
+   * adopted as its Site address, and the overwrite stamp it last took
+   * (2026-12-20, lib/botAddress). How "a person typed this" is told apart from
+   * "this came from the bot". Additive; schemaVersion stays 1.
+   */
+  botAddress?: string;
+  botAddressAt?: string;
   schemaVersion: 1;
 }
 

@@ -259,6 +259,18 @@ export interface BoardProject {
   redesignHistory?: RedesignHistoryEntry[];
   /** Server-stamped whenever any field above changes. */
   redesignUpdatedAt?: string;
+  /**
+   * The card's main address as written through the bot API (2026-12-20) —
+   * written ONLY by `POST`/`PATCH /api/bot/v1/projects`; people type the
+   * address in Compose. A Compose draft linked to this row adopts it as its
+   * Site address by the rule in lib/botAddress (fill when empty, never over a
+   * typed address unless the bot sent `overwriteAddress`). OPTIONAL, same
+   * no-migration contract as `sourceUrl`.
+   */
+  address?: string;
+  /** Set by the bot's `overwriteAddress: true` over a typed address; a linked
+   *  draft takes each stamp once (lib/botAddress). */
+  addressOverwriteAt?: string;
   archivedAt?: string;
   /** Admin "Delete permanently" tombstone — hidden everywhere, wins merges. */
   deletedAt?: string;

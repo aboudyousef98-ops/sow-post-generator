@@ -47,6 +47,9 @@ import {
   linkFromRecords,
   parseSfAddress,
   parseSourceUrl,
+  planAddressWrite,
+  type AddressPlan,
+  type AddressResult,
   resolveLabelName,
   reverseFromActivity,
   rowWriteGuard,
@@ -186,6 +189,9 @@ const FIELD_COLUMN: Record<string, string> = {
   phaseId: 'phase',
   preDesignStatusId: 'predesignStatus',
   coordinator: 'coordinator',
+  // Reviewer (2026-12-20) — a MANAGEABLE_COLUMNS key and a PATCH_COLUMN entry
+  // since 2026-11, so a member token answers to the same rule a human does.
+  reviewer: 'reviewer',
   designedDate: 'designedDate',
   rating: 'rating',
   // Added 2026-12-08, the same change that gave the Pre-Design section its
@@ -376,10 +382,11 @@ function changesFor(before: Project, patch: Record<string, unknown>, labels: Lab
     }
     // sourceUrl: absent and '' are the same "no link" (the browser clears it by
     // dropping the key), so clearing a row that has none is not a change.
-    if ((key === 'sourceUrl' || key === 'sfAddress' || key === 'waitingOn') && (before[key] ?? '') === (patch[key] ?? '')) continue;
+    if ((key === 'sourceUrl' || key === 'sfAddress' || key === 'address' || key === 'waitingOn' || key === 'reviewer') && (before[key] ?? '') === (patch[key] ?? '')) continue;
     // Rides along with the status change that set or cleared it — not its own
-    // event, same as the browser's activityForPatch.
-    if (key === 'waitingSince') continue;
+    // event, same as the browser's activityForPatch. `addressOverwriteAt`
+    // rides along with the `address` it stamps (2026-12-20).
+    if (key === 'waitingSince' || key === 'addressOverwriteAt') continue;
     // phaseId: absent and null are the same "not placed" — clearing a row that
     // has no phase is not a change.
     if (key === 'phaseId' && (before[key] ?? null) === (patch[key] ?? null)) continue;
@@ -550,6 +557,7 @@ async function getBoard(store: Store, url: URL, bots: BotNames): Promise<Respons
   const section = url.searchParams.get('section');
   const status = url.searchParams.get('status');
   const coordinator = url.searchParams.get('coordinator');
+  const reviewer = url.searchParams.get('reviewer');
   const redesign = url.searchParams.get('redesign');
   const preDesignStatus = url.searchParams.get('preDesignStatus');
   // `?humanIdleDays=N` — rows no person has touched for N+ whole days, plus
@@ -572,10 +580,11 @@ async function getBoard(store: Store, url: URL, bots: BotNames): Promise<Respons
 
   const rows = (board.projects as unknown as Project[])
     .filter((p) => !p.deletedAt && !p.archivedAt)
-    .map((p) => serializeRow(p, labels, activity, linkFromRecords(records, p.id), now, loads.get((p.coordinator ?? '').trim())))
+    .map((p) => serializeRow(p, labels, activity, linkFromRecords(records, p.id, p), now, loads.get((p.coordinator ?? '').trim())))
     .filter((r) => (section ? r.section === section : true))
     .filter((r) => (status ? (r.status ?? '').toLowerCase() === status.toLowerCase() : true))
     .filter((r) => (coordinator ? r.coordinator.toLowerCase() === coordinator.toLowerCase() : true))
+    .filter((r) => (reviewer ? r.reviewer.toLowerCase() === reviewer.trim().toLowerCase() : true))
     .filter((r) => (redesign ? r.redesign === redesign.toLowerCase() : true))
     .filter((r) => (preDesignStatus ? (r.preDesignStatus ?? '').toLowerCase() === preDesignStatus.trim().toLowerCase() : true))
     .filter((r) =>
@@ -606,7 +615,7 @@ function projectPayload(
   now: string,
 ) {
   return {
-    project: serializeRow(p, labels, index, linkFromRecords(records, p.id), now, loads.get((p.coordinator ?? '').trim())),
+    project: serializeRow(p, labels, index, linkFromRecords(records, p.id, p), now, loads.get((p.coordinator ?? '').trim())),
     // Full object, the per-project routes only — read-only, never part of any
     // PATCH surface (SOW Bot's own request; humans write this exclusively
     // through Compose).
@@ -819,7 +828,7 @@ async function createProject(store: Store, req: Request, who: BotIdentity, roste
     let dups = findSimilar(projects, name, undefined, { sourceUrl });
     if (dups.length) {
       const records = ((await store.get('records', { type: 'json' })) as Parameters<typeof linkFromRecords>[0] | null) ?? [];
-      dups = dups.map((d) => ({ ...d, address: linkFromRecords(records, d.id).address }));
+      dups = dups.map((d) => ({ ...d, address: linkFromRecords(records, d.id, projects.find((p) => p.id === d.id)).address }));
       // `certain` = at least one live row came from the very same source link:
       // not a fuzzy guess, the same message parsed twice. `code` stays
       // `conflict` either way; `matchedOn` on each entry says which kind it is.
@@ -858,6 +867,35 @@ async function createProject(store: Store, req: Request, who: BotIdentity, roste
     svtPartner = resolved;
   } else if (body.svtPartner !== undefined && body.svtPartner !== null) {
     return err(400, 'svtPartner must be a string (a roster display name), or null to leave it unpaired');
+  }
+
+  // reviewer (2026-12-20) — who reviews the installation. The coordinator's
+  // rule exactly: roster-validated against the same live roster the board's
+  // Reviewer picker offers, stored in the roster's spelling; `null`, `''` and
+  // absent all mean unassigned.
+  let reviewer = '';
+  if (typeof body.reviewer === 'string') {
+    const resolved = resolveRosterName(roster, body.reviewer);
+    if (resolved === null) return err(400, unknownRosterName('reviewer', body.reviewer, roster));
+    reviewer = resolved;
+  } else if (body.reviewer !== undefined && body.reviewer !== null) {
+    return err(400, 'reviewer must be a string (a roster display name), or null to leave it unassigned');
+  }
+
+  // address (2026-12-20) — the card's main address, the one a Compose draft
+  // started from this row shows as its Site address (src/lib/botAddress). A
+  // new row has no Compose record yet, so there is nothing to protect and
+  // `overwriteAddress` has nothing to do here; it is validated all the same,
+  // so a body valid on PATCH is valid on create.
+  const addressGiven = body.address !== undefined;
+  let address = '';
+  if (addressGiven) {
+    const parsed = parseSfAddress(body.address, 'address');
+    if (!parsed.ok) return err(400, parsed.error);
+    address = parsed.address;
+  }
+  if (body.overwriteAddress !== undefined && typeof body.overwriteAddress !== 'boolean') {
+    return err(400, 'overwriteAddress must be a boolean');
   }
 
   // flagReasons (Aboud 2026-12-07) — why this project needs pre-design
@@ -945,8 +983,10 @@ async function createProject(store: Store, req: Request, who: BotIdentity, roste
     // before today — the same rule the note `headline`/`events` follow. A row
     // with no key and a row with `''`/`[]` read the same way anyway: both
     // serialize as `svtPartner: ''` and `flagReasons: []`.
+    ...(reviewer ? { reviewer } : {}),
     ...(svtPartner ? { svtPartner } : {}),
     ...(flagReasons.length ? { flagReasons } : {}),
+    ...(address ? { address } : {}),
     ...(sourceUrl ? { sourceUrl } : {}),
     ...(sfAddress ? { sfAddress } : {}),
     ...(typeof body.requestedBy === 'string' ? { requestedBy: body.requestedBy } : {}),
@@ -986,19 +1026,22 @@ async function createProject(store: Store, req: Request, who: BotIdentity, roste
   // /changes/:batchId/revert` would 404 on is worse than omitting it (same
   // choice the dryRun on PATCH makes). The `id` is a throwaway — the real
   // create mints its own.
+  // `addressResult` only when `address` was in the body — the sfNotesFilled
+  // convention. On a brand-new row it can only be `filled` or `unchanged`.
+  const createAddressReport = addressGiven ? { addressResult: (address ? 'filled' : 'unchanged') as AddressResult } : {};
   if (dryRun) {
     const dryLoads = coordinatorLoads(projects, labels);
     const dryRow = serializeRow(
       project,
       labels,
       buildActivityIndex([activity], [], bots),
-      { installDate: null, address: null },
+      linkFromRecords([], project.id, project),
       now,
       dryLoads.get((project.coordinator ?? '').trim()),
     );
     return jsonResponse(
       200,
-      { dryRun: true, project: dryRow, ...(sfNotesGiven ? { sfNotesFilled: sfNotesFill.filled } : {}) },
+      { dryRun: true, project: dryRow, ...(sfNotesGiven ? { sfNotesFilled: sfNotesFill.filled } : {}), ...createAddressReport },
       undefined,
     );
   }
@@ -1007,13 +1050,13 @@ async function createProject(store: Store, req: Request, who: BotIdentity, roste
   if (!merged) return err(503, 'conflict, retry');
   await recordIdempotency(store, idem, { batchId }, Date.parse(now));
   const loads = coordinatorLoads(merged.projects as unknown as Project[], labels);
-  const row = serializeRow(project, labels, buildActivityIndex([activity], [], bots), { installDate: null, address: null }, now, loads.get((project.coordinator ?? '').trim()));
+  const row = serializeRow(project, labels, buildActivityIndex([activity], [], bots), linkFromRecords([], project.id, project), now, loads.get((project.coordinator ?? '').trim()));
   await sendWebhook(store, 'project.created', row);
   console.log(JSON.stringify({ at: now, endpoint: 'bot', op: 'create', by: who.username, batchId: batchId.slice(0, 8) }));
   // `sfNotesFilled` only when `sfNotes` was in the body — absent means "you
   // did not ask", `[]` means "you asked and every section was blank". A
   // caller that always sees the key cannot tell those apart.
-  return jsonResponse(201, { project: row, batchId, ...(sfNotesGiven ? { sfNotesFilled: sfNotesFill.filled } : {}) }, undefined);
+  return jsonResponse(201, { project: row, batchId, ...(sfNotesGiven ? { sfNotesFilled: sfNotesFill.filled } : {}), ...createAddressReport }, undefined);
 }
 
 // ---- PATCH /projects/:id ----------------------------------------------------
@@ -1114,6 +1157,19 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
   } else if (body.coordinator !== undefined) {
     return err(400, 'coordinator must be a string (a roster display name), or null to unassign');
   }
+  // reviewer (2026-12-20) — the coordinator's rule exactly, and the board's
+  // Reviewer picker's two moves: a live display name, or `null`/`''` to
+  // unassign (the picker's "Unassigned"). Logged and revertable; the row lock
+  // and the `reviewer` column permission apply like any other field.
+  if (typeof body.reviewer === 'string') {
+    const resolved = resolveRosterName(roster, body.reviewer);
+    if (resolved === null) return err(400, unknownRosterName('reviewer', body.reviewer, roster));
+    patch.reviewer = resolved;
+  } else if (body.reviewer === null) {
+    patch.reviewer = '';
+  } else if (body.reviewer !== undefined) {
+    return err(400, 'reviewer must be a string (a roster display name), or null to unassign');
+  }
   /**
    * svtPartner (Aboud 2026-12-07) — pair or unpair the SVT member on a
    * pre-design row. `coordinator`'s clearing convention exactly: `null` (and
@@ -1173,6 +1229,21 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
     if (!parsed.ok) return err(400, parsed.error);
     patch.sfAddress = parsed.address || undefined;
   }
+  // address (2026-12-20) — validated here, decided below once the Compose
+  // records are read (planAddressWrite). Kept OUT of `patch` like sfNotes: the
+  // logged `old` is the address the card SHOWED (possibly a person's Compose
+  // value), not the row field's previous value.
+  const addressGiven = body.address !== undefined;
+  let addressValue = '';
+  if (addressGiven) {
+    const parsed = parseSfAddress(body.address, 'address');
+    if (!parsed.ok) return err(400, parsed.error);
+    addressValue = parsed.address;
+  }
+  if (body.overwriteAddress !== undefined && typeof body.overwriteAddress !== 'boolean') {
+    return err(400, 'overwriteAddress must be a boolean');
+  }
+  if (body.overwriteAddress === true && !addressGiven) return err(400, 'overwriteAddress needs an address to write');
   if (typeof body.stars === 'number') {
     if (body.stars < 1 || body.stars > 5) return err(400, 'stars must be 1–5');
     patch.rating = body.stars;
@@ -1263,7 +1334,7 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
   // a 400 that reads as "you sent me an empty body". `sfNotes: {}` (or five
   // blank strings) offers nothing at all, so it does not count.
   const sfNotesOffered = !!sfNotesFill && sfNotesFill.filled.length + sfNotesFill.skipped.length > 0;
-  if (Object.keys(patch).length === 0 && !sfNotesOffered) return err(400, 'nothing to change');
+  if (Object.keys(patch).length === 0 && !sfNotesOffered && !addressGiven) return err(400, 'nothing to change');
 
   // Permission check — members are scoped by columnPerms, admins pass.
   for (const field of Object.keys(patch)) {
@@ -1294,6 +1365,18 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
   const now = new Date().toISOString();
   const batchId = uuid();
   const changes = changesFor(before, patch, labels);
+
+  // The Compose records — read once, for the address decision and the rows
+  // this route answers with.
+  const records = ((await store.get('records', { type: 'json' })) as Parameters<typeof linkFromRecords>[0] | null) ?? [];
+  let addressPlan: AddressPlan | null = null;
+  if (addressGiven) {
+    const planned = planAddressWrite(before, records, addressValue, body.overwriteAddress === true, now);
+    if (!planned.ok) return jsonResponse(409, { error: planned.error, code: planned.code }, undefined);
+    addressPlan = planned;
+    if (planned.change) changes.address = planned.change;
+  }
+  const addressReport = addressPlan ? { addressResult: addressPlan.result } : {};
   // The two report fields, present on every response ONLY when `sfNotes` was
   // in the body — absent means "you did not ask", `[]` means "you asked and
   // nothing qualified". Same reasoning as `sfNotesFilled` on create.
@@ -1344,10 +1427,10 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
     updatedBy: who.displayName,
     ...redesignExtra,
     ...sfNotesExtra,
+    ...(addressPlan?.patch ?? {}),
   };
   const activity: Activity = { id: uuid(), projectId: id, actor: who.displayName, action: 'update', changes, batchId, source: 'api', ...runTag(who), at: now };
 
-  const records = ((await store.get('records', { type: 'json' })) as Parameters<typeof linkFromRecords>[0] | null) ?? [];
   const loads = coordinatorLoads(board.projects as unknown as Project[], labels);
 
   // --- dryRun: everything above ran, nothing below runs -----------------------
@@ -1363,11 +1446,11 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
       after,
       labels,
       indexBoard(board, bots),
-      linkFromRecords(records, id),
+      linkFromRecords(records, id, after),
       now,
       loads.get((after.coordinator ?? '').trim()),
     );
-    return jsonResponse(200, { dryRun: true, project: dryRow, wouldChange: changes, ...sfNotesReport }, undefined);
+    return jsonResponse(200, { dryRun: true, project: dryRow, wouldChange: changes, ...sfNotesReport, ...addressReport }, undefined);
   }
 
   if (Object.keys(changes).length === 0) {
@@ -1375,11 +1458,11 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
       before,
       labels,
       indexBoard(board, bots),
-      linkFromRecords(records, id),
+      linkFromRecords(records, id, before),
       now,
       loads.get((before.coordinator ?? '').trim()),
     );
-    return jsonResponse(200, { project: noopRow, batchId, noop: true, ...sfNotesReport }, undefined);
+    return jsonResponse(200, { project: noopRow, batchId, noop: true, ...sfNotesReport, ...addressReport }, undefined);
   }
 
   const merged = await applyToBoard(store, { projects: [after as never], activity: [activity as never] });
@@ -1389,7 +1472,7 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
   // coordinator's load, which the pre-write `loads` above (used by the dryRun
   // and noop paths, where nothing was written) cannot see.
   const mergedLoads = coordinatorLoads(merged.projects as unknown as Project[], labels);
-  const row = serializeRow(after, labels, indexBoard(merged, bots), linkFromRecords(records, id), now, mergedLoads.get((after.coordinator ?? '').trim()));
+  const row = serializeRow(after, labels, indexBoard(merged, bots), linkFromRecords(records, id, after), now, mergedLoads.get((after.coordinator ?? '').trim()));
   // Light, consistent shape — SAME as board.mts's human-edit path (SOW Bot,
   // 2026-11-30): {id, name, status} only, not the full row. SOW Bot fetches
   // full project details itself via GET /projects/:id if it decides to act;
@@ -1404,7 +1487,7 @@ async function patchProject(store: Store, req: Request, id: string, who: BotIden
     });
   }
   console.log(JSON.stringify({ at: now, endpoint: 'bot', op: 'patch', id: id.slice(0, 8), by: who.username, batchId: batchId.slice(0, 8) }));
-  return jsonResponse(200, { project: row, batchId, ...sfNotesReport }, undefined);
+  return jsonResponse(200, { project: row, batchId, ...sfNotesReport, ...addressReport }, undefined);
 }
 
 // ---- DELETE /projects/:id ---------------------------------------------------

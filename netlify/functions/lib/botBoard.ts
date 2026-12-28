@@ -9,6 +9,7 @@
 import { flagReasonsSummary } from './botFlagReasons';
 import { type ProjectAhj, ahjSummary } from './botAhj';
 import { type SfNotes, sfNotesSummary } from './botSfNotes';
+import { type AddressSource, type BotAddressRow, effectiveAddress, humanSiteAddress, normAddress, sameAddress } from '../../../src/lib/botAddress';
 
 export interface Label {
   id: string;
@@ -101,6 +102,16 @@ export interface Project {
    * `address` on a row, which humans own; the two are compared, never merged.
    */
   sfAddress?: string;
+  /**
+   * The card's main address written through the bot API (2026-12-20) — the
+   * value a linked Compose draft adopts as its Site address by the rule in
+   * src/lib/botAddress (fill when empty, never over a typed address unless
+   * the bot asked). Humans never write it; they type in Compose.
+   */
+  address?: string;
+  /** Set when the bot used `overwriteAddress: true` over a typed address — a
+   *  linked draft takes each stamp once (src/lib/botAddress). */
+  addressOverwriteAt?: string;
   /**
    * Who/what the project is waiting on and since when — written by the app's
    * reason prompt (src/lib/updates), cleared when the status moves to one
@@ -426,6 +437,10 @@ interface RecordLike {
   postedAt?: string;
   updatedAt?: string;
   sf?: { installScheduledDate?: string; siteAddress?: string; jurisdiction?: string; utility?: string };
+  /** The bot address this record last adopted, and the overwrite stamp it
+   *  last took (src/lib/botAddress) — read to tell typed from adopted. */
+  botAddress?: string;
+  botAddressAt?: string;
   /** Install feedback (Aboud / SOW Bot, 2026-11-27) — human-authored in
    *  Compose only. Read-only everywhere in the bot API; there is no PATCH
    *  surface for it anywhere in bot.mts, and it must never be added to one —
@@ -452,7 +467,10 @@ function resolveRecord(records: RecordLike[], projectId: string): { draft?: Reco
 
 export interface RecordLink {
   installDate: string | null;
+  /** The card's address as Compose shows it (or will) — see effectiveAddress. */
   address: string | null;
+  /** `compose` = typed by a person, `bot` = written through this API. */
+  addressSource?: AddressSource | null;
   /** The AHJ (city/county) SOW Bot's own note already surfaces as text — read
    *  here instead of re-deriving it from its own AHJ Registry lookup (Slack
    *  brainstorm 2026-11-26/27, idea #2). `null` when nothing is stored, the
@@ -466,14 +484,33 @@ export interface RecordLink {
   installFeedbackOutcome: string | null;
 }
 
-export function linkFromRecords(records: RecordLike[], projectId: string): RecordLink {
+/**
+ * `row` (2026-12-20) — the board row, so the bot-written `address` counts: a
+ * card with no Compose record yet, or a draft that has not adopted it yet,
+ * reports what Compose will show. Without it, the Compose value alone.
+ */
+export function linkFromRecords(records: RecordLike[], projectId: string, row?: BotAddressRow): RecordLink {
   const { draft, posted } = resolveRecord(records, projectId);
   const installDate = posted?.sf?.installScheduledDate || draft?.sf?.installScheduledDate || null;
-  const address = posted?.sf?.siteAddress || draft?.sf?.siteAddress || null;
+  const eff = effectiveAddress(posted, draft, row);
+  const address = eff.address;
+  const addressSource = eff.source;
   const jurisdiction = posted?.sf?.jurisdiction || draft?.sf?.jurisdiction || null;
   const utility = posted?.sf?.utility || draft?.sf?.utility || null;
   const installFeedbackOutcome = posted?.installFeedback?.outcome || draft?.installFeedback?.outcome || null;
-  return { installDate, address, jurisdiction, utility, installFeedbackOutcome };
+  return { installDate, address, addressSource, jurisdiction, utility, installFeedbackOutcome };
+}
+
+/**
+ * Where a bot address write stands against the linked Compose records
+ * (2026-12-20): the address a PERSON typed (or the frozen one of a posted
+ * record), '' when there is none, and whether it is frozen by a post.
+ */
+export function composeAddressOf(records: RecordLike[], projectId: string): { human: string; posted: boolean } {
+  const { draft, posted } = resolveRecord(records, projectId);
+  const postedSite = normAddress(posted?.sf?.siteAddress);
+  if (postedSite) return { human: postedSite, posted: true };
+  return { human: humanSiteAddress(draft), posted: false };
 }
 
 export interface InstallFeedbackApi {
@@ -584,6 +621,12 @@ export interface BoardRow {
   name: string;
   /** Joined read-only from the Compose record (human-owned). */
   address: string | null;
+  /**
+   * Where `address` came from (2026-12-20): `compose` = a person typed it in
+   * Compose, `bot` = written through this API (`address` on POST/PATCH),
+   * null when there is no address.
+   */
+  addressSource: AddressSource | null;
   /** The address as Salesforce has it — bot-owned, set through this API. */
   sfAddress: string | null;
   /** True when both addresses exist and disagree — see `addressMismatch`. */
@@ -619,6 +662,12 @@ export interface BoardRow {
   phase: string | null;
   stars: number | null;
   coordinator: string;
+  /**
+   * Who is reviewing the installation (2026-12-20 on this API) — a roster
+   * display name, `''` when unassigned. Same string-never-null shape as
+   * `coordinator`; the board's Reviewer picker writes the same field.
+   */
+  reviewer: string;
   /**
    * The SVT member paired on this pre-design project, `''` when unclaimed
    * (Aboud 2026-12-07). A STRING, never null — the same shape `coordinator`
@@ -728,6 +777,7 @@ export function serializeRow(
     id: p.id,
     name: p.name,
     address: link.address,
+    addressSource: link.addressSource ?? (link.address ? 'compose' : null),
     sfAddress: p.sfAddress || null,
     addressMismatch: addressMismatch(link.address, p.sfAddress),
     section,
@@ -742,6 +792,7 @@ export function serializeRow(
     phase: labelName(labels, p.phaseId),
     stars: (p.rating as number | null | undefined) ?? null,
     coordinator: p.coordinator ?? '',
+    reviewer: p.reviewer ?? '',
     svtPartner: p.svtPartner ?? '',
     // Pass-through, NOT filtered against the known ids: a reader must survive
     // an id a newer client stored (see flagReasonLabel) — dropping it here
@@ -870,6 +921,82 @@ export function sourceUrlKey(raw: string | null | undefined): string {
   }
 }
 
+// ---- the card address, bot-written (2026-12-20) ------------------------------
+
+export type AddressResult = 'filled' | 'updated' | 'unchanged' | 'skipped' | 'overwritten' | 'cleared';
+
+export interface AddressPlan {
+  ok: true;
+  result: AddressResult;
+  /** Row fields to write (empty when nothing is written). */
+  patch: Partial<Pick<Project, 'address' | 'addressOverwriteAt'>>;
+  /** The logged change, absent when nothing is written. `old` is the address
+   *  the card SHOWED — a person's Compose value on an overwrite. */
+  change?: { old: string; new: string };
+}
+
+/**
+ * Decide a bot `address` write against the row and its Compose records
+ * (src/lib/botAddress has the adoption half of the same rule):
+ *  - `''` (from `null`/`''`) clears the BOT value only → `cleared`, or
+ *    `unchanged` when there is none. A person's Compose address is never
+ *    touched by a clear.
+ *  - a person typed an address in Compose (or the project is posted, which
+ *    freezes it): the same address → `unchanged`; a different one →
+ *    `skipped` (nothing written), unless `overwrite` → `overwritten`, which
+ *    stamps `addressOverwriteAt` so the linked draft replaces it once. A
+ *    POSTED project refuses the overwrite: 409 `address_posted`.
+ *  - otherwise → `filled` (the card showed none) or `updated` (it showed an
+ *    earlier bot value), or `unchanged`.
+ */
+export function planAddressWrite(
+  before: Project,
+  records: RecordLike[],
+  value: string,
+  overwrite: boolean,
+  nowIso: string,
+): AddressPlan | { ok: false; code: 'address_posted'; error: string } {
+  const show = (s: string) => normAddress(s) || DASH_ADDR;
+  const own = normAddress(before.address);
+  if (!value) {
+    if (!own) return { ok: true, result: 'unchanged', patch: {} };
+    return {
+      ok: true,
+      result: 'cleared',
+      patch: { address: undefined, addressOverwriteAt: undefined },
+      change: { old: show(own), new: DASH_ADDR },
+    };
+  }
+  const compose = composeAddressOf(records, before.id);
+  if (compose.human) {
+    if (sameAddress(compose.human, value)) return { ok: true, result: 'unchanged', patch: {} };
+    if (!overwrite) return { ok: true, result: 'skipped', patch: {} };
+    if (compose.posted) {
+      return {
+        ok: false,
+        code: 'address_posted',
+        error: 'this project is already posted — its address is frozen in History and cannot be overwritten through the API',
+      };
+    }
+    return {
+      ok: true,
+      result: 'overwritten',
+      patch: { address: value, addressOverwriteAt: nowIso },
+      change: { old: show(compose.human), new: value },
+    };
+  }
+  if (own === value) return { ok: true, result: 'unchanged', patch: {} };
+  const shown = linkFromRecords(records, before.id, before).address ?? '';
+  return {
+    ok: true,
+    result: shown ? 'updated' : 'filled',
+    patch: { address: value },
+    change: { old: show(shown), new: value },
+  };
+}
+
+const DASH_ADDR = '—';
+
 // ---- sfAddress + addressMismatch (item 8, 2026-12-09) ------------------------
 
 export const SF_ADDRESS_MAX = 300;
@@ -879,12 +1006,12 @@ export const SF_ADDRESS_MAX = 300;
  * back as `address: ''`; anything else is one line of text within the cap
  * (line breaks and runs of spaces are collapsed to single spaces).
  */
-export function parseSfAddress(raw: unknown): { ok: true; address: string } | { ok: false; error: string } {
+export function parseSfAddress(raw: unknown, field = 'sfAddress'): { ok: true; address: string } | { ok: false; error: string } {
   if (raw === null) return { ok: true, address: '' };
-  if (typeof raw !== 'string') return { ok: false, error: 'sfAddress must be a string, or null to clear it' };
+  if (typeof raw !== 'string') return { ok: false, error: `${field} must be a string, or null to clear it` };
   const address = raw.replace(/\s+/g, ' ').trim();
   if (address.length > SF_ADDRESS_MAX) {
-    return { ok: false, error: `sfAddress is ${address.length} characters — the cap is ${SF_ADDRESS_MAX}` };
+    return { ok: false, error: `${field} is ${address.length} characters — the cap is ${SF_ADDRESS_MAX}` };
   }
   return { ok: true, address };
 }
@@ -1209,7 +1336,11 @@ function resolveOld(key: string, display: string, labels: Label[]): { value: unk
   if (key === 'coordinator' || key === 'reviewer' || key === 'svtPartner') {
     return { value: display === DASH ? '' : display };
   }
-  if (key === 'name' || key === 'requestedBy' || key === 'sourceUrl' || key === 'sfAddress') return { value: display === DASH ? '' : display };
+  // `address` (2026-12-20) reverses to the address the card showed before —
+  // the logged `old` — written back as the bot value, so a draft that took an
+  // overwrite follows it back (src/lib/botAddress). The revert routes also drop
+  // `addressOverwriteAt`, so a reverted overwrite can never fire later.
+  if (key === 'name' || key === 'requestedBy' || key === 'sourceUrl' || key === 'sfAddress' || key === 'address') return { value: display === DASH ? '' : display };
   if (key === 'redesignTypes') {
     if (display === DASH) return { value: undefined };
     return { value: display.split(',').map((s) => s.trim()).filter(Boolean) };
@@ -1275,5 +1406,8 @@ export function reverseFromActivity(entry: Activity, project: Project, labels: L
     }
     patch[key] = resolved.value;
   }
+  // A reverted bot address must never carry a pending overwrite stamp: the
+  // value it restores is the one the card showed, not a fresh overwrite.
+  if ('address' in patch) patch.addressOverwriteAt = undefined;
   return { patch, conflicts, skipped };
 }

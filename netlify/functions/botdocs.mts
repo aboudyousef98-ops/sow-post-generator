@@ -205,6 +205,7 @@ const html = `<!DOCTYPE html>
       <li><a href="#sfnotes">Salesforce notes</a></li>
       <li><a href="#svt">SVT &amp; flag reasons</a></li>
       <li><a href="#ahj">Structured AHJ</a></li>
+      <li><a href="#card-address">Reviewer &amp; card address</a></li>
       <li><a href="#patch-project">PATCH /projects/:id</a></li>
       <li><a href="#delete-project">DELETE /projects/:id</a></li>
       <li><a href="#post-update">POST /projects/:id/updates</a></li>
@@ -227,6 +228,7 @@ const html = `<!DOCTYPE html>
       <tr><td><code>section</code></td><td>One of <code>active</code> | <code>predesign</code> | <code>review</code> | <code>scope</code> | <code>completed</code></td></tr>
       <tr><td><code>status</code></td><td>Filter by status name</td></tr>
       <tr><td><code>coordinator</code></td><td>Filter by coordinator</td></tr>
+      <tr><td><code>reviewer</code></td><td>Filter by reviewer display name (case-insensitive). New 2026-12-20</td></tr>
       <tr><td><code>preDesignStatus</code></td><td>Filter by Pre-Design sub-status name (case-insensitive). Matches the stored sub-status on any row, so add <code>section=predesign</code> to get only rows that are in Pre-Design now</td></tr>
       <tr><td><code>humanIdleDays</code></td><td>Whole number, 0 or more. Only rows no person has touched for that many days &mdash; plus rows with no human touch on record at all (<code>lastHumanActivityAt: null</code>). Anything else is a 400. See <a href="#human-activity">who set the status / last human activity</a>.</td></tr>
     </table>
@@ -240,6 +242,7 @@ const html = `<!DOCTYPE html>
       "id": "p_123",
       "name": "123 Main St",
       "address": "123 Main St, Tampa, FL",
+      "addressSource": "compose",
       "sfAddress": "123 Main Street, Tampa, FL 33601",
       "addressMismatch": false,
       "section": "active",
@@ -249,6 +252,7 @@ const html = `<!DOCTYPE html>
       "phase": "Design",
       "stars": 3,
       "coordinator": "jsmith",
+      "reviewer": "Omar Rajab",
       "svtPartner": "Hamza Qadri",
       "flagReasons": ["kw20", "multi_story"],
       "designedDate": "2026-11-28",
@@ -336,8 +340,9 @@ const html = `<!DOCTYPE html>
       <code>sfAddress</code> is the site address <strong>as Salesforce has it</strong> &mdash; a field
       you own, set with <a href="#post-projects">POST /projects</a> or
       <a href="#patch-project">PATCH /projects/:id</a>, <code>null</code> until you do. It is separate
-      from <code>address</code>, which stays the human-owned Compose address and is never written by
-      this API. <code>addressMismatch</code> is <code>true</code> when <strong>both</strong> exist and
+      from <code>address</code>, the card's main address (the Compose Site address), which you can
+      write too since 2026-12-20 under a fill-when-empty rule &mdash; see
+      <a href="#card-address">Reviewer &amp; card address</a>. <code>addressMismatch</code> is <code>true</code> when <strong>both</strong> exist and
       disagree, <code>false</code> otherwise (including when either is missing). The comparison is on
       the <strong>street line</strong> (everything before the first comma), ignoring case,
       punctuation, extra spaces and common spellings &mdash; <code>Street</code>/<code>St</code>,
@@ -564,6 +569,9 @@ const html = `<!DOCTYPE html>
       <tr><td><code>designedDate</code></td><td>Optional. Design completion date, <strong><code>YYYY-MM-DD</code> only</strong>. Must be a real calendar date &mdash; <code>2026-02-31</code> is a <code>400</code></td></tr>
       <tr><td><code>sourceUrl</code></td><td>Optional. Link back to where the project came from (the Slack message, the Salesforce opportunity). <strong><code>https://</code> only</strong>, at most 500 characters &mdash; anything else is a <code>400</code> (validated from 2026-12-09; it used to be stored as sent). <code>""</code> / <code>null</code> = no link. <strong>Send it whenever you have one:</strong> it is what makes the duplicate check certain instead of a guess &mdash; see the <code>409</code> below</td></tr>
       <tr><td><code>sfAddress</code></td><td>Optional. The site address as Salesforce has it &mdash; one line, at most 300 characters (line breaks and repeated spaces are collapsed). <code>""</code> / <code>null</code> = none. See <a href="#sf-address">sfAddress &amp; addressMismatch</a></td></tr>
+      <tr><td><code>reviewer</code></td><td>Optional (new 2026-12-20). Who reviews the installation, by <strong>live team member's display name</strong> &mdash; the same roster the board's Reviewer picker offers, validated exactly like <code>coordinator</code>. <code>null</code>, <code>""</code> or absent = unassigned. See <a href="#card-address">Reviewer &amp; card address</a></td></tr>
+      <tr><td><code>address</code></td><td>Optional (new 2026-12-20). The card's main address &mdash; what Compose shows as the <strong>Site address</strong> when the draft is started from this card. Same format rules as <code>sfAddress</code>. The response carries <code>addressResult</code>. See <a href="#card-address">Reviewer &amp; card address</a></td></tr>
+      <tr><td><code>overwriteAddress</code></td><td>Optional boolean. Accepted for symmetry with PATCH; a new card has no typed address to overwrite</td></tr>
       <tr><td><code>requestedBy</code></td><td>Optional. Who/what asked for the project</td></tr>
       <tr><td><code>sfNotes</code></td><td>Optional. The five Salesforce note fields the team reads on Compose &mdash; see <a href="#sfnotes">Salesforce notes</a> below</td></tr>
       <tr><td><code>ahj</code></td><td>Optional. Structured AHJ object; <code>null</code> or omitting it = none. Strictly validated &mdash; see <a href="#ahj">Structured AHJ</a>. Echoed on the <code>dryRun</code> row</td></tr>
@@ -857,6 +865,87 @@ const html = `<!DOCTYPE html>
   -d '{"ahj":{"name":"Harris County","type":"COUNTY","floodZone":"pending","source":"Census","checkedAt":"2026-12-09"}}'</code></pre>
   </div>
 
+  <h2 id="card-address">Reviewer &amp; card address</h2>
+  <div class="ep">
+    <p>
+      New 2026-12-20. Two fields the board and Compose show that the API could not reach before.
+    </p>
+    <h3><code>reviewer</code></h3>
+    <p>
+      The board's <strong>Reviewer</strong> column. Read on every row (<code>GET /board</code>,
+      <code>GET /projects/:id</code>, <code>GET /projects?ids=</code>) as a string, <code>""</code>
+      when unassigned. Written with <a href="#post-projects">POST /projects</a> or
+      <a href="#patch-project">PATCH /projects/:id</a>: a live team member's display name
+      (case-insensitive, stored in the roster's spelling &mdash; the same roster the board picker
+      offers), or <code>null</code>/<code>""</code> to unassign. An unknown or deactivated name is a
+      <code>400</code> naming the closest matches, exactly like
+      <a href="#coordinator-roster"><code>coordinator</code></a>. A PATCH is logged as a
+      <code>reviewer</code> change, reverts with <a href="#post-revert">POST /changes/:batchId/revert</a>,
+      honours the <code>reviewer</code> column permission and the <a href="#row-lock">row lock</a>, and
+      supports <code>dryRun</code>. The phone app shows the same field on the project screen.
+    </p>
+    <pre><code>curl -X PATCH "$SITE/api/bot/v1/projects/p_123" \\
+  -H "Authorization: Bearer $SOW_BOT_TOKEN" -H "Content-Type: application/json" \\
+  -d '{"reviewer":"Omar Rajab"}'
+→ 200 { "project": { "id": "p_123", "reviewer": "Omar Rajab", … }, "batchId": "b_51" }
+
+-d '{"reviewer":null}'   → unassigns; "reviewer": ""</code></pre>
+    <h3><code>address</code> &mdash; the card's main address</h3>
+    <p>
+      <code>address</code> on a row is the address the card shows: the Compose
+      <strong>Site address</strong>. People type it in Compose; since 2026-12-20 you can write it too.
+      Your value is kept on the board row and a Compose draft linked to the card takes it as its
+      Site address &mdash; a new draft started from the card opens with it, an open draft picks it up
+      on the next poll. <code>addressSource</code> on the row says where the address came from:
+      <code>"compose"</code> (a person typed it), <code>"bot"</code> (written through this API), or
+      <code>null</code> (none). <code>sfAddress</code> is unchanged and still separate.
+    </p>
+    <table>
+      <tr><th>The card shows&hellip;</th><th>You send <code>address</code></th><th><code>addressResult</code></th></tr>
+      <tr><td>no address</td><td>any</td><td><code>filled</code> &mdash; written</td></tr>
+      <tr><td>an address you wrote earlier (still untouched in Compose)</td><td>a different one</td><td><code>updated</code> &mdash; written; the draft follows</td></tr>
+      <tr><td>an address a person typed</td><td>the same one (spacing/case ignored)</td><td><code>unchanged</code></td></tr>
+      <tr><td>an address a person typed</td><td>a different one</td><td><code>skipped</code> &mdash; <strong>nothing written</strong>, <code>200</code> with <code>"noop": true</code></td></tr>
+      <tr><td>an address a person typed</td><td>a different one + <code>"overwriteAddress": true</code></td><td><code>overwritten</code> &mdash; written; the linked draft replaces the typed address once</td></tr>
+      <tr><td>a posted project's address</td><td>a different one + <code>overwriteAddress</code></td><td><code>409</code> <code>"code": "address_posted"</code> &mdash; a post's address is frozen in History</td></tr>
+      <tr><td>your address</td><td><code>null</code> or <code>""</code></td><td><code>cleared</code> &mdash; removes <em>your</em> value only; never a typed one</td></tr>
+    </table>
+    <p class="muted">
+      <strong>Why fill-only by default:</strong> the Compose address is a person's work, often
+      corrected by hand from the site survey; a nightly run re-sending a Salesforce spelling must not
+      undo that silently. <code>overwriteAddress</code> exists for the case where you <em>know</em>
+      the typed one is wrong. An overwrite is taken by the draft <strong>once</strong>: if a person
+      then edits the address again, theirs stays. A person who types over your value makes it theirs
+      &mdash; your next write is <code>skipped</code>.
+    </p>
+    <p class="muted">
+      <strong>Logged and revertable.</strong> A written address is one <code>address</code> entry in
+      the activity log, <code>old</code> = what the card showed before (on an overwrite, the typed
+      address), <code>new</code> = your value. <a href="#post-revert">Revert</a> puts the
+      <code>old</code> value back as the card address, so a reverted overwrite brings the typed
+      address back in the draft. A revert of a <code>filled</code> write clears your value, but a
+      draft that already took it keeps it as its Site address (Compose is the person's copy).
+      <code>dryRun: true</code> returns <code>addressResult</code> and <code>wouldChange</code> without
+      writing. On <code>POST /projects</code> the result is <code>filled</code> (or
+      <code>unchanged</code> for a blank) and, like every create field, it is not a separate
+      activity entry. Closed rows answer <code>409 row_locked</code> like any field write.
+    </p>
+    <pre><code>curl -X PATCH "$SITE/api/bot/v1/projects/p_123" \\
+  -H "Authorization: Bearer $SOW_BOT_TOKEN" -H "Content-Type: application/json" \\
+  -d '{"address":"12 Oak St, Austin, TX 78701"}'
+→ 200 { "project": { "address": "12 Oak St, Austin, TX 78701", "addressSource": "bot", … },
+        "batchId": "b_52", "addressResult": "filled" }
+
+# a person already typed "12 Oak Street, Austin TX"
+-d '{"address":"14 Oak St, Austin, TX 78701"}'
+→ 200 { "project": { "address": "12 Oak Street, Austin TX", "addressSource": "compose", … },
+        "batchId": "b_53", "noop": true, "addressResult": "skipped" }
+
+-d '{"address":"14 Oak St, Austin, TX 78701","overwriteAddress":true}'
+→ 200 { "project": { "address": "14 Oak St, Austin, TX 78701", "addressSource": "bot", … },
+        "batchId": "b_54", "addressResult": "overwritten" }</code></pre>
+  </div>
+
   <h2 id="patch-project">Update a project</h2>
   <div class="ep">
     <p><span class="method m-patch">PATCH</span><span class="path">/api/bot/v1/projects/:id</span></p>
@@ -878,6 +967,9 @@ const html = `<!DOCTYPE html>
       <tr><td><code>flagReasons</code></td><td>Optional. Array of flag-reason <strong>ids</strong>, replacing whatever the row has; <code>[]</code> or <code>null</code> clears them. An unknown id is a <code>400</code> &mdash; see <a href="#svt">SVT &amp; flag reasons</a></td></tr>
       <tr><td><code>sourceUrl</code></td><td>Optional (new 2026-12-09). Set or replace the project's source link &mdash; <strong><code>https://</code> only</strong>, at most 500 characters, else <code>400</code>; <code>null</code> or <code>""</code> clears it. Logged in <code>changes</code> and undone by <a href="#post-revert">revert</a> like any other field. Use it to link a row that was created without one, so the create duplicate check can recognise it</td></tr>
       <tr><td><code>sfAddress</code></td><td>Optional. Set or replace the Salesforce address &mdash; one line, at most 300 characters, else <code>400</code>; <code>null</code> or <code>""</code> clears it. Logged in <code>changes</code>, undone by <a href="#post-revert">revert</a>, and refused with <code>409 row_locked</code> on a <a href="#row-lock">closed row</a>, like any other field. It never changes the Compose <code>address</code>. See <a href="#sf-address">sfAddress &amp; addressMismatch</a></td></tr>
+      <tr><td><code>reviewer</code></td><td>Optional (new 2026-12-20). A <strong>live team member's display name</strong>, validated like <code>coordinator</code>; <code>null</code> or <code>""</code> unassigns (the picker's "Unassigned"). Permission-checked against the <code>reviewer</code> column. Logged, revertable, <code>409 row_locked</code> on a closed row</td></tr>
+      <tr><td><code>address</code></td><td>Optional (new 2026-12-20). The card's main address (Compose Site address). <strong>Fills when empty; never replaces an address a person typed</strong> unless <code>overwriteAddress: true</code>. <code>null</code>/<code>""</code> clears only <em>your</em> value. Always answered with <code>addressResult</code>. See <a href="#card-address">Reviewer &amp; card address</a></td></tr>
+      <tr><td><code>overwriteAddress</code></td><td>Optional boolean. <code>true</code> lets <code>address</code> replace a typed Compose address. <code>400</code> without <code>address</code>; <code>409 address_posted</code> on a posted project</td></tr>
       <tr><td><code>stars</code></td><td>Optional. <code>1</code>&ndash;<code>5</code> or <code>null</code> to clear</td></tr>
       <tr><td><code>designedDate</code></td><td>Optional. <code>YYYY-MM-DD</code>, or <code>null</code> to clear. Permission-checked against the <code>designedDate</code> column, same as the board checks a human</td></tr>
       <tr><td><code>sfNotes</code></td><td>Optional. <strong>Fills empty sections only</strong>, never overwrites, never clears &mdash; see <a href="#sfnotes">Salesforce notes</a></td></tr>

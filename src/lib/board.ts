@@ -612,6 +612,8 @@ const FIELD_LABELS: Record<string, string> = {
   sfNotes: 'Salesforce notes',
   ahj: 'AHJ',
   sourceUrl: 'Source',
+  address: 'Address',
+  sfAddress: 'Salesforce address',
   requestedBy: 'Requested by',
   waitingOn: 'Waiting on',
   waitingSince: 'Waiting since',
