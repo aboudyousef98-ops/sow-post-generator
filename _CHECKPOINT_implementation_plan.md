@@ -1,4 +1,12 @@
-# Checkpoint — Implementation Plan (WOLIS timeline) · built 2026-12-29
+# Checkpoint — Implementation Plan (WOLIS timeline) · DEPLOYED 2026-12-29
+
+> **Live** — production deploy `6b32e33d99b6eaea7c3caaef`, 2026-12-29 00:32 local
+> (22:32Z 12-28). Shipped together with the 4 SOW BOT bundle features
+> (mine-includes-reviewer, bot reviewer/address, flood-ae 🌊, MCP server) —
+> prod was on detail-cad `0113074` before this.
+> Backups: `_versions/v71-…predeploy` / `v72-…postdeploy` — **all 31 stores
+> byte-identical** pre vs post. Site 200, new bundle `index-BaIaviJe.js`
+> serving, `/api/docs` 200. main = `711592e`, pushed.
 
 > Branch `feat/implementation-plan` (8 commits on top of `aa0c462`).
 > Spec: `docs/superpowers/specs/2026-12-28-implementation-plan-design.md`
