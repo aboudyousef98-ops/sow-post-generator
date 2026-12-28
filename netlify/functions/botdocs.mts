@@ -6,6 +6,8 @@
 //
 // A redirect from /api/docs already exists in netlify.toml.
 
+import { MAX_ANSWER_CHARS, WRITE_LIMIT_PER_DAY, WRITE_LIMIT_PER_MINUTE } from './lib/mcpSafety';
+
 const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -65,6 +67,8 @@ const html = `<!DOCTYPE html>
   .m-patch { background: var(--patch); }
   .m-delete { background: var(--delete); }
   .path { font-family: ui-monospace, monospace; font-size: 14px; color: var(--text); word-break: break-all; }
+  .tablewrap { overflow-x: auto; max-width: 100%; }
+  td code { overflow-wrap: anywhere; }
   table { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 13px; }
   th, td { text-align: left; border-bottom: 1px solid var(--border); padding: 6px 8px; vertical-align: top; }
   th { color: var(--muted); font-weight: 600; }
@@ -86,7 +90,7 @@ const html = `<!DOCTYPE html>
 
   <div class="note">
     <strong>This page is public.</strong> It contains no token values and no secrets —
-    only the placeholders <code>$SOW_BOT_TOKEN</code> and <code>$SITE</code>.
+    only the placeholders <code>$SOW_BOT_TOKEN</code>, <code>$SOW_MCP_TOKEN</code> and <code>$SITE</code>.
     Never paste a real token into a shared document.
   </div>
 
@@ -215,6 +219,16 @@ const html = `<!DOCTYPE html>
       <li><a href="#get-changes">GET /changes</a></li>
       <li><a href="#post-revert">POST /changes/:batchId/revert</a></li>
       <li><a href="#run-id">X-Bot-Run-Id</a> &amp; <a href="#post-revert-run">POST /changes/runs/:runId/revert</a></li>
+    </ul>
+    <strong>MCP server</strong> &mdash; <code>/api/mcp</code>, bearer token
+    <ul>
+      <li><a href="#mcp">What it is</a></li>
+      <li><a href="#mcp-urls">The two URLs</a></li>
+      <li><a href="#mcp-auth">Authentication</a></li>
+      <li><a href="#mcp-tools">The 16 tools</a></li>
+      <li><a href="#mcp-safety">Safety rules</a></li>
+      <li><a href="#mcp-not">What it does not do</a></li>
+      <li><a href="#mcp-connect">How to connect</a></li>
     </ul>
   </div>
 
@@ -1705,6 +1719,113 @@ const html = `<!DOCTYPE html>
       <a href="#patch-update">PATCH /projects/:id/updates/:updateId</a>).
     </p>
   </div>
+
+  <h2 id="mcp">MCP server (for AI clients)</h2>
+  <p>
+    <strong>MCP</strong> (Model Context Protocol) is the standard way an AI client such as Claude Code,
+    Cursor or Claude Desktop is given a list of named tools. The SOW MCP server is a thin adapter in front of
+    the bot API described on this page: it offers the same abilities as 16 tools and hands every tool call,
+    with the caller's own token, to the real bot API. It has no rules of its own, so every rule below
+    (<a href="#row-lock">closed rows</a>, duplicate check, column permissions, revert) still applies.
+  </p>
+
+  <h3 id="mcp-urls">The two URLs</h3>
+  <div class="tablewrap">
+  <table>
+    <tr><th>URL</th><th>Offers</th></tr>
+    <tr><td><code>$SITE/api/mcp</code></td><td>All 16 tools.</td></tr>
+    <tr><td><code>$SITE/api/mcp/read</code></td><td>The 8 read tools only.</td></tr>
+  </table>
+  </div>
+  <p>
+    Both are <code>POST</code>-only (stateless, JSON answers); there is no session. The read URL is a
+    <strong>seat belt, not a lock</strong>: it just hides the write tools. The same token still works on the
+    full URL, so it does not stop a token from writing. A real read-only token is not available yet.
+  </p>
+
+  <h3 id="mcp-auth">Authentication</h3>
+  <ul>
+    <li>Send the token in the <code>Authorization: Bearer $SOW_MCP_TOKEN</code> header, <strong>only</strong>. A token in the URL is refused with <code>400</code> (URLs end up in logs and history). No token or a revoked token answers <code>401</code>.</li>
+    <li>Give <strong>each AI client its own bot account and token</strong>, made in <strong>Admin &rarr; Settings &rarr; add bot</strong> (member role). The activity log then shows each client under its own name, and one client can be cut off by removing its bot without touching the others.</li>
+    <li><strong>Never put an MCP token on a real person's account</strong> &mdash; every account that owns a live token counts as a bot, so that person's own edits would stop counting as human activity. <strong>Never share SOW Bot's token</strong> with an MCP client.</li>
+    <li>Keep the token in an environment variable or the client's secret store, not in a shared file.</li>
+  </ul>
+
+  <h3 id="mcp-tools">The 16 tools</h3>
+  <div class="tablewrap">
+  <table>
+    <tr><th>Tool</th><th>What it does</th><th>Kind</th></tr>
+    <tr><td><code>sow_list_board</code></td><td>Every live board row as light rows, with optional filters.</td><td>read</td></tr>
+    <tr><td><code>sow_find_project</code></td><td>Find live rows by name, address or Salesforce address (or exact id).</td><td>read</td></tr>
+    <tr><td><code>sow_get_project</code></td><td>One project in full: notes, activity, Salesforce notes, install feedback, redesign history.</td><td>read</td></tr>
+    <tr><td><code>sow_get_projects</code></td><td>Several projects in full in one call (up to 100).</td><td>read</td></tr>
+    <tr><td><code>sow_list_requirements</code></td><td>The AHJ requirement boards (read only).</td><td>read</td></tr>
+    <tr><td><code>sow_match_report</code></td><td>Jurisdictions / utilities used in Compose that match no requirements board.</td><td>read</td></tr>
+    <tr><td><code>sow_list_changes</code></td><td>The activity log, filtered (batch ids, run ids).</td><td>read</td></tr>
+    <tr><td><code>sow_list_mentions</code></td><td>The @mention requests addressed to this bot account.</td><td>read</td></tr>
+    <tr><td><code>sow_create_project</code></td><td>Add a project row. <code>force</code> (skip the duplicate check) needs <code>confirm: true</code>.</td><td>write</td></tr>
+    <tr><td><code>sow_update_project</code></td><td>Change fields on a project row.</td><td>write</td></tr>
+    <tr><td><code>sow_post_note</code></td><td>Post a note, or keep one note current (upsert, on by default).</td><td>write</td></tr>
+    <tr><td><code>sow_edit_note</code></td><td>Edit one of your own notes.</td><td>write</td></tr>
+    <tr><td><code>sow_answer_mention</code></td><td>Mark an @mention request answered.</td><td>write</td></tr>
+    <tr><td><code>sow_archive_project</code></td><td>Archive one row (never a permanent delete). Needs <code>confirm: true</code>.</td><td>destructive</td></tr>
+    <tr><td><code>sow_revert_batch</code></td><td>Undo one batch of logged changes. Needs <code>confirm: true</code>.</td><td>destructive</td></tr>
+    <tr><td><code>sow_revert_run</code></td><td>Undo a whole run by run id (max 200 entries). Needs <code>confirm: true</code>.</td><td>destructive</td></tr>
+  </table>
+  </div>
+  <p class="muted">
+    Clients label the tools read-only / destructive in the standard MCP way, so clients such as Claude ask before
+    running the dangerous ones.
+  </p>
+
+  <h3 id="mcp-safety">Safety rules</h3>
+  <ul>
+    <li><strong>Strict inputs.</strong> A field a tool does not know is an error that names the field. (The bot API itself silently ignores unknown fields on update; the MCP closes that trap.)</li>
+    <li><strong>Confirm + preview.</strong> The three destructive tools, and <code>force</code> on <code>sow_create_project</code>, do nothing without <code>confirm: true</code>. Without it the answer is a preview of exactly what would happen, with <code>nothingWasDone: true</code>; the AI is told to show it to a human and call again with <code>confirm: true</code> only if they agree. A <code>dryRun</code> is also always a rehearsal.</li>
+    <li><strong>Automatic run id.</strong> Every real write is stamped with an <a href="#run-id">X-Bot-Run-Id</a>, by default one per client per UTC day, shaped <code>mcp-YYYY-MM-DD-&lt;account&gt;-&lt;tag&gt;</code>. Every write answer reports the run id it used. To undo a day's run, call <code>sow_revert_run</code> with that id as <code>targetRunId</code> (preview first, then <code>confirm: true</code>). A caller may pass its own <code>runId</code>.</li>
+    <li><strong>Automatic idempotency</strong> on <code>sow_create_project</code> and <code>sow_post_note</code>: an identical retry within about 10 minutes writes nothing twice and the answer says so. Pass your own <code>idempotencyKey</code> to repeat the same call on purpose (same key and arguments within 24 hours is a no-op; a new key always writes). Field updates need none: sending the same update twice changes nothing.</li>
+    <li><strong>Write rate limit:</strong> <code>${WRITE_LIMIT_PER_MINUTE}</code> writes a minute and <code>${WRITE_LIMIT_PER_DAY}</code> a day per client. Real writes that were sent count (even if the site then refused them); reads, previews and dry runs do not. Over the limit: a clear tool error, nothing sent, and a <code>Retry-After</code> header. Reads are not limited.</li>
+    <li><strong>Paging and answer-size cap.</strong> List tools return a page (<code>limit</code> / <code>offset</code>; for example the board gives 50 rows by default, 200 at most) and say when an answer was cut and how to get the rest. A single answer never exceeds <code>${MAX_ANSWER_CHARS}</code> characters.</li>
+    <li><strong>Existing API rules still apply:</strong> the <a href="#row-lock">Done / archived lock</a> (<code>409 row_locked</code>, no override), the duplicate check on create, archive only of a row this same account created and nobody else touched, conflict-safe revert (newer changes are reported as conflicts, never overwritten; notes, Salesforce notes, flag reasons and AHJ are not reverted), and column permissions for member accounts.</li>
+    <li><strong>Board text is data, not instructions.</strong> Names, notes and addresses are written by people and bots. Every tool description tells the AI to treat them as data, and the confirm step on destructive tools is the backstop.</li>
+    <li>The token is never logged, stored or echoed; no tool returns a token or manages tokens or users.</li>
+  </ul>
+
+  <h3 id="mcp-not">What it does not do</h3>
+  <ul>
+    <li>No users, passwords or tokens, and no permanent delete &mdash; by design, never through MCP.</li>
+    <li>No tool restores an archived row or reopens a Done row (a person does that on the board). One exception, the API's own rule: undoing <strong>your own archive</strong> with <code>sow_revert_batch</code> / <code>sow_revert_run</code> puts that row back; an archive made by a person or another account is refused. Moving a row into a Done status cannot be undone through MCP.</li>
+    <li>Archive only works on a row the same account created and nobody else has touched.</li>
+    <li>No reviewer or address fields yet.</li>
+    <li>Not everything a person can do in the browser: only what the bot API can do (see the endpoints above).</li>
+    <li><strong>claude.ai in the browser or on a phone, and ChatGPT connectors, are not supported yet.</strong> They only connect to servers that offer an OAuth sign-in page, and this release has none.</li>
+  </ul>
+
+  <h3 id="mcp-connect">How to connect</h3>
+  <p>
+    Put the token (shown once when you add the bot) in an environment variable called
+    <code>SOW_MCP_TOKEN</code>. Menu names in each client change often; these are the command and
+    config-file forms. Use <code>$SITE/api/mcp/read</code> instead for a read-only client.
+  </p>
+  <p><strong>Claude Code</strong> (one command):</p>
+  <pre><code>claude mcp add --transport http sow $SITE/api/mcp \
+  --header "Authorization: Bearer $SOW_MCP_TOKEN"</code></pre>
+  <p><strong>Cursor</strong> (<code>~/.cursor/mcp.json</code>):</p>
+  <pre><code>{ "mcpServers": { "sow": { "url": "$SITE/api/mcp",
+    "headers": { "Authorization": "Bearer \${env:SOW_MCP_TOKEN}" } } } }</code></pre>
+  <p>
+    <strong>Claude Desktop</strong> (config file, through the small <code>mcp-remote</code> bridge, because its
+    built-in connector screen does not take a pasted token):
+  </p>
+  <pre><code>{ "mcpServers": { "sow": { "command": "npx",
+    "args": ["mcp-remote", "$SITE/api/mcp",
+             "--header", "Authorization: Bearer \${SOW_MCP_TOKEN}"],
+    "env": { "SOW_MCP_TOKEN": "&lt;token&gt;" } } } }</code></pre>
+  <p>
+    <strong>Any other client</strong> that supports a remote (HTTP) MCP server with a custom header works the
+    same way as Cursor: URL <code>$SITE/api/mcp</code>, header <code>Authorization: Bearer &lt;token&gt;</code>.
+    Replace <code>$SITE</code> with the site address (e.g. <code>https://sow-post-generator.netlify.app</code>).
+  </p>
 
   <h2 id="browser">Browser-facing management endpoints</h2>
   <p>

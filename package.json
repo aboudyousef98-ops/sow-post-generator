@@ -22,12 +22,14 @@
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",
     "@floating-ui/react": "0.27.20",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@netlify/blobs": "^11.1.1",
     "@tanstack/react-table": "8.21.3",
     "exceljs": "^4.4.0",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
-    "web-push": "^3.6.7"
+    "web-push": "^3.6.7",
+    "zod": "^4.4.3"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.0",
@@ -46,7 +48,6 @@
     "typescript": "^5.9.2",
     "typescript-eslint": "^8.67.0",
     "vite": "^6.3.5",
-    "vitest": "^3.2.4",
-    "zod": "^4.4.3"
+    "vitest": "^3.2.4"
   }
 }
