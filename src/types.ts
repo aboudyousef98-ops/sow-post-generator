@@ -527,6 +527,51 @@ export interface InstallFeedback {
 }
 
 /**
+ * Implementation Plan — WOLIS timeline (Aboud 2026-12-29). The four
+ * categories are FIXED: they map 1:1 to the validated timeline colors and
+ * the PDF legend (custom categories are an explicitly deferred design round).
+ */
+export type WolisCategory = 'site' | 'mount' | 'elec' | 'close';
+
+/**
+ * One WOLIS catalog item. The catalog is TEAM SETTINGS data (one shared
+ * copy, admin-edited in Settings → WOLIS catalog), NOT hardcoded — see
+ * lib/implementationPlan.ts STARTER_WOLIS for the one-time seed. `id` is
+ * stable for the item's lifetime; plan rows reference it as provenance only.
+ */
+export interface WolisItem {
+  id: string;
+  name: string;
+  cat: WolisCategory;
+  /** Assumed hours for a 2-person crew — placeholder until Issam's grading. */
+  hours: number;
+  /** Difficulty grade (Issam's easy/medium/hard). */
+  diff: 'E' | 'M' | 'H';
+}
+
+/**
+ * One ordered task in a project's plan. A SNAPSHOT of the catalog item at
+ * add-time (label/cat/hours copied in) so later catalog edits never rewrite
+ * an existing plan.
+ */
+export interface ImplPlanItem {
+  id: string;
+  wolisId?: string;
+  label: string;
+  cat: WolisCategory;
+  hours: number;
+}
+
+export interface ImplementationPlan {
+  /** Ordered. The delta lane replaces arrays whole (LWW) — accepted, same as noteCheck.items. */
+  items?: ImplPlanItem[];
+  /** Minutes after midnight the workday starts; default 510 (8:30 AM). */
+  dayStartMin?: number;
+  /** Workday length in hours (7–10); default 8. */
+  workdayHours?: number;
+}
+
+/**
  * Every free-text box the AI may polish. Dropdown-derived values (walls,
  * orientation, stories, service) are deliberately NOT here — they can never be
  * altered by the model.
@@ -581,6 +626,15 @@ export interface PostRecord {
    * date simply have no key, and render exactly as they did.
    */
   svt?: SvtNotes;
+  /**
+   * Implementation Plan — WOLIS timeline (Aboud 2026-12-29, Dec 28 SOW
+   * meeting). OPTIONAL — same no-migration contract as `wire`/`svt`.
+   * Plan rows SNAPSHOT the catalog item (label/cat/hours) at add-time, so
+   * editing or deleting a WOLIS catalog item in Settings never changes an
+   * existing plan; `wolisId` is provenance only. Items carry no polishable
+   * text and are deliberately NOT a PolishKey and NOT exposed to bot/MCP.
+   */
+  implementationPlan?: ImplementationPlan;
   /** AI results per box; an absent key means "not polished". */
   polished?: Partial<Record<PolishKey, string>>;
   /**
@@ -860,6 +914,12 @@ export interface Settings {
   projectManagers: string[];
   /** Electric utilities offered in the Compose "Utility" dropdown. */
   utilities: string[];
+  /**
+   * WOLIS catalog (Aboud 2026-12-29) — team-shared, admin-edited in
+   * Settings. Seeded once from STARTER_WOLIS; after that it is data.
+   * Merged by item id (mergeWolis), mirrored client/server.
+   */
+  wolis?: WolisItem[];
   defaults: { siteSurvey: string; design: string; homeowner: string };
   chips: Partial<Record<PolishKey, string[]>>;
   lastAuthor?: string;

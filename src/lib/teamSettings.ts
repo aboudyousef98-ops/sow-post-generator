@@ -24,7 +24,7 @@
 // still part of the team copy so the day chip editing ships, nothing changes
 // on the server.
 
-import type { PolishKey, Region, Settings } from '../types';
+import type { PolishKey, Region, Settings, WolisItem } from '../types';
 import { defaultSettings } from './storage';
 
 export type TeamSettings = Omit<Settings, 'lastAuthor'>;
@@ -35,12 +35,14 @@ const REGIONS: Region[] = ['HOU', 'DFW', 'OTHER'];
 const PHRASE_KEYS = ['siteSurvey', 'design', 'homeowner'] as const;
 
 export type SettingsPatch = Partial<Pick<TeamSettings, RosterKey>> & {
+  /** WOLIS catalog (Aboud 2026-12-29) — merged by item id via mergeWolis. */
+  wolis?: WolisItem[];
   /**
    * Per roster key in this patch: the list the edit started from. With it the
    * roster is merged (names added / removed) instead of replaced; without it
    * ("use my backup for the team", a patch saved by an older build) it is replaced whole.
    */
-  base?: Partial<Record<RosterKey, string[]>>;
+  base?: Partial<Record<RosterKey, string[]>> & { wolis?: WolisItem[] };
   regionLead?: Partial<Record<Region, string | null>>;
   defaults?: Partial<Settings['defaults']>;
   chips?: Partial<Record<PolishKey, string[]>>;
@@ -56,6 +58,22 @@ export interface TeamSettingsDoc {
 
 const strings = (v: unknown, fallback: string[]): string[] =>
   Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : fallback;
+
+const WOLIS_CATS = ['site', 'mount', 'elec', 'close'] as const;
+const isWolisItem = (x: unknown): x is WolisItem => {
+  if (!x || typeof x !== 'object') return false;
+  const w = x as Partial<WolisItem>;
+  return (
+    typeof w.id === 'string' && w.id.trim() !== '' &&
+    typeof w.name === 'string' && w.name.trim() !== '' &&
+    (WOLIS_CATS as readonly string[]).includes(w.cat as string) &&
+    typeof w.hours === 'number' && w.hours > 0 &&
+    (w.diff === 'E' || w.diff === 'M' || w.diff === 'H')
+  );
+};
+/** A stored/received catalog → valid items only; no array at all → the defaults. */
+const wolisList = (v: unknown, fallback: WolisItem[]): WolisItem[] =>
+  Array.isArray(v) ? v.filter(isWolisItem) : fallback;
 
 /**
  * Any stored, received or imported copy → a complete TeamSettings: missing
@@ -74,6 +92,7 @@ export function normaliseTeam(raw: Partial<Settings> | null | undefined): TeamSe
     clrAgents: strings(s.clrAgents, d.clrAgents),
     projectManagers: strings(s.projectManagers, d.projectManagers),
     utilities: strings(s.utilities, d.utilities),
+    wolis: wolisList((s as Partial<Settings>).wolis, d.wolis ?? []),
     regionLead: {
       HOU: lead.HOU === undefined ? d.regionLead.HOU : lead.HOU,
       DFW: lead.DFW === undefined ? d.regionLead.DFW : lead.DFW,
@@ -127,6 +146,36 @@ export function mergeRoster(current: string[], base: string[] | undefined, next:
   return out;
 }
 
+/** Same ceiling as the server schema — a merge must not grow the catalog past it. */
+const WOLIS_MAX = 200;
+
+/**
+ * mergeRoster's idea for the WOLIS catalog, BY ID (Aboud 2026-12-29). An item
+ * is only replaced when THIS edit changed it versus its base, so two admins
+ * editing different items both land; a removal by either side wins (a
+ * modify never resurrects a deleted item). An absent `current` — a server
+ * copy from before the catalog existed — takes the edit's list verbatim.
+ * MUST MIRROR mergeWolis in netlify/functions/lib/teamSettings.ts.
+ */
+export function mergeWolis(current: WolisItem[] | undefined, base: WolisItem[] | undefined, next: WolisItem[]): WolisItem[] {
+  if (current === undefined) return next.slice(0, WOLIS_MAX);
+  if (!base || same(current, base)) return next.slice(0, WOLIS_MAX);
+  const nextIds = new Set(next.map((i) => i.id));
+  const removed = new Set(base.filter((i) => !nextIds.has(i.id)).map((i) => i.id));
+  const out = current.filter((i) => !removed.has(i.id));
+  const baseById = new Map(base.map((i) => [i.id, i]));
+  for (const n of next) {
+    const b = baseById.get(n.id);
+    if (!b) {
+      if (!out.some((o) => o.id === n.id)) out.push(n);
+    } else if (!same(n, b)) {
+      const at = out.findIndex((o) => o.id === n.id);
+      if (at >= 0) out[at] = n;
+    }
+  }
+  return out.slice(0, WOLIS_MAX);
+}
+
 /** Only the parts of `next` that differ from `prev`. Chips are never sent (see header). */
 export function diffSettings(prev: TeamSettings, next: TeamSettings): SettingsPatch {
   const p: SettingsPatch = {};
@@ -144,6 +193,10 @@ export function diffSettings(prev: TeamSettings, next: TeamSettings): SettingsPa
   for (const k of PHRASE_KEYS) {
     if (prev.defaults[k] !== next.defaults[k]) p.defaults = { ...p.defaults, [k]: next.defaults[k] };
   }
+  if (!same(prev.wolis, next.wolis) && next.wolis !== undefined) {
+    p.wolis = next.wolis;
+    p.base = { ...p.base, wolis: prev.wolis };
+  }
   return p;
 }
 
@@ -151,6 +204,7 @@ export function diffSettings(prev: TeamSettings, next: TeamSettings): SettingsPa
 export function fullPatch(team: TeamSettings): SettingsPatch {
   const p: SettingsPatch = { regionLead: { ...team.regionLead }, defaults: { ...team.defaults } };
   for (const k of ROSTER_KEYS) p[k] = team[k];
+  if (team.wolis !== undefined) p.wolis = team.wolis;
   return p;
 }
 
@@ -166,6 +220,7 @@ export function applyPatch(base: TeamSettings, patch: SettingsPatch | null | und
   if (!patch) return base;
   const out: TeamSettings = { ...base };
   for (const k of ROSTER_KEYS) if (patch[k] !== undefined) out[k] = mergeRoster(base[k], patch.base?.[k], patch[k]!);
+  if (patch.wolis !== undefined) out.wolis = mergeWolis(base.wolis, patch.base?.wolis, patch.wolis);
   if (patch.regionLead) out.regionLead = { ...base.regionLead, ...patch.regionLead } as TeamSettings['regionLead'];
   if (patch.defaults) out.defaults = { ...base.defaults, ...patch.defaults };
   if (patch.chips) out.chips = { ...base.chips, ...patch.chips };
@@ -191,6 +246,16 @@ export function mergePatch(older: SettingsPatch | null | undefined, newer: Setti
   }
   if (Object.keys(bases).length) out.base = bases;
   else delete out.base;
+  if (newer.wolis !== undefined) {
+    out.wolis = newer.wolis;
+    if (older.wolis === undefined) {
+      if (newer.base?.wolis) bases.wolis = newer.base.wolis;
+    } else if (!newer.base?.wolis) {
+      delete bases.wolis;
+    }
+    if (Object.keys(bases).length) out.base = bases;
+    else delete out.base;
+  }
   if (newer.regionLead) out.regionLead = { ...older.regionLead, ...newer.regionLead };
   if (newer.defaults) out.defaults = { ...older.defaults, ...newer.defaults };
   if (newer.chips) out.chips = { ...older.chips, ...newer.chips };

@@ -111,4 +111,18 @@ describe('hasContent — svt pre-design fields', () => {
     const r = makeRecord({ sf: blankSf, svt: {} });
     expect(hasContent(r)).toBe(false);
   });
+
+  it('a record with ONLY an implementation plan counts as content (Aboud 2026-12-29)', () => {
+    const r = makeRecord({
+      sf: blankSf,
+      implementationPlan: { items: [{ id: 'x', label: 'MPU', cat: 'elec', hours: 4 }] },
+    });
+    expect(hasContent(r)).toBe(true);
+  });
+
+  it('an empty implementation plan is not content', () => {
+    const r = makeRecord({ sf: blankSf, implementationPlan: { items: [] } });
+    expect(hasContent(r)).toBe(false);
+  });
 });
+

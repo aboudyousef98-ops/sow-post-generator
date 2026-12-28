@@ -8,7 +8,6 @@ import { isoToUs, weekdayName } from './dates';
 import { batteryAnalysisLines, conduitRunLines, installNoteLines } from './installNotes';
 import { effectiveText, noteLines, punctuate } from './noteText';
 import { wireFeedbackLine } from './wireMaterial';
-import { designQaLines } from './designQa';
 
 /**
  * A feedback note's bullet lines: polished when available+enabled, else raw;
@@ -33,7 +32,9 @@ export function effectiveNoteLines(
   if (key === 'design') {
     // The wire verdict, then the design-QA reminders — all derived, all ahead
     // of the typed bullets, and any of them suppresses the "All good." default.
-    const prefix = [wireFeedbackLine(record), ...designQaLines(record)].filter(Boolean);
+    // Design Process Check reminder lines removed (Aboud 2026-12-29);
+    // historical designQa data stays on records but no longer prints.
+    const prefix = [wireFeedbackLine(record)].filter(Boolean);
     if (prefix.length) return [...prefix, ...typed];
   }
   const lines = typed;

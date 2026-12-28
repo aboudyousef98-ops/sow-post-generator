@@ -824,3 +824,12 @@ describe('wire material verdict leads Design Feedback', () => {
     expect(buildPostHtml(rec, defaultSettings())).toContain(`<strong>Design Feedback:</strong> ${MATCH}`);
   });
 });
+
+describe('Design Process Check removal (Aboud 2026-12-29)', () => {
+  it('a designQa answer no longer prints reminder lines in the post', () => {
+    const r = makeRecord({ designQa: { sharedFolder: false, usedTemplate: false } });
+    const text = buildPostText(r, defaultSettings(), []);
+    expect(text).not.toMatch(/shared folder/i);
+    expect(text).not.toMatch(/master template/i);
+  });
+});

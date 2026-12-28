@@ -118,6 +118,8 @@ export function hasContent(r: PostRecord): boolean {
     // Design process QA (Aboud 2026-11-24): tri-state, `false` is a real answer.
     r.designQa?.sharedFolder !== undefined ||
     r.designQa?.usedTemplate !== undefined ||
+    // Implementation Plan (Aboud 2026-12-29): a draft holding only a plan is real work.
+    (r.implementationPlan?.items?.length ?? 0) > 0 ||
     (n !== undefined && servicesOf(n).length > 0);
   return filled.some((v) => (v ?? '').trim() !== '') || sf.systemSizeKw !== undefined || dropdownChosen;
 }
