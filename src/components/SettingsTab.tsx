@@ -8,6 +8,7 @@
 import { useContext, useEffect, useRef, useState } from 'react';
 import { getBotConfig, putBotConfig, sendTestWebhook, type BotConfigView } from '../lib/api';
 import { downloadExport, readImportFile } from '../lib/dataio';
+import { WOLIS_CATEGORIES, fmtDur } from '../lib/implementationPlan';
 import { defaultSettings } from '../lib/storage';
 import {
   BACKUP_NOTICE_TEXT,
@@ -16,7 +17,7 @@ import {
   type SetSettings,
   savedLine as teamSavedLine,
 } from '../lib/teamSettingsSync';
-import type { Ahj, PostRecord, Region, Settings } from '../types';
+import type { Ahj, PostRecord, Region, Settings, WolisCategory, WolisItem } from '../types';
 
 interface Props {
   settings: Settings;
@@ -79,6 +80,9 @@ export default function SettingsTab({ settings, setSettings, records, setRecords
   const [input, setInput] = useState('');
   const [clearArmed, setClearArmed] = useState(false);
   const [resetArmed, setResetArmed] = useState(false);
+  // WOLIS catalog (Aboud 2026-12-29): team-settings data, edited here.
+  const [wolisAdding, setWolisAdding] = useState<WolisCategory | null>(null);
+  const [wolisInput, setWolisInput] = useState('');
   // Save state of the TEAM copy, from App (lib/teamSettingsSync.ts).
   const teamSync = useContext(TeamSettingsSyncContext);
 
@@ -179,6 +183,45 @@ export default function SettingsTab({ settings, setSettings, records, setRecords
     });
   };
 
+  const wolis = settings.wolis ?? [];
+  const patchWolis = (list: WolisItem[]) => patch({ wolis: list });
+  const editWolis = (id: string, p: Partial<WolisItem>) =>
+    patchWolis(wolis.map((w) => (w.id === id ? { ...w, ...p } : w)));
+  const removeWolis = (item: WolisItem) => {
+    const snapshot = wolis;
+    patchWolis(wolis.filter((w) => w.id !== item.id));
+    toast(`Removed ${item.name} from the WOLIS catalog.`, {
+      label: 'Undo',
+      fn: () => setSettings((latest) => ({ ...latest, wolis: snapshot })),
+    });
+  };
+  // Up/down swap within the item's own category; other categories' positions stay.
+  const moveWolis = (item: WolisItem, dir: -1 | 1) => {
+    const peers = wolis.filter((w) => w.cat === item.cat);
+    const at = peers.findIndex((w) => w.id === item.id);
+    const to = at + dir;
+    if (at < 0 || to < 0 || to >= peers.length) return;
+    const swapped = [...peers];
+    [swapped[at], swapped[to]] = [swapped[to], swapped[at]];
+    let i = 0;
+    patchWolis(wolis.map((w) => (w.cat === item.cat ? swapped[i++] : w)));
+  };
+  const commitWolisAdd = (cat: WolisCategory) => {
+    const name = wolisInput.trim();
+    if (!name) {
+      setWolisAdding(null);
+      setWolisInput('');
+      return;
+    }
+    if (wolis.some((w) => w.name.toLowerCase() === name.toLowerCase())) {
+      toast(`${name} is already in the catalog.`);
+      return;
+    }
+    const id = globalThis.crypto?.randomUUID?.() ?? `w${Date.now()}${Math.floor(Math.random() * 1e6)}`;
+    patchWolis([...wolis, { id, name, cat, hours: 1, diff: 'M' }]);
+    setWolisInput('');
+  };
+
   const leadPool = [...new Set([...settings.fixedTags, ...settings.authors, ...settings.designers])];
   const liveCount = records.filter((r) => !r.deletedAt).length;
 
@@ -194,6 +237,7 @@ export default function SettingsTab({ settings, setSettings, records, setRecords
     ['sv2-rosters', 'Rosters', String(ROSTERS.reduce((n, [k]) => n + settings[k].length, 0))],
     ['sv2-leads', 'Region leads', String(Object.values(settings.regionLead).filter(Boolean).length)],
     ['sv2-phrases', 'Default phrases', String(PHRASES.length)],
+    ['sv2-wolis', 'WOLIS catalog', String((settings.wolis ?? []).length)],
     ['sv2-botapi', 'Bot API', ''],
     ['sv2-data', 'Data', ''],
   ];
@@ -390,6 +434,117 @@ export default function SettingsTab({ settings, setSettings, records, setRecords
                   ))}
                 </div>
               </div>
+            </div>
+          </section>
+
+          <section id="sv2-wolis" className="sv2-card">
+            <div className="sv2-card-head">
+              <h3>WOLIS catalog</h3>
+              <span>
+                The work items the team plans jobs from in Compose. Hours are per 2-person crew —
+                placeholders until Issam's grading lands. Changes sync to the whole team; existing
+                project plans keep the values they were planned with.
+              </span>
+            </div>
+            <div className="sv2-wolis" data-autosaved>
+              {(Object.keys(WOLIS_CATEGORIES) as WolisCategory[]).map((cat) => {
+                const items = wolis.filter((w) => w.cat === cat);
+                return (
+                  <div key={cat} className="sv2-wolis-group">
+                    <div className="sv2-wolis-cat">
+                      <span className={`sv2-wolis-dot cat-${cat}`} aria-hidden />
+                      {WOLIS_CATEGORIES[cat]}
+                      <span className="sv2-wolis-count">{items.length}</span>
+                    </div>
+                    {items.map((item) => (
+                      <div key={item.id} className="sv2-wolis-row">
+                        <input
+                          type="text"
+                          aria-label="Item name"
+                          value={item.name}
+                          onChange={(e) => editWolis(item.id, { name: e.target.value })}
+                        />
+                        <input
+                          type="number"
+                          aria-label="Assumed hours"
+                          min={0.25}
+                          step={0.25}
+                          value={item.hours}
+                          onChange={(e) => {
+                            const v = parseFloat(e.target.value);
+                            if (v > 0) editWolis(item.id, { hours: v });
+                          }}
+                        />
+                        <span className="sv2-wolis-dur num">{fmtDur(item.hours)}</span>
+                        <select
+                          aria-label="Difficulty"
+                          value={item.diff}
+                          onChange={(e) => editWolis(item.id, { diff: e.target.value as WolisItem['diff'] })}
+                        >
+                          <option value="E">Easy</option>
+                          <option value="M">Medium</option>
+                          <option value="H">Hard</option>
+                        </select>
+                        <select
+                          aria-label="Category"
+                          value={item.cat}
+                          onChange={(e) => editWolis(item.id, { cat: e.target.value as WolisCategory })}
+                        >
+                          {(Object.keys(WOLIS_CATEGORIES) as WolisCategory[]).map((c) => (
+                            <option key={c} value={c}>
+                              {WOLIS_CATEGORIES[c]}
+                            </option>
+                          ))}
+                        </select>
+                        <div className="sv2-wolis-btns">
+                          <button aria-label={`Move ${item.name} up`} title="Move up" onClick={() => moveWolis(item, -1)}>
+                            ↑
+                          </button>
+                          <button aria-label={`Move ${item.name} down`} title="Move down" onClick={() => moveWolis(item, 1)}>
+                            ↓
+                          </button>
+                          <button aria-label={`Remove ${item.name}`} title="Remove" onClick={() => removeWolis(item)}>
+                            ×
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                    {wolisAdding === cat ? (
+                      <input
+                        className="sv2-wolis-add-input"
+                        type="text"
+                        autoFocus
+                        placeholder="WOLIS item name, Enter to add"
+                        value={wolisInput}
+                        onChange={(e) => setWolisInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') commitWolisAdd(cat);
+                          if (e.key === 'Escape') {
+                            setWolisAdding(null);
+                            setWolisInput('');
+                          }
+                        }}
+                        onBlur={() => commitWolisAdd(cat)}
+                      />
+                    ) : (
+                      <button
+                        className="sv2-add"
+                        onClick={() => {
+                          setWolisAdding(cat);
+                          setWolisInput('');
+                        }}
+                      >
+                        + Add item
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+              {wolis.length === 0 && (
+                <div className="sv2-empty-warn">
+                  Empty — the Implementation Plan checklist in Compose will have nothing to offer.
+                </div>
+              )}
             </div>
           </section>
 

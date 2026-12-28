@@ -4923,6 +4923,46 @@ span.board-date,
   color: var(--dyn-muted);
 }
 
+
+/* Settings - WOLIS catalog (Aboud 2026-12-29). Team-settings data; the four
+   category dots reuse the Implementation Plan series tokens (see .implplan). */
+.sv2-wolis { display: flex; flex-direction: column; gap: 18px; }
+.sv2-wolis-group { display: flex; flex-direction: column; gap: 4px; }
+.sv2-wolis-cat {
+  display: flex; align-items: center; gap: 8px;
+  font-weight: 700; font-size: 13px; color: var(--dyn-navy);
+}
+.sv2-wolis-count { color: var(--dyn-muted); font-weight: 600; font-size: 12px; }
+.sv2-wolis-dot { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.sv2-wolis-dot.cat-site { background: #52b0de; }
+.sv2-wolis-dot.cat-mount { background: #1172a1; }
+.sv2-wolis-dot.cat-elec { background: #0e9e74; }
+.sv2-wolis-dot.cat-close { background: #e88a00; }
+.sv2-wolis-row {
+  display: grid; grid-template-columns: 1fr 76px 64px 110px 170px auto;
+  gap: 8px; align-items: center; padding: 2px 0 2px 18px;
+}
+.sv2-wolis-row input[type='text'],
+.sv2-wolis-row input[type='number'],
+.sv2-wolis-row select {
+  border: 1px solid var(--dyn-border-strong); border-radius: var(--radius-input);
+  padding: 5px 8px; font: inherit; font-size: 13px; color: var(--dyn-ink);
+  background: var(--dyn-surface); min-width: 0;
+}
+.sv2-wolis-row input[type='number'] { text-align: right; font-variant-numeric: tabular-nums; }
+.sv2-wolis-dur { font-size: 12px; color: var(--dyn-muted); text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sv2-wolis-btns { display: flex; gap: 2px; }
+.sv2-wolis-btns button {
+  background: none; border: none; border-radius: 6px; width: 26px; height: 26px;
+  font-size: 13px; color: var(--dyn-muted); cursor: pointer;
+}
+.sv2-wolis-btns button:hover { background: var(--dyn-bg); color: var(--dyn-ink); }
+.sv2-wolis-add-input {
+  margin-left: 18px; border: 1px solid var(--dyn-border-strong);
+  border-radius: var(--radius-input); padding: 5px 8px; font: inherit; font-size: 13px;
+  max-width: 320px;
+}
+
 .sv2-bot-actions {
   display: flex;
   gap: 8px;
