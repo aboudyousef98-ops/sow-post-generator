@@ -87,6 +87,7 @@ import {
   isRedesignStale,
   isUnratedInstallSoon,
   idsBetween,
+  isMine,
   matchesPerson,
   needsAttention,
   sectionOf,
@@ -2247,7 +2248,9 @@ export default function BoardTab({
       // "My projects" is the same rule asked about the signed-in name, which
       // is what makes the toggle useful to an SVT member at all: before this
       // it answered "projects I coordinate", and they coordinate none.
-      .filter((p) => (filters.mine ? matchesPerson(p, me) : true))
+      // Since 2026-12-20 it also counts the Reviewer (lib/boardViews.isMine);
+      // the Person filter above stays coordinator-or-partner.
+      .filter((p) => (filters.mine ? isMine(p, me) : true))
       // Designed-date range: ISO strings compare correctly as text. A row
       // with no date is hidden while a range is set — it can't be "inside" it.
       .filter((p) =>
@@ -3483,7 +3486,7 @@ export default function BoardTab({
           <button
             type="button"
             className={`btn small secondary ${filters.mine ? 'board-filter-on' : ''}`}
-            title="Projects I coordinate, or am paired on as the SVT partner"
+            title="Projects I coordinate or review, or am paired on as the SVT partner"
             onClick={() => setFilters({ ...filters, mine: !filters.mine })}
           >
             My projects

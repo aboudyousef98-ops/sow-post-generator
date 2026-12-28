@@ -12,6 +12,7 @@ import {
   installDateOf,
   installFeedbackOf,
   idsBetween,
+  isMine,
   isPresetActive,
   matchesPerson,
   sectionForProject,
@@ -798,5 +799,51 @@ describe('sectionOf / sectionForProject', () => {
         where === 'done' ? s.completed : where === 'review' ? s.installReview : where === 'predesign' ? s.preDesign : where === 'scope' ? s.outOfScope : s.active;
       expect(bucket.map((x) => x.id)).toEqual([l.id]);
     }
+  });
+});
+
+// ---- "Mine" counts the Reviewer (Aboud 2026-12-20) -------------------------
+
+describe('isMine', () => {
+  const ME = 'Aboud Yousef';
+  const MARIA = 'Maria Jackson';
+
+  it('the coordinator sees the project', () => {
+    expect(isMine(p({ coordinator: ME, reviewer: '' }), ME)).toBe(true);
+  });
+
+  it('the reviewer sees the project — the new rule', () => {
+    expect(isMine(p({ coordinator: MARIA, reviewer: ME }), ME)).toBe(true);
+  });
+
+  it('keeps the SVT partner signal', () => {
+    expect(isMine(p({ coordinator: MARIA, svtPartner: ME }), ME)).toBe(true);
+  });
+
+  it('an unrelated member does not', () => {
+    expect(isMine(p({ coordinator: MARIA, reviewer: 'Omar Rajab', svtPartner: 'Sara Al Najjar' }), ME)).toBe(false);
+  });
+
+  it('works for every member, not only one name', () => {
+    const row = p({ coordinator: MARIA, reviewer: ME });
+    expect(isMine(row, MARIA)).toBe(true);
+    expect(isMine(row, ME)).toBe(true);
+  });
+
+  it('coordinator AND reviewer: one row in, not two', () => {
+    const both = p({ id: 'both', coordinator: ME, reviewer: ME });
+    const rows = [both, p({ id: 'x', coordinator: MARIA, reviewer: '' })];
+    expect(rows.filter((r) => isMine(r, ME)).map((r) => r.id)).toEqual(['both']);
+  });
+
+  it('absent reviewer, empty name, and trimming behave like matchesPerson', () => {
+    expect(isMine(p({ coordinator: MARIA }), ME)).toBe(false);
+    expect(isMine(p({ coordinator: '', reviewer: '' }), '')).toBe(false);
+    expect(isMine(p({ coordinator: '', reviewer: '' }), '  ')).toBe(false);
+    expect(isMine(p({ coordinator: MARIA, reviewer: ` ${ME} ` }), ME)).toBe(true);
+  });
+
+  it('the Person filter (matchesPerson) is NOT widened to the reviewer', () => {
+    expect(matchesPerson(p({ coordinator: MARIA, reviewer: ME }), ME)).toBe(false);
   });
 });
