@@ -27,9 +27,7 @@ import NoteBox from './NoteBox';
 import OutputColumn from './OutputColumn';
 import SvtCard from './SvtCard';
 import WireCheckRow from './WireCheckRow';
-import DesignQaRow from './DesignQaRow';
 import ImplementationPlanCard from './ImplementationPlanCard';
-import InstallFeedbackRow from './InstallFeedbackRow';
 import MessagePolisher from './MessagePolisher';
 
 /**
@@ -1017,11 +1015,9 @@ export default function ComposeTab({
             it writes the first bullet of Design Feedback, so the picks and the
             sentence they produce are read in one glance. */}
         <WireCheckRow record={record} update={update} />
-        {/* Design process QA (Aboud 2026-11-24) — also feeds Design Feedback. */}
-        <DesignQaRow record={record} update={update} />
-        {/* Install feedback (Aboud / SOW Bot, 2026-11-27) — post-install, closes
-            the loop against what was designed; surfaces read-only on the board. */}
-        <InstallFeedbackRow record={record} settings={settings} update={update} />
+        {/* Design Process Check + Install Feedback editors removed here
+            (Aboud 2026-12-29). Historical data stays on records and still
+            shows on the board/bot read paths. */}
         {FEEDBACK_FIELDS.map(({ key, label, placeholder }) => (
           <NoteBox
             key={key}
