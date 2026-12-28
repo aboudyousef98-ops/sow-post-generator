@@ -44,6 +44,19 @@ const CHIP_LIST = z.array(z.string().max(1000)).max(100);
 const CHIPS = z.record(CHIP_KEY, CHIP_LIST).refine((c) => Object.keys(c).length <= 60, 'too many chip lists');
 
 const RegionLeadPartial = z.object({ HOU: LEAD, DFW: LEAD, OTHER: LEAD }).partial().strict();
+
+// WOLIS catalog (Aboud 2026-12-29) — admin-edited in Settings, merged by id.
+export const WolisItemSchema = z
+  .object({
+    id: z.string().min(1).max(60),
+    name: z.string().min(1).max(120),
+    cat: z.enum(['site', 'mount', 'elec', 'close']),
+    hours: z.number().positive().max(100),
+    diff: z.enum(['E', 'M', 'H']),
+  })
+  .strict();
+const WOLIS_LIST = z.array(WolisItemSchema).max(200);
+export type WolisItem = z.infer<typeof WolisItemSchema>;
 const DefaultsFull = z.object({ siteSurvey: PHRASE, design: PHRASE, homeowner: PHRASE }).strict();
 
 export const TeamSettingsSchema = z
@@ -56,6 +69,8 @@ export const TeamSettingsSchema = z
     utilities: ROSTER,
     // Partial on the way in (a copy saved before OTHER existed lacks it);
     // normalised to all three regions before it is stored.
+    // Optional: team copies seeded before 2026-12-29 have no catalog.
+    wolis: WOLIS_LIST.optional(),
     regionLead: RegionLeadPartial,
     defaults: DefaultsFull,
     chips: CHIPS,
@@ -71,6 +86,7 @@ export const SettingsPatchSchema = z
     clrAgents: ROSTER,
     projectManagers: ROSTER,
     utilities: ROSTER,
+    wolis: WOLIS_LIST,
     regionLead: RegionLeadPartial,
     defaults: DefaultsFull.partial(),
     chips: CHIPS,
@@ -82,6 +98,7 @@ export const SettingsPatchSchema = z
         clrAgents: ROSTER,
         projectManagers: ROSTER,
         utilities: ROSTER,
+        wolis: WOLIS_LIST,
       })
       .partial()
       .strict(),
@@ -92,6 +109,29 @@ export const SettingsPatchSchema = z
 /** Same ceiling as the ROSTER schema — a merge must not grow a list past it. */
 const ROSTER_MAX = 300;
 const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+const WOLIS_MAX = 200;
+const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+/** MUST MIRROR mergeWolis in src/lib/teamSettings.ts (pinned by src/lib/teamSettingsWolis.test.ts). */
+export function mergeWolis(current: WolisItem[] | undefined, base: WolisItem[] | undefined, next: WolisItem[]): WolisItem[] {
+  if (current === undefined) return next.slice(0, WOLIS_MAX);
+  if (!base || sameJson(current, base)) return next.slice(0, WOLIS_MAX);
+  const nextIds = new Set(next.map((i) => i.id));
+  const removed = new Set(base.filter((i) => !nextIds.has(i.id)).map((i) => i.id));
+  const out = current.filter((i) => !removed.has(i.id));
+  const baseById = new Map(base.map((i) => [i.id, i]));
+  for (const n of next) {
+    const b = baseById.get(n.id);
+    if (!b) {
+      if (!out.some((o) => o.id === n.id)) out.push(n);
+    } else if (!sameJson(n, b)) {
+      const at = out.findIndex((o) => o.id === n.id);
+      if (at >= 0) out[at] = n;
+    }
+  }
+  return out.slice(0, WOLIS_MAX);
+}
 
 /** MUST MIRROR mergeRoster in src/lib/teamSettings.ts. */
 export function mergeRoster(current: string[], base: string[] | undefined, next: string[]): string[] {
@@ -145,6 +185,7 @@ export function applyPatch(base: TeamSettings, patch: SettingsPatch): TeamSettin
     const v = patch[key];
     if (v !== undefined) out[key] = mergeRoster(base[key], patch.base?.[key], v);
   }
+  if (patch.wolis !== undefined) out.wolis = mergeWolis(base.wolis, patch.base?.wolis, patch.wolis);
   if (patch.regionLead) {
     const lead = { ...base.regionLead };
     for (const r of REGIONS) if (patch.regionLead[r] !== undefined) lead[r] = patch.regionLead[r] ?? null;

@@ -3,6 +3,7 @@
 // keys sowpost.settings.pending / .presync / .synced, 2026-12-18). No
 // credentials are ever stored.
 
+import { STARTER_WOLIS } from './implementationPlan';
 import type { BoardState } from '../board/types';
 import type { ExtraWorkState } from '../extrawork/types';
 import type { Ahj, ExportFile, InstallNotes, PostRecord, Settings, SvtNotes } from '../types';
@@ -42,6 +43,9 @@ export function defaultSettings(): Settings {
     // Starter list for the Texas metros the team works in — Aboud should
     // correct it in Admin › Settings › Utilities; it is a plain roster.
     utilities: ['CenterPoint Energy', 'Oncor', 'TNMP', 'AEP Texas'],
+    // WOLIS catalog seed (Aboud 2026-12-29) — hours/difficulty are
+    // placeholders until Issam's grading; admins edit in Settings.
+    wolis: STARTER_WOLIS,
     defaults: { siteSurvey: 'All good.', design: 'All good.', homeowner: 'No feedback.' },
     chips: {
       // Installation Notes — spec/10 §7. The 1-story / 2-story / two-walls
