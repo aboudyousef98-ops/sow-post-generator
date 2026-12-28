@@ -247,7 +247,7 @@ describe('mcp write tools: tools/list', () => {
       expect(t.annotations, t.name).toMatchObject({ readOnlyHint: false, destructiveHint: destructive });
       expect(t.description, t.name).toMatch(/data written by people and bots/);
     }
-    // No field of the unmerged reviewer/address branch anywhere in any schema.
+    // No reviewer/address field in any MCP schema (not offered through MCP yet, though the bot API has them since feat/bot-reviewer-address).
     const everyKey = JSON.stringify(writes.map((t) => t.inputSchema));
     for (const banned of ['reviewer', 'address"', 'overwriteAddress']) expect(everyKey, banned).not.toContain(`"${banned.replace('"', '')}":`);
   });
@@ -426,7 +426,7 @@ describe('mcp write tools: refusals', () => {
     expect(snapshot()).toBe(before);
   });
 
-  it('reviewer, address and overwriteAddress (an unmerged branch) are named errors, never forwarded', async () => {
+  it('reviewer, address and overwriteAddress (not offered through MCP yet) are named errors, never forwarded', async () => {
     const before = snapshot();
     for (const field of ['reviewer', 'address', 'overwriteAddress']) {
       for (const [tool, args] of [
@@ -967,31 +967,34 @@ describe('mcp write tools: the contract test — the API understands every field
     expect(boardOf().projects.some((p) => p.name === 'Plain Confirmed Row')).toBe(true);
   });
 
-  it('has teeth: a made-up field and `reviewer` FAIL the same check when sent straight to the API', async () => {
+  it('has teeth: a made-up field FAILS the same check when sent straight to the API', async () => {
+    // Until 2026-12-28 this also used `reviewer` / `overwriteAddress` as fields the API
+    // ignored, because the reviewer/address branch was unmerged then. Merged with
+    // feat/bot-reviewer-address, the API now understands them, so only made-up names
+    // prove the check has teeth. The MCP tools still refuse reviewer/address by name
+    // (their schemas do not offer those fields yet).
     const fake = (field: string, sample: unknown, extra: Partial<FieldSpec> = {}): FieldSpec => ({ field, sample, ...extra });
     const cases: [string, FieldSpec][] = [
       ['sow_update_project', fake('colour', 'red')],
-      ['sow_update_project', fake('reviewer', 'Omar Rajab', { invalid: 5, names: 'reviewer' })],
-      ['sow_update_project', fake('overwriteAddress', true)],
       ['sow_create_project', fake('colour', 'red')],
-      ['sow_create_project', fake('reviewer', 'Omar Rajab', { invalid: 5, names: 'reviewer' })],
       ['sow_post_note', fake('colour', 'red')],
-      ['sow_post_note', fake('reviewer', 'Omar Rajab')],
       ['sow_edit_note', fake('colour', 'red')],
-      ['sow_edit_note', fake('reviewer', 'Omar Rajab')],
     ];
     for (const [toolName, f] of cases) {
       const why = await apiUnderstood(SPECS[toolName], f);
       expect(why.length, `${toolName} ${f.field} was wrongly judged understood`).toBeGreaterThan(0);
     }
     // Spelled out for the PATCH route: a name it does not know, alone, is "nothing to change" — and next to a real field it is silently dropped.
-    const alone = await api('PATCH', '/projects/p1', { reviewer: 'Omar Rajab', dryRun: true });
+    const alone = await api('PATCH', '/projects/p1', { colour: 'red', dryRun: true });
     expect(alone.status).toBe(400);
     expect(alone.body.error).toContain('nothing to change');
-    const beside = await api('PATCH', '/projects/p1', { stars: 4, reviewer: 'Omar Rajab', dryRun: true });
+    const beside = await api('PATCH', '/projects/p1', { stars: 4, colour: 'red', dryRun: true });
     const without = await api('PATCH', '/projects/p1', { stars: 4, dryRun: true });
     expect(beside.status).toBe(200);
     expect(norm(beside.body)).toBe(norm(without.body));
+    // …while `reviewer` (feat/bot-reviewer-address) IS understood by the API now…
+    const rev = await api('PATCH', '/projects/p1', { reviewer: 'Omar Rajab', dryRun: true });
+    expect(rev.status).toBe(200);
     // …and the tool refuses the same body by name instead.
     expect((await call('sow_update_project', { id: 'p1', stars: 4, reviewer: 'Omar Rajab', dryRun: true })).text).toContain('reviewer');
   });
