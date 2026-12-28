@@ -28,6 +28,7 @@ import OutputColumn from './OutputColumn';
 import SvtCard from './SvtCard';
 import WireCheckRow from './WireCheckRow';
 import DesignQaRow from './DesignQaRow';
+import ImplementationPlanCard from './ImplementationPlanCard';
 import InstallFeedbackRow from './InstallFeedbackRow';
 import MessagePolisher from './MessagePolisher';
 
@@ -1117,6 +1118,10 @@ export default function ComposeTab({
           </label>
         </div>
       </div>
+
+      {/* Implementation Plan — WOLIS timeline (Aboud 2026-12-29). SOW mode
+          only, after the notes are written; collapsed by default. */}
+      <ImplementationPlanCard record={record} settings={settings} update={update} />
       </>
       )}
 
