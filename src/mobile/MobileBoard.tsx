@@ -80,6 +80,8 @@ import BottomSheet from './BottomSheet';
 import MobilePersonList from './MobilePersonList';
 import MobileAccountButton from './MobileAccount';
 import { mentionRoster } from '../lib/mentions';
+import FloodWave from '../board/FloodWave';
+import { projectIsFloodZoneAE } from '../lib/floodZoneAE';
 
 interface Props {
   board: BoardState;
@@ -145,6 +147,19 @@ const MIN_WIDTHS: Record<string, number> = {
  * The Archived card while the board is still arriving (CLAUDE.md skeleton
  * rule) — the same row geometry as `.m-done-item`: name, coordinator, Restore.
  */
+// A section-list name (Pre-Design, Installation Review, Out of SOW scope,
+// Completed, Archived) with the flood-zone-AE 🌊 after it — display only, the
+// stored name is untouched. Non-AE rows render the plain name as before.
+function MDoneName({ project }: { project: BoardProject }) {
+  if (!projectIsFloodZoneAE(project)) return <>{project.name}</>;
+  return (
+    <>
+      <span className="m-done-name-text">{project.name}</span>
+      <FloodWave project={project} />
+    </>
+  );
+}
+
 function ArchivedSkeleton() {
   return (
     <div className="m-done-list">
@@ -932,6 +947,7 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
                 <tr key={p.id}>
                   <td className="m-col-sticky m-cell-name" onClick={() => setSheet({ kind: 'menu', id: p.id })}>
                     <span className="m-cell-name-text">{p.name}</span>
+                    <FloodWave project={p} />
                     {/* The web's amber chip (BoardTab ~2561): designers'
                         requests still open on this row. The row menu lists
                         them (Phase 2.2). */}
@@ -1040,7 +1056,7 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
                           is blockedReason — the web's column rules, then the
                           web's team rule. No other inline editing here. */}
                       <button type="button" className="m-done-name m-done-open" onClick={() => setSheet({ kind: 'detail', id: c.id })}>
-                        {c.name}
+                        <MDoneName project={c} />
                       </button>
                       {/* BOTH names on a pre-design card (Aboud 2026-12-07):
                           a pre-design project has two owners, and a card that
@@ -1089,7 +1105,7 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
                 {installReview.map((c) => (
                   <div key={c.id} className="m-done-item">
                     <button type="button" className="m-done-name m-done-open" onClick={() => setSheet({ kind: 'detail', id: c.id })}>
-                      {c.name}
+                      <MDoneName project={c} />
                     </button>
                     <span className="m-done-coord">{c.coordinator}</span>
                     <span className="m-done-pill">{labelById(board.labels, c.statusId)?.name ?? '—'}</span>
@@ -1109,7 +1125,7 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
                 {outOfScope.map((c) => (
                   <div key={c.id} className="m-done-item">
                     <button type="button" className="m-done-name m-done-open" onClick={() => setSheet({ kind: 'detail', id: c.id })}>
-                      {c.name}
+                      <MDoneName project={c} />
                     </button>
                     <span className="m-done-coord">{c.coordinator}</span>
                     <span className="m-done-pill">{labelById(board.labels, c.statusId)?.name ?? '—'}</span>
@@ -1129,7 +1145,7 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
                 {completed.map((c) => (
                   <div key={c.id} className="m-done-item">
                     <button type="button" className="m-done-name m-done-open" onClick={() => setSheet({ kind: 'detail', id: c.id })}>
-                      {c.name}
+                      <MDoneName project={c} />
                     </button>
                     <span className="m-done-coord">{c.coordinator}</span>
                     <span className="m-done-pill">Done</span>
@@ -1158,7 +1174,7 @@ export default function MobileBoard({ board, setBoard, records, me, meUsername, 
                   {archivedRows.map((c) => (
                     <div key={c.id} className="m-done-item">
                       <button type="button" className="m-done-name m-done-open" onClick={() => setSheet({ kind: 'detail', id: c.id })}>
-                        {c.name}
+                        <MDoneName project={c} />
                       </button>
                       <span className="m-done-coord">{c.coordinator}</span>
                       {!blockedReason(c, 'archivedAt') && (
