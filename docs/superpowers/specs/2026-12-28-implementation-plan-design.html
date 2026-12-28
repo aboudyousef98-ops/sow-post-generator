@@ -134,15 +134,16 @@ summary { cursor: pointer; font-weight: 600; }
 <div class="grid">
 <div class="card gcard"><div class="badge">1</div><p>Collapsible card in Compose, below the SOW notes — not a separate tab. Starts collapsed; the header shows a one-line summary like 10 tasks · 19.3 h · 3 days.</p></div>
 <div class="card gcard"><div class="badge">2</div><p>Visible to everyone at launch — the whole SOW team estimates hours during job planning.</p></div>
-<div class="card gcard"><div class="badge">3</div><p>Phone shows the plan read-only in the draft view; editing stays on desktop Compose, like the rest of Compose.</p></div>
-<div class="card gcard"><div class="badge">4</div><p>No suggestions chip row — the WOLIS checklist is the input. You removed the chips from the prototype.</p></div>
-<div class="card gcard"><div class="badge">5</div><p>Reorder with up/down buttons, the pattern the tool already uses. Drag comes later if the team asks.</p></div>
-<div class="card gcard"><div class="badge">6</div><p>Hour defaults and easy/medium/hard grades are placeholders until Issam's graded list and the SDI baseline averages land.</p></div>
+<div class="card gcard"><div class="badge">3</div><p>The WOLIS catalog is yours to manage, not hardcoded: add, edit, re-hour, re-grade and re-categorize items from Settings. Admin-only editing; the whole team shares one synced catalog.</p></div>
+<div class="card gcard"><div class="badge">4</div><p>Phone shows the plan read-only in the draft view; editing stays on desktop Compose, like the rest of Compose.</p></div>
+<div class="card gcard"><div class="badge">5</div><p>No suggestions chip row — the WOLIS checklist is the input. You removed the chips from the prototype.</p></div>
+<div class="card gcard"><div class="badge">6</div><p>Reorder with up/down buttons, the pattern the tool already uses. Drag comes later if the team asks.</p></div>
+<div class="card gcard"><div class="badge">7</div><p>Hour defaults and easy/medium/hard grades are placeholders until Issam's graded list and the SDI baseline averages land.</p></div>
 </div>
 </section>
 <section class="section" id="s3">
 <h2>Where the data lives</h2>
-<ul><li>One new optional field on the project record: implementationPlan, holding the ordered task list (WOLIS id, hours) plus day start and workday length.</li><li>Same contract as every recent field (wire check, design QA, install feedback): additive and optional, no migration, old records simply have no key and render as before.</li><li>Syncs through both sync lanes with zero server changes — the records API deliberately accepts new fields.</li><li>A draft that holds only a plan still autosaves (hasContent learns about the new field).</li><li>The AI polish path can never rewrite plan text, and the bot/MCP API does not see the plan in v1.</li></ul>
+<ul><li>Each project's plan is one new optional field on the project record — same contract as every recent field: additive, no migration, syncs through both lanes with zero server changes.</li><li>The WOLIS catalog lives in TEAM SETTINGS — one shared copy, edited in the Settings tab, synced to every device by the same engine that syncs rosters and region leads.</li><li>Seeded once with a 17-item electrical-first starter list; after that it is data you manage, not code. When Issam's grading lands, you update the catalog once in Settings.</li><li>Plan rows snapshot the item (name, category, hours) when added — editing or deleting a catalog item never changes or breaks an existing project's plan.</li><li>Two admins editing the catalog at the same time merge by item (the roster-merge lesson), verified by tests on both client and server.</li><li>Categories stay the fixed four — they map one-to-one to the timeline colors. Items move freely between them; custom categories are a later round.</li></ul>
 </section>
 <section class="section" id="s4">
 <h2>The Compose card</h2>
