@@ -19,6 +19,8 @@ stay, so historical data still displays.
 ## Decisions (all Aboud's, this session)
 
 - Collapsible card in Compose below the SOW notes (not a tab). Visible to **everyone** at launch.
+- **WOLIS catalog is EDITABLE, not hardcoded** (Aboud 2026-12-29): managed from Settings,
+  admin-only editing, stored in TEAM SETTINGS so every device shares one catalog.
 - Phone: **read-only** plan summary + timeline in the phone draft view; editing is desktop-only
   (Compose's documented phone role). Skeletons on both layouts.
 - No suggestions chip row (removed from the prototype; the checklist is the input).
@@ -33,7 +35,13 @@ stay, so historical data still displays.
 migration, `schemaVersion` stays 1):
 
 ```ts
-export interface ImplPlanItem { id: string; wolisId: string; label?: string; hours: number; }
+export type WolisCategory = 'site' | 'mount' | 'elec' | 'close';
+// Plan rows SNAPSHOT the catalog item at add-time: label, category and hours
+// are copied in, so editing/deleting a catalog item never changes or breaks
+// an existing plan. wolisId is kept only as provenance.
+export interface ImplPlanItem {
+  id: string; wolisId?: string; label: string; cat: WolisCategory; hours: number;
+}
 export interface ImplementationPlan {
   items?: ImplPlanItem[];      // ordered; delta lane replaces arrays whole (LWW) — accepted, same as noteCheck.items
   dayStartMin?: number;        // default 510 (08:30)
@@ -46,10 +54,31 @@ implementationPlan?: ImplementationPlan;
 - NOT a PolishKey. NOT in bot/MCP serializers. No server change (`records.mts` is `.loose()`).
 - Immutable patches via the standard `update(r => ({...r, implementationPlan: {...}}))`.
 
+## WOLIS catalog — team settings (added 2026-12-29)
+
+- `TeamSettings.wolis?: WolisItem[]` where
+  `WolisItem = { id, name, cat: WolisCategory, hours, diff: 'E'|'M'|'H' }`.
+- Lives in the ONE team settings copy (`netlify/functions/settings.mts` +
+  `lib/teamSettings.ts`), carried by the existing pollsync `settings` key — no new store.
+- **Seeded once** with the 17-item starter via the existing `seed` path; after that it is
+  data, not code. `defaultSettings()` carries the starter list.
+- **Patch merge by id** (upserts + removals computed against `base`, applied to the server's
+  CURRENT copy) — the mergeRoster lesson applied to object lists. Client
+  `lib/teamSettings.ts` and server `netlify/functions/lib/teamSettings.ts` MUST MIRROR,
+  pinned equal by a test (same convention as applyPatch/mergeRoster).
+- **Settings tab: "WOLIS catalog" section, admin-only editing** (visible read-only to
+  non-admins): grouped by category with the category color dot; add (name, category,
+  default hours, difficulty); inline edit incl. moving an item to another category;
+  ↑/↓ reorder within a category; delete with confirm. Pattern: Edit labels / rosters.
+- Categories stay the FIXED FOUR (map 1:1 to the validated timeline colors); custom
+  categories are explicitly deferred (color system + PDF legend would need a redesign).
+- Empty catalog → Compose card shows "Add WOLIS items in Settings" empty state.
+
 ## Logic — `src/lib/implementationPlan.ts` (pure, unit-tested)
 
-- `WOLIS_CATALOG`: 17 items in 4 categories (site/mount/elec/close), default hours, `E|M|H`
-  difficulty placeholder. Ids stable (`unload`, `mpu`, `trench`, …) — they persist in records.
+- `STARTER_WOLIS`: the 17-item seed (site/mount/elec/close, default hours, `E|M|H`
+  placeholders). Used only to seed team settings; the Compose card always reads the
+  catalog from settings.
 - `layoutDays(items, dayStartMin, workdayMin)`: the prototype's splitter — sequential tasks,
   a task crossing end-of-day splits and continues next morning; returns per-day segments
   with `contd`/`tobecontd`.
@@ -110,6 +139,9 @@ No editing, no print on phone. Skeleton bones added where the drafts screen load
   finish time); day-start/workday variations.
 - `ComposeTab.implplan.test.tsx` (or card-level test): add from checklist, uncheck removes,
   reorder ↑/↓ bounds, hours edit re-lays timeline, collapse state, print block renders rows.
+- Catalog: settings merge by id (add/remove/modify, concurrent edits), client/server
+  mirror pinned, admin-only gate, snapshot isolation (catalog edit does not touch an
+  existing plan row), empty-catalog state, seed-once behavior.
 - Phone: drafts view shows plan block when present, absent otherwise.
 - Removal: ComposeTab no longer renders the two sections; template test for no designQa lines.
 - Full gate before banking: typecheck, vitest (flaky-suite protocol: failed files rerun in
