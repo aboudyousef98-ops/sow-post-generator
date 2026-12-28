@@ -8,6 +8,14 @@
 // (lib/slackCopy.ts), and a "Drafts | History" switch opens MobileHistory.
 
 import MobileAccountButton from './MobileAccount';
+import {
+  DEFAULT_DAY_START_MIN,
+  DEFAULT_WORKDAY_HOURS,
+  fmtClockAmPm,
+  fmtDur,
+  layoutDays,
+  planTotals,
+} from '../lib/implementationPlan';
 import { useEffect, useRef, useState } from 'react';
 import type { Ahj, PostRecord, Settings } from '../types';
 import { matchAhj } from '../lib/ahj';
@@ -273,6 +281,59 @@ export default function MobileDrafts({
             ))}
           </ul>
         </div>
+
+        {(current.implementationPlan?.items?.length ?? 0) > 0 && (() => {
+          /* Implementation Plan — READ-ONLY on the phone (Aboud 2026-12-29):
+             the phone reviews, Compose edits. Same lib as the desktop card. */
+          const plan = current.implementationPlan!;
+          const items = plan.items!;
+          const dayStart = plan.dayStartMin ?? DEFAULT_DAY_START_MIN;
+          const wdH = plan.workdayHours ?? DEFAULT_WORKDAY_HOURS;
+          const totals = planTotals(items, wdH * 60)!;
+          const days = layoutDays(items, wdH * 60);
+          return (
+            <div className="m-card m-pad m-implplan">
+              <div className="m-card-strip">
+                <span>Implementation plan</span>
+                <span className="m-implplan-totals num">
+                  {fmtDur(totals.totalMin / 60)} · {totals.crewDays} crew-days · {totals.days} day{totals.days === 1 ? '' : 's'}
+                </span>
+              </div>
+              <ol className="m-implplan-list num">
+                {items.map((it) => (
+                  <li key={it.id}>
+                    <span className={`m-implplan-dot cat-${it.cat}`} aria-hidden="true" />
+                    <span className="m-implplan-name">{it.label}</span>
+                    <span className="m-implplan-dur">{fmtDur(it.hours)}</span>
+                  </li>
+                ))}
+              </ol>
+              <div className="m-implplan-days num">
+                {days.map((segs, d) => {
+                  const used = segs[segs.length - 1].startMin + segs[segs.length - 1].lenMin;
+                  return (
+                    <div key={d} className="m-implplan-day">
+                      <div className="m-implplan-dayhead">
+                        <b>Day {d + 1}</b> {fmtClockAmPm(dayStart)} to {fmtClockAmPm(dayStart + used)} · {fmtDur(used / 60)}
+                      </div>
+                      <div className="m-implplan-strip">
+                        {segs.map((seg, i) => (
+                          <span
+                            key={i}
+                            className={`m-implplan-seg cat-${seg.item.cat}`}
+                            style={{ left: `${(seg.startMin / (wdH * 60)) * 100}%`, width: `${(seg.lenMin / (wdH * 60)) * 100}%` }}
+                            title={`${seg.item.label} · ${fmtDur(seg.lenMin / 60)}`}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="m-implplan-note">Planned on desktop Compose · estimates vs timesheets after install</div>
+            </div>
+          );
+        })()}
 
         <div className="m-card">
           <div className="m-card-strip">
